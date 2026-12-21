@@ -75,6 +75,7 @@ class Settings(BaseSettings):
 
     # AI support
     support_model: str = "claude-opus-5-5"
+    support_judge_model: str = "claude-haiku-5-5"  # small and quick: checks the wording of each answer
     support_timeout_seconds: float = 25.0
     support_enabled: bool = True
 

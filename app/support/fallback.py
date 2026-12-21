@@ -1,5 +1,4 @@
-"""Deterministic answers built only from the tool data: used whenever Claude is unavailable or
-its reply fails the grounding check. Plain, specific, and always true."""
+"""Plain answers built only from the tool data, for when Claude is unavailable or its answer fails a check."""
 
 import re
 
@@ -16,6 +15,11 @@ def _when(minutes: int | None) -> str:
     return f"in about {minutes} minutes"
 
 
+def _inline(sentence: str) -> str:
+    """Lower-case the first letter to use it inside a sentence, but leave "GPS" alone."""
+    return sentence if sentence[:2].isupper() else sentence[:1].lower() + sentence[1:]
+
+
 def answer(question: str, tools: SupportTools) -> str:
     status_info = tools.run("get_order_status")
     rider = tools.run("get_rider_location")
@@ -28,7 +32,9 @@ def answer(question: str, tools: SupportTools) -> str:
     if status == "PLACED":
         if status_info["payment_status"] == "PAID":
             text = f"Your payment went through and we are waiting for {restaurant} to confirm the order."
-        elif status_info["payment_status"] in ("FAILED", "UNDERPAID"):
+        elif status_info["payment_status"] == "UNDERPAID":
+            text = "We have your order, but the payment did not cover the total, so the restaurant has not started it yet."
+        elif status_info["payment_status"] == "FAILED":
             text = "We have your order, but the payment did not go through, so the restaurant has not started it yet."
         else:
             text = "We have your order and are waiting for the payment to be confirmed. The restaurant starts cooking once it is."
@@ -50,12 +56,16 @@ def answer(question: str, tools: SupportTools) -> str:
         reason = status_info.get("cancel_reason")
         text = "This order was cancelled" + (f" ({reason})." if reason else ".")
 
-    if status not in ("DELIVERED", "CANCELLED"):
-        delay = tools.run("get_delay_analysis") if (wants_reason or eta.get("is_late") or eta.get("at_risk_of_being_late")) else None
-        if delay and delay["reasons"]:
-            main = delay["reasons"][0]
-            late = f"It is running about {delay['minutes_late']} minutes late. " if delay["minutes_late"] else ""
-            text += f" {late}Main reason: {main['reason'].lower()} ({main['evidence'].lower()})."
-        elif wants_reason:
-            text += " Nothing is holding it up right now; it is moving as expected."
+    if status in ("DELIVERED", "CANCELLED") or not (wants_reason or eta["is_late"] or eta["at_risk_of_being_late"]):
+        return text
+    delay = tools.run("get_delay_analysis")
+    if delay["minutes_late"]:
+        text += f" It is running about {delay['minutes_late']} minutes late."
+    if delay["reasons"]:
+        main = delay["reasons"][0]
+        text += f" Main reason: {_inline(main['reason'])} ({_inline(main['evidence'])})."
+    elif status == "PLACED":
+        text += " That is the only thing it is waiting for."
+    elif eta["promised_in_minutes"] and not eta["at_risk_of_being_late"]:
+        text += f" It is not late: we promised it in about {eta['promised_in_minutes']} minutes."
     return text

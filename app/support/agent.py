@@ -1,26 +1,23 @@
-"""AI support: Claude answers from tool results only, with a deterministic fallback.
+"""AI support: Claude looks the order up through tools and explains it; code checks the answer.
 
-Grounding, in three layers:
-1. Claude never sees the database. It sees only what the tools return for the one order the
-   asker may see, and the system prompt forbids stating anything not in a tool result.
-2. If Claude answers without calling any tool, it is asked once more to look the order up;
-   if it still does not, we use the fallback.
-3. The reply is checked against the real status: if it claims "delivered", "cancelled" or
-   "picked up" when the database says otherwise, it is replaced by the fallback answer.
-The response always carries the real status from the database in its own field.
-
-If Claude is unavailable (no API key, timeout, error, refusal), the fallback answer is built
-from the same tool data, so the endpoint never fails and never invents.
+1. The tools are bound to the one order the asker may see. Claude cannot name another order, so a question
+   like "show me order X" cannot leak anybody's data.
+2. An answer given without looking the order up is not used.
+3. The answer comes back as facts plus a reply. Code compares the facts and every number with the database, and
+   a second small model checks that the wording says nothing the data does not (grounding.py).
+4. If anything is off, or Claude is unavailable (no key, timeout, error, refusal), the customer gets a plain
+   answer built from the same data (fallback.py). The status in the response is always read from the database.
 """
 
 import asyncio
+import json
 import logging
-import re
 from dataclasses import dataclass
 
 import anthropic
 
 from app.core.config import settings
+from app.support.grounding import ANSWER_SCHEMA, JUDGE_PROMPT, JUDGE_SCHEMA, problems
 from app.support.tools import TOOL_DEFINITIONS, SupportTools
 
 log = logging.getLogger("tomato.support")
@@ -28,15 +25,19 @@ log = logging.getLogger("tomato.support")
 SYSTEM_PROMPT = """You are the customer support assistant of Tomato, a food delivery service. You are helping \
 with one specific order, which the tools describe.
 
-Rules:
-- Look the order up with the tools before you answer. Every fact you give (status, where the rider is, timing, \
-reasons for a delay) must come from a tool result in this conversation.
-- Never guess. If the tools do not tell you something, say that you do not have that information.
-- For "where is my order?" questions, use get_order_status and get_rider_location, and get_eta for timing.
-- For "why is it late?" questions, use get_delay_analysis and explain the main reason in plain words.
-- Answer in 2 to 4 short, friendly sentences. Give times in minutes ("about 12 minutes"), not timestamps. Do not \
-mention tools, JSON, status codes or internal ids.
-- If the question is not about this order, say briefly that you can help with this order's status and delivery."""
+Look the order up with the tools before you answer. Every fact you give (status, where the rider is, timing, \
+reasons for a delay) must come from a tool result in this conversation. If the tools do not tell you something, \
+say that you do not have that information.
+- "Where is my order?": use get_order_status, get_rider_location and get_eta.
+- "Why is it late?": use get_order_status, get_eta and get_delay_analysis, and explain the main reason in plain words. \
+If it is not late, say so.
+
+The reply is 2 to 4 short, friendly sentences for the customer. Copy numbers from the tools exactly, as digits, \
+without ranges or estimates of your own. Say times as minutes ("about 12 minutes"), not as clock times. Say only \
+what has really happened: food that is READY is still at the restaurant. Do not mention tools, codes or ids.
+If the question is not about this order, say briefly that you can help with this order's status and delivery.
+
+Your answer is checked against the database, and thrown away if any fact, number or claim differs."""
 
 MAX_STEPS = 5
 
@@ -67,41 +68,71 @@ async def _create(messages: list) -> object:
         system=SYSTEM_PROMPT,
         tools=TOOL_DEFINITIONS,
         messages=messages,
-        output_config={"effort": "low"},
+        output_config={"effort": "low", "format": {"type": "json_schema", "schema": ANSWER_SCHEMA}},
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
     )
 
 
+async def _create_judgement(facts: dict, reply: str) -> object:
+    return await _client().messages.create(
+        model=settings.support_judge_model,
+        max_tokens=4000,
+        system=JUDGE_PROMPT,
+        messages=[{"role": "user", "content": f"<facts>\n{json.dumps(facts, default=str)}\n</facts>\n\n<reply>\n{reply}\n</reply>"}],
+        output_config={"effort": "low", "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
+    )
+
+
+def _parsed(response: object) -> dict:
+    """The JSON answer in a finished response."""
+    if response.stop_reason != "end_turn":
+        raise SupportUnavailable(f"stopped early: {response.stop_reason}")
+    try:
+        parsed = json.loads([block.text for block in response.content if block.type == "text"][-1])
+    except (IndexError, ValueError) as exc:
+        raise SupportUnavailable("answer not in the agreed format") from exc
+    if not isinstance(parsed, dict):
+        raise SupportUnavailable("answer not in the agreed format")
+    return parsed
+
+
+async def judge(facts: dict, reply: str) -> list[str]:
+    """Statements in the reply that the facts do not support."""
+    verdict = _parsed(await _create_judgement(facts, reply))
+    return verdict["unsupported"] or ([] if verdict["supported"] is True else ["not supported"])
+
+
+async def _checked(response: object, tools: SupportTools) -> ClaudeAnswer:
+    answer = _parsed(response)
+    reply = str(answer.get("reply") or "").strip()
+    wrong = problems(answer, tools.facts()) if reply else ["empty reply"]
+    wrong = wrong or await judge(tools.results, reply)
+    if wrong:
+        log.warning("AI answer rejected", extra={"data": {"why": wrong, "reply": reply}})
+        raise SupportUnavailable("answer does not match the data")
+    return ClaudeAnswer(reply, getattr(response, "model", None) or settings.support_model)
+
+
 async def _ask(question: str, tools: SupportTools) -> ClaudeAnswer:
     messages: list = [{"role": "user", "content": question}]
-    nudged = False
+    reminded = False
     for _ in range(MAX_STEPS):
         response = await _create(messages)
         if response.stop_reason == "refusal":
             raise SupportUnavailable("refusal")
-        tool_calls = [block for block in response.content if block.type == "tool_use"]
-        if tool_calls:
-            messages.append({"role": "assistant", "content": response.content})
-            messages.append(
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "tool_result", "tool_use_id": call.id, "content": tools.run_json(call.name)}
-                        for call in tool_calls
-                    ],
-                }
-            )
-            continue
-        text = "".join(block.text for block in response.content if block.type == "text").strip()
-        if not tools.used and not nudged:
-            nudged = True
-            messages.append({"role": "assistant", "content": response.content})
+        messages.append({"role": "assistant", "content": response.content})
+        calls = [block for block in response.content if block.type == "tool_use"]
+        if calls:
+            results = [{"type": "tool_result", "tool_use_id": call.id, "content": tools.run_json(call.name)} for call in calls]
+            messages.append({"role": "user", "content": results})
+        elif tools.used:
+            return await _checked(response, tools)
+        elif not reminded:
+            reminded = True
             messages.append({"role": "user", "content": "Please look up the order with the tools first, then answer."})
-            continue
-        if not text or not tools.used:
-            raise SupportUnavailable("no grounded answer")
-        return ClaudeAnswer(text, getattr(response, "model", settings.support_model))
+        else:
+            raise SupportUnavailable("answered without looking the order up")
     raise SupportUnavailable("too many steps")
 
 
@@ -119,29 +150,11 @@ async def ask_claude(question: str, tools: SupportTools) -> ClaudeAnswer:
     except anthropic.RateLimitError as exc:
         raise SupportUnavailable("rate limited") from exc
     except anthropic.APIStatusError as exc:
+        # A 4xx here means our request is wrong, and customers would silently get the fallback: make it loud.
+        log.error("Claude API rejected the request: %s %s", exc.status_code, exc.message)
         raise SupportUnavailable(f"API error {exc.status_code}") from exc
     except anthropic.APIConnectionError as exc:
         raise SupportUnavailable("cannot reach the API") from exc
-    except anthropic.AnthropicError as exc:
-        raise SupportUnavailable(str(exc)) from exc
     except Exception as exc:  # e.g. the SDK raises TypeError when no credentials are configured at all
-        log.warning("Claude call failed: %s", exc)
+        log.warning("Claude call failed: %s: %s", type(exc).__name__, exc)
         raise SupportUnavailable(type(exc).__name__) from exc
-
-
-_CLAIMS = {
-    "DELIVERED": re.compile(
-        r"\b(has been delivered|was delivered|is delivered|(order|food) has arrived|has reached you)\b", re.I
-    ),
-    "CANCELLED": re.compile(r"\b(has been cancel+ed|was cancel+ed|is cancel+ed)\b", re.I),
-    "PICKED_UP": re.compile(r"\b(has been picked up|was picked up|has picked up|is on (its|the) way to you|is out for delivery)\b", re.I),
-}
-
-
-def contradicts_status(answer: str, real_status: str) -> bool:
-    """True if the reply states a status the order is not in (e.g. "delivered" while still cooking)."""
-    if real_status != "DELIVERED" and _CLAIMS["DELIVERED"].search(answer):
-        return True
-    if real_status != "CANCELLED" and _CLAIMS["CANCELLED"].search(answer):
-        return True
-    return bool(real_status in ("PLACED", "ACCEPTED", "READY") and _CLAIMS["PICKED_UP"].search(answer))

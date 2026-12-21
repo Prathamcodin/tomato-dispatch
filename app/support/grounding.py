@@ -1,0 +1,123 @@
+"""Checks Claude's answer against the real order before a customer sees it.
+
+Claude answers in a fixed structure (ANSWER_SCHEMA): the facts it relied on, then the reply in words.
+  1. The facts must equal the database: status, whether there is a rider, the ETA, whether it is late, and
+     only delay reasons that our own analysis found.
+  2. Every number in the reply must come from the tool data.
+  3. A second, small model compares the wording with the same data (agent.py): code can compare numbers, but
+     not notice that "it just left the kitchen" is untrue.
+If any check fails, or cannot be made, the answer is thrown away and the customer gets the plain data-only one.
+"""
+
+import math
+import re
+from dataclasses import dataclass
+
+from app.models import ORDER_STATUSES
+from app.support.delays import LABELS
+
+ANSWER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "status": {"type": "string", "enum": list(ORDER_STATUSES), "description": "The order's status from get_order_status"},
+        "rider_assigned": {"type": "boolean"},
+        "eta_minutes": {"type": ["integer", "null"], "description": "From get_eta, or null if there is none or you did not ask"},
+        "is_late": {"type": "boolean", "description": "From get_eta or get_delay_analysis; false if you did not ask"},
+        "reason_codes": {
+            "type": "array",
+            "items": {"type": "string", "enum": list(LABELS)},
+            "description": "Codes of the delay reasons you mention, from get_delay_analysis",
+        },
+        "reply": {"type": "string", "description": "What the customer reads"},
+    },
+    "required": ["status", "rider_assigned", "eta_minutes", "is_late", "reason_codes", "reply"],
+    "additionalProperties": False,
+}
+
+
+@dataclass(frozen=True)
+class Facts:
+    status: str
+    rider_assigned: bool
+    eta_minutes: int | None
+    is_late: bool
+    reason_codes: frozenset[str]
+    numbers: frozenset[float]  # every number in the tool results Claude was given
+    timing_shown: bool = True  # did Claude look at the ETA or the delay analysis at all?
+
+
+def problems(answer: dict, facts: Facts) -> list[str]:
+    """Why this answer cannot be shown. Empty means facts and numbers check out."""
+    found = []
+    if str(answer["status"]).upper() != facts.status:
+        found.append(f"says the status is {answer['status']}, it is {facts.status}")
+    if answer["rider_assigned"] != facts.rider_assigned:
+        found.append("wrong about whether a rider is assigned")
+    if answer["eta_minutes"] is not None and answer["eta_minutes"] != facts.eta_minutes:
+        found.append(f"says {answer['eta_minutes']} minutes, the ETA is {facts.eta_minutes}")
+    if answer["is_late"] != (facts.is_late and facts.timing_shown):
+        found.append(f"wrong about being late: it is {'' if facts.is_late else 'not '}late")
+    invented = set(answer["reason_codes"]) - facts.reason_codes
+    if invented:
+        found.append(f"reasons we did not find: {', '.join(sorted(invented))}")
+    unknown = [n for n in _numbers_said(answer["reply"]) if not _is_known(n, facts)]
+    if unknown:
+        found.append(f"numbers that are not in the data: {', '.join(f'{n:g}' for n in unknown)}")
+    return found
+
+
+# ---------- numbers ----------
+
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+_WORDS = {
+    "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+    "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
+}  # fmt: skip
+
+
+def _numbers_said(reply: str) -> list[float]:
+    words = [float(value) for word, value in _WORDS.items() if re.search(rf"\b{word}\b", reply, re.I)]
+    return [float(n) for n in _NUMBER.findall(reply)] + words
+
+
+def _is_known(number: float, facts: Facts) -> bool:
+    """Rounding is fine: 1.23 km may be called 1.2 or 1."""
+    return any(abs(number - f) < 0.06 or number in (math.floor(f), math.ceil(f)) for f in facts.numbers)
+
+
+def numbers_in(value: object) -> set[float]:
+    """Every number in a tool result, also inside sentences such as "took 25 min". Timestamps are skipped."""
+    if isinstance(value, bool) or value is None:
+        return set()
+    if isinstance(value, (int, float)):
+        return {float(value)}
+    if isinstance(value, str):
+        return set() if re.match(r"\d{4}-\d\d-\d\dT", value) else {float(n) for n in _NUMBER.findall(value)}
+    parts = value.values() if isinstance(value, dict) else value if isinstance(value, (list, tuple)) else ()
+    return {n for part in parts for n in numbers_in(part)}
+
+
+# ---------- wording ----------
+
+JUDGE_PROMPT = """You check the replies of a food delivery support assistant before customers see them.
+
+You get the facts we have about one order, and a reply. Decide whether everything the reply states or implies \
+is supported by the facts. It is not supported if it contradicts them or adds something they do not contain: \
+a step that has not happened (the food was collected, is on its way to the customer, has arrived), a rider when \
+none is assigned, a cause, a time, a distance, a promise. READY food is still at the restaurant; a rider assigned \
+to a READY order is on the way to the restaurant, not to the customer. Greetings, apologies, and saying that \
+something is not known are fine."""
+
+JUDGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "unsupported": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Each statement of the reply that the facts do not support, quoted. Empty if there are none.",
+        },
+        "supported": {"type": "boolean", "description": "True only if the list is empty"},
+    },
+    "required": ["unsupported", "supported"],
+    "additionalProperties": False,
+}

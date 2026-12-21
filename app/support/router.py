@@ -12,7 +12,6 @@ from app.models import Order
 from app.orders.service import get_order_for
 from app.schemas import ErrorResponse, SupportAnswer, SupportAsk
 from app.support import agent, fallback
-from app.support.delays import classify
 from app.support.tools import SupportTools, load_context
 
 router = APIRouter(prefix="/api/support", tags=["AI support"])
@@ -31,9 +30,10 @@ async def ask(
     session: AsyncSession = Depends(get_session),
     _: None = Depends(rate_limit("support", capacity=10, per_minute=20)),
 ) -> dict:
-    """Claude answers through tool calls over this order's real data (status, rider position, ETA, delay analysis).
-    `status` in the response always comes straight from the database. Without the order_id, a customer's most
-    recent order is used."""
+    """Claude answers through tool calls over this order's real data (status, rider position, ETA, delay analysis),
+    and every fact and number in its reply is checked against the database before you see it. `source` says who
+    wrote the answer: `claude`, or `fallback` (a plain one built from the same data). Without an order_id, a
+    customer's most recent order is used."""
     if body.order_id:
         order = await get_order_for(session, principal, body.order_id)
     elif principal.role == "customer":
@@ -53,15 +53,12 @@ async def ask(
     try:
         reply = await agent.ask_claude(body.question, tools)
         text, model = reply.text, reply.model
-        if agent.contradicts_status(text, order.status):
-            log.warning("AI answer contradicted the real status; using fallback", extra={"data": {"order_id": str(order.id), "status": order.status}})
-            raise agent.SupportUnavailable("contradiction")
     except agent.SupportUnavailable as exc:
         log.info("support fallback", extra={"data": {"order_id": str(order.id), "why": str(exc)}})
-        tools.used.clear()
+        tools = SupportTools(ctx)
         text, source, model = fallback.answer(body.question, tools), "fallback", None
 
-    delay = classify(ctx.order, ctx.events, ctx.rider, ctx.now)
+    delay = tools.report
     return {
         "answer": text,
         "order_id": str(order.id),

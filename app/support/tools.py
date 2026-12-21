@@ -12,9 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.geo import haversine_km
 from app.core.redis import get_redis
-from app.core.time import iso
+from app.core.time import iso, to_epoch
 from app.models import Order, OrderEvent, Restaurant
 from app.support.delays import classify
+from app.support.grounding import Facts, numbers_in
 from app.tracking.eta import compute_eta
 from app.tracking.state import get_rider_location, order_state
 
@@ -87,13 +88,29 @@ class SupportTools:
     def __init__(self, ctx: OrderContext) -> None:
         self.ctx = ctx
         self.used: list[str] = []
+        self.results: dict[str, dict] = {}  # what Claude has been shown
+        self.report = classify(ctx.order, ctx.events, ctx.rider, ctx.now)
 
     def run(self, name: str) -> dict[str, Any]:
         handler = getattr(self, f"_{name}", None)
         if name not in {t["name"] for t in TOOL_DEFINITIONS} or handler is None:
             return {"error": f"unknown tool {name}"}
         self.used.append(name)
-        return handler()
+        self.results[name] = handler()
+        return self.results[name]
+
+    def facts(self) -> Facts:
+        """What is really true about this order, to check an answer against."""
+        order = self.ctx.order
+        return Facts(
+            status=order.status,
+            rider_assigned=order.rider_id is not None,
+            eta_minutes=self.report["eta_minutes"],
+            is_late=self.report["is_late"],
+            reason_codes=frozenset(r["code"] for r in self.report["reasons"]),
+            numbers=frozenset(numbers_in(self.results)),
+            timing_shown=bool({"get_eta", "get_delay_analysis"} & set(self.used)),
+        )
 
     def run_json(self, name: str) -> str:
         return json.dumps(self.run(name), default=str)
@@ -106,6 +123,7 @@ class SupportTools:
             "status": o.status,
             "meaning": STATUS_MEANING[o.status],
             "payment_status": o.payment_status,
+            "rider_assigned": o.rider_id is not None,
             "restaurant": self.ctx.restaurant_name,
             "items": [f"{i.get('quantity', 1)} x {i.get('name', 'item')}" for i in (o.items or [])],
             "total": float(o.total),
@@ -145,25 +163,30 @@ class SupportTools:
     def _get_eta(self) -> dict:
         o = self.ctx.order
         eta = compute_eta(order_state(o), self.ctx.rider, self.ctx.now)
-        report = classify(o, self.ctx.events, self.ctx.rider, self.ctx.now)
+        report = self.report
+        promised_in = round((to_epoch(o.promised_at) - self.ctx.now) / 60) if o.promised_at else None
         return {
             "status": o.status,
             "eta_minutes": eta.minutes if eta else None,
             "eta_stage": eta.stage if eta else None,
             "estimated_arrival": eta.as_dict()["at"] if eta else None,
             "promised_by": iso(o.promised_at),
+            "promised_in_minutes": promised_in if promised_in and promised_in > 0 else None,
             "is_late": report["is_late"],
             "minutes_late": report["minutes_late"],
             "at_risk_of_being_late": report["at_risk"],
         }
 
     def _get_delay_analysis(self) -> dict:
-        report = classify(self.ctx.order, self.ctx.events, self.ctx.rider, self.ctx.now)
+        report = self.report
         return {
             "status": self.ctx.order.status,
             "is_late": report["is_late"],
             "at_risk_of_being_late": report["at_risk"],
             "minutes_late": report["minutes_late"],
-            "reasons": [{"reason": r["label"], "evidence": r["detail"], "severity": r["severity"]} for r in report["reasons"]],
-            "note": None if report["reasons"] else "No delay causes found; the order is moving normally.",
+            "reasons": [
+                {"code": r["code"], "reason": r["label"], "evidence": r["detail"], "severity": r["severity"]}
+                for r in report["reasons"]
+            ],
+            "note": None if report["reasons"] else "No delay causes found.",
         }

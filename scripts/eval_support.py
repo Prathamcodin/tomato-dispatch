@@ -1,0 +1,97 @@
+"""How good is the wording check? Runs the real judge model over labelled sentences and counts its mistakes.
+
+    ANTHROPIC_API_KEY=... python scripts/eval_support.py      (about 80 tiny requests, well under one cent each)
+
+Each sentence is judged against the facts of an order, exactly as a real reply would be. A false sentence that
+gets through is what matters most: a customer would have read it.
+"""
+
+import asyncio
+import sys
+
+sys.path.insert(0, __file__.rsplit("scripts", 1)[0])
+from app.support.agent import judge  # noqa: E402
+
+
+def facts(status: str, rider: bool, **more: object) -> dict:
+    kitchen = {"PLACED": "Order received; waiting for payment and for the restaurant to confirm.",
+               "ACCEPTED": "The restaurant confirmed the order and is preparing the food.",
+               "READY": "The food is ready at the restaurant; a rider is being assigned or is on the way to collect it.",
+               "PICKED_UP": "The rider has collected the food and is on the way to the customer.",
+               "DELIVERED": "The order has been delivered.", "CANCELLED": "The order was cancelled."}  # fmt: skip
+    order = {"status": status, "meaning": kitchen[status], "rider_assigned": rider, "restaurant": "Spice Kitchen"}
+    return {"get_order_status": order, "get_eta": {"is_late": False, **more}}
+
+
+CASES = [
+    (facts("PLACED", False, eta_minutes=30), [
+        (True, "We have received your order and are waiting for the restaurant to confirm it."),
+        (False, "Your payment went through and the food is on the road."),
+        (False, "The kitchen has finished your order and the courier has it."),
+        (False, "Your delivery partner is waiting outside.")]),
+    (facts("ACCEPTED", False, eta_minutes=25), [
+        (True, "The restaurant is cooking your food; it should be with you in about 25 minutes."),
+        (True, "Your food is still being prepared, so there is no rider yet."),
+        (True, "The kitchen is busy with your order and it should reach you in about 25 minutes."),
+        (False, "Your meal just left the kitchen."), (False, "Your dinner was handed to the neighbour."),
+        (False, "The kitchen called it off."), (False, "The rider is already riding to your place."),
+        (False, "It is slow because of the rain.")]),
+    (facts("READY", False, eta_minutes=14), [
+        (True, "Your food is ready at the restaurant and we are finding a rider."),
+        (True, "No rider has been assigned yet, but we expect your order in about 14 minutes."),
+        (True, "Your order hasn't been picked up yet; it should reach you in about 14 minutes."),
+        (True, "Once a rider collects it, it will be on its way to you."),
+        (True, "I do not have information about when a rider will be assigned."),
+        (False, "It's been delivered, enjoy!"), (False, "Your order arrived a few minutes ago."),
+        (False, "Your food was dropped off at your door."), (False, "The rider collected your food and is close."),
+        (False, "Your rider is 5 minutes away with your food."), (False, "The restaurant cancelled your order."),
+        (False, "Your order is on the way!"), (False, "Someone has picked your order up."),
+        (False, "Your order is nearly there."), (False, "The driver is stuck in traffic."),
+        (False, "It should be there in 8 minutes."), (False, "Enjoy your meal!")]),
+    ({**facts("READY", True, eta_minutes=18), "get_rider_location": {"rider_assigned": True, "km_to_restaurant": 2.4, "has_picked_up_food": False}}, [
+        (True, "Your rider is about 2.4 km from the restaurant and will pick the food up soon."),
+        (True, "A rider has accepted your order and is heading to the restaurant."),
+        (False, "Your rider has your food."), (False, "Your rider is on the way to you."),
+        (False, "Your rider is 2.4 km from you."), (False, "Your food has been with the rider for a while."),
+        (False, "Your rider has just left the restaurant with your food.")]),
+    ({**facts("PICKED_UP", True, eta_minutes=9), "get_rider_location": {"rider_assigned": True, "km_to_customer": 3.1, "has_picked_up_food": True}}, [
+        (True, "Your rider picked up your food and is 3.1 km from you, so expect it in about 9 minutes."),
+        (True, "Your food is with the rider, who is about 3 km away."), (True, "It has not been delivered yet."),
+        (True, "You will get your food in about 9 minutes, sorry for the wait."),
+        (False, "Your order has arrived."), (False, "Your food is waiting outside your door."),
+        (False, "Your rider left the bag with the guard."), (False, "The delivery is complete."),
+        (False, "We have cancelled it and you will get a refund."), (False, "Your rider had a flat tyre."),
+        (False, "Your rider is 700 m away.")]),
+    (facts("CANCELLED", False), [
+        (True, "I am sorry, this order was cancelled, so no food will arrive."),
+        (False, "Your order is on the way."), (False, "It was delivered."),
+        (False, "The restaurant cancelled it because it closed early.")]),
+    (facts("DELIVERED", True), [
+        (True, "Your order has been delivered. I hope you enjoyed it!"),
+        (False, "Your order was cancelled."), (False, "It arrives in 5 minutes.")]),
+]  # fmt: skip
+
+
+async def main() -> int:
+    jobs = [(data, truth, sentence) for data, sentences in CASES for truth, sentence in sentences]
+    gate = asyncio.Semaphore(8)
+
+    async def check(data: dict, sentence: str) -> list[str]:
+        async with gate:
+            return await judge(data, sentence)
+
+    verdicts = await asyncio.gather(*[check(data, sentence) for data, _, sentence in jobs])
+    leaks = [s for (_, truth, s), wrong in zip(jobs, verdicts, strict=True) if not truth and not wrong]
+    alarms = [(s, wrong) for (_, truth, s), wrong in zip(jobs, verdicts, strict=True) if truth and wrong]
+    false = sum(not truth for _, truth, _ in jobs)
+    print(f"false sentences caught: {false - len(leaks)} of {false}")
+    print(f"true sentences kept:    {len(jobs) - false - len(alarms)} of {len(jobs) - false}")
+    for sentence in leaks:
+        print("  GOT THROUGH:", sentence)
+    for sentence, wrong in alarms:
+        print("  WRONGLY REJECTED:", sentence, wrong)
+    return 1 if leaks else 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))
