@@ -1,9 +1,12 @@
 """JWT auth, roles and password hashing."""
 
+import asyncio
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import lru_cache
 
 import jwt
 from argon2 import PasswordHasher
@@ -18,20 +21,27 @@ ROLES = ("customer", "restaurant", "rider", "admin")
 JWT_ALGORITHM = "HS256"
 JWT_ISSUER = "tomato"
 
-_hasher = PasswordHasher()
+# Argon2id with the OWASP minimum (19 MiB, 2 passes). Hashing is slow on purpose, so it runs in its own two
+# threads: a burst of logins queues there instead of freezing every other request or eating all the memory.
+_hasher = PasswordHasher(time_cost=2, memory_cost=19_456, parallelism=1)
+_hash_threads = ThreadPoolExecutor(max_workers=2, thread_name_prefix="argon2")
+_NOBODY = _hasher.hash("no account has this password")
 
 
-def hash_password(password: str) -> str:
-    return _hasher.hash(password)
-
-
-def verify_password(password_hash: str | None, password: str) -> bool:
-    if not password_hash:
-        return False
+def _verify(password_hash: str | None, password: str) -> bool:
     try:
-        return _hasher.verify(password_hash, password)
+        # Unknown accounts are checked too, against a dummy, so the answer takes the same time either way.
+        return _hasher.verify(password_hash or _NOBODY, password) and password_hash is not None
     except (VerifyMismatchError, VerificationError, InvalidHashError):
         return False
+
+
+async def hash_password(password: str) -> str:
+    return await asyncio.get_running_loop().run_in_executor(_hash_threads, _hasher.hash, password)
+
+
+async def verify_password(password_hash: str | None, password: str) -> bool:
+    return await asyncio.get_running_loop().run_in_executor(_hash_threads, _verify, password_hash, password)
 
 
 @dataclass(frozen=True)
@@ -57,10 +67,18 @@ def create_token(user_id: uuid.UUID, role: str, ttl_seconds: int | None = None) 
 
 
 def decode_token(token: str) -> Principal:
+    principal, expires = _decode(token, settings.jwt_secret)
+    if expires <= time.time():
+        raise Unauthorized("Token has expired", code="TOKEN_EXPIRED")
+    return principal
+
+
+@lru_cache(maxsize=20_000)  # riders send the same token every few seconds; failures are not cached
+def _decode(token: str, secret: str) -> tuple[Principal, float]:
     try:
         data = jwt.decode(
             token,
-            settings.jwt_secret,
+            secret,
             algorithms=[JWT_ALGORITHM],
             issuer=JWT_ISSUER,
             options={"require": ["sub", "role", "exp"]},
@@ -76,7 +94,7 @@ def decode_token(token: str) -> Principal:
         user_id = uuid.UUID(str(data["sub"]))
     except ValueError as exc:
         raise Unauthorized("Invalid token subject", code="INVALID_TOKEN") from exc
-    return Principal(id=user_id, role=role)
+    return Principal(id=user_id, role=role), float(data["exp"])
 
 
 _bearer = HTTPBearer(auto_error=False, description="JWT from /api/auth/login or /api/eval/actors")

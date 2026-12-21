@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.db import get_session, session_factory
 from app.core.errors import BadRequest, Conflict, NotFound, Unauthorized
-from app.core.ratelimit import rate_limit
+from app.core.ratelimit import rate_limit, take_token
 from app.core.security import Principal, create_token, current_principal, hash_password, verify_password
 from app.models import Customer, Restaurant, Rider, User
 from app.schemas import ErrorResponse, LoginIn, MeOut, RegisterIn, TokenOut
@@ -28,14 +28,15 @@ log = logging.getLogger("tomato.auth")
 async def register(
     body: RegisterIn,
     session: AsyncSession = Depends(get_session),
-    _: None = Depends(rate_limit("register", capacity=10, per_minute=10, by="ip")),
+    _: None = Depends(rate_limit("register", capacity=20, per_minute=20, by="ip")),
 ) -> dict:
-    if body.role in ("restaurant",) and body.location is None:
+    if body.role == "restaurant" and body.location is None:
         raise BadRequest("Restaurants need a location", code="LOCATION_REQUIRED")
     user_id = uuid.uuid4()
+    password_hash = await hash_password(body.password)  # before the transaction: it is slow on purpose
     try:
         async with session.begin():
-            session.add(User(id=user_id, role=body.role, name=body.name, email=body.email.lower(), password_hash=hash_password(body.password)))
+            session.add(User(id=user_id, role=body.role, name=body.name, email=body.email.lower(), password_hash=password_hash))
             await session.flush()
             if body.role == "customer":
                 session.add(Customer(id=user_id, name=body.name, lat=body.location.lat if body.location else None, lng=body.location.lng if body.location else None))
@@ -58,10 +59,13 @@ async def register(
 async def login(
     body: LoginIn,
     session: AsyncSession = Depends(get_session),
-    _: None = Depends(rate_limit("login", capacity=10, per_minute=10, by="ip")),
+    _: None = Depends(rate_limit("login", capacity=20, per_minute=20, by="ip")),
 ) -> dict:
+    # Per account as well, so guessing one password from many addresses does not help.
+    await take_token("login_account", body.email.lower(), capacity=10, per_minute=10)
     user = await session.scalar(select(User).where(User.email == body.email.lower()))
-    if user is None or not verify_password(user.password_hash, body.password):
+    await session.close()  # do not hold a connection while the password is checked
+    if not await verify_password(user.password_hash if user else None, body.password) or user is None:
         raise Unauthorized("Wrong email or password", code="INVALID_CREDENTIALS")
     return {"access_token": create_token(user.id, user.role), "user_id": str(user.id), "role": user.role}
 
@@ -75,16 +79,21 @@ async def me(principal: Principal = Depends(current_principal), session: AsyncSe
 
 
 async def ensure_admin() -> None:
-    """Create the admin account from ADMIN_EMAIL / ADMIN_PASSWORD on startup, if set and missing."""
+    """Make ADMIN_EMAIL / ADMIN_PASSWORD work: create the account on startup, or apply a changed password."""
     if not settings.admin_email or not settings.admin_password:
         return
-    try:
-        async with session_factory()() as session:
-            async with session.begin():
-                exists = await session.scalar(select(User.id).where(User.email == settings.admin_email.lower()))
-                if exists:
-                    return
-                session.add(User(id=uuid.uuid4(), role="admin", name="Admin", email=settings.admin_email.lower(), password_hash=hash_password(settings.admin_password)))
-    except IntegrityError:
-        return  # another process created it at the same moment
-    log.info("admin account created", extra={"data": {"email": settings.admin_email}})
+    email = settings.admin_email.lower()
+    async with session_factory()() as session:
+        admin = await session.scalar(select(User).where(User.email == email, User.role == "admin"))
+        if admin is not None and await verify_password(admin.password_hash, settings.admin_password):
+            return
+        password_hash = await hash_password(settings.admin_password)
+        try:
+            if admin is None:
+                session.add(User(id=uuid.uuid4(), role="admin", name="Admin", email=email, password_hash=password_hash))
+            else:
+                admin.password_hash = password_hash
+            await session.commit()
+        except IntegrityError:
+            return  # another process created it at the same moment
+    log.info("admin account ready")

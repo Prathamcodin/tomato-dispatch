@@ -118,7 +118,6 @@ class ActorsIn(BaseModel):
     riders: int = Field(default=0, ge=0, le=2000)
     restaurants: int = Field(default=0, ge=0, le=500)
     customers: int = Field(default=0, ge=0, le=5000)
-    admins: int = Field(default=0, ge=0, le=10)
     near: Point = Field(default_factory=lambda: Point(lat=12.9716, lng=77.5946))
     rider_capacity: int = Field(default=2, ge=1, le=10)
     radius_km: float = Field(default=3.0, gt=0, le=50)
@@ -144,7 +143,6 @@ class ActorsOut(BaseModel):
     riders: list[RiderActor]
     restaurants: list[Actor]
     customers: list[Actor]
-    admins: list[Actor] = []
 
 
 # ---------- orders ----------

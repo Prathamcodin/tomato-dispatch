@@ -32,12 +32,13 @@
 <body>
 <aside>
   <h1><span>Tomato</span> live dispatch</h1>
-  <div class="sub">Refreshes every 2 seconds. Admin token required.</div>
-  <div id="login">
-    <input id="token" placeholder="Paste an admin token (from /api/eval/actors with admins: 1)">
-    <button id="save">Show map</button>
-    <div class="err" id="err"></div>
-  </div>
+  <div class="sub">Refreshes every 2 seconds. For admins only.</div>
+  <form id="login">
+    <input id="email" type="email" placeholder="Admin email" autocomplete="username" required>
+    <input id="password" type="password" placeholder="Password" autocomplete="current-password" required style="margin-top:6px">
+    <button>Log in</button>
+  </form>
+  <div class="err" id="err"></div>
   <div class="safety">
     <div class="row"><span>Orders accepted by two riders</span><span id="dbl">–</span></div>
     <div class="row"><span>Riders over capacity</span><span id="over">–</span></div>
@@ -59,12 +60,23 @@
 </aside>
 <div id="map"></div>
 <script>
-const params = new URLSearchParams(location.search);
-let token = params.get("token") || localStorage.getItem("tomato_ops_token") || "";
-document.getElementById("token").value = token;
-document.getElementById("save").onclick = () => {
-  token = document.getElementById("token").value.trim();
-  localStorage.setItem("tomato_ops_token", token);
+let token = sessionStorage.getItem("tomato_ops_token") || "";
+const loginForm = document.getElementById("login");
+const showError = (text) => { document.getElementById("err").textContent = text; };
+function signedIn(newToken) {
+  token = newToken;
+  sessionStorage.setItem("tomato_ops_token", token);
+  loginForm.style.display = token ? "none" : "block";
+}
+signedIn(token);
+loginForm.onsubmit = async (event) => {
+  event.preventDefault();
+  const body = JSON.stringify({ email: document.getElementById("email").value, password: document.getElementById("password").value });
+  const r = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+  const answer = await r.json();
+  if (!r.ok) return showError(answer.error?.message || "Login failed");
+  if (answer.role !== "admin") return showError("This account is not an admin.");
+  signedIn(answer.access_token);
   tick();
 };
 
@@ -76,6 +88,7 @@ let centered = false;
 
 async function api(path) {
   const r = await fetch(path, { headers: { Authorization: "Bearer " + token } });
+  if (r.status === 401) signedIn("");
   if (!r.ok) throw new Error((await r.json()).error?.message || r.statusText);
   return r.json();
 }
@@ -90,7 +103,7 @@ async function tick() {
   if (!token) return;
   try {
     const [ov, rd, od] = await Promise.all([api("/api/ops/overview"), api("/api/ops/riders"), api("/api/ops/orders")]);
-    document.getElementById("err").textContent = "";
+    showError("");
     setSafety("dbl", ov.invariants.orders_with_two_accepted_offers);
     setSafety("over", ov.invariants.riders_over_capacity);
     document.getElementById("online").textContent = ov.riders_online;
@@ -113,7 +126,8 @@ async function tick() {
       const onTheWay = o.status === "PICKED_UP";
       const color = onTheWay ? "#c084fc" : "#7aa2ff";
       if (o.status === "READY" && !o.rider_id) {
-        L.circleMarker([o.pickup.lat, o.pickup.lng], { radius: 4, color, fillOpacity: 0.6, weight: 1 }).bindTooltip("waiting for a rider").addTo(orderLayer);
+        const label = o.has_open_offer ? "offered to a rider" : "waiting for a rider";
+        L.circleMarker([o.pickup.lat, o.pickup.lng], { radius: 4, color, fillOpacity: 0.6, weight: 1 }).bindTooltip(label).addTo(orderLayer);
       }
       const rider = o.rider_id && byId[o.rider_id];
       if (rider) {
@@ -126,7 +140,7 @@ async function tick() {
       centered = true;
     }
   } catch (e) {
-    document.getElementById("err").textContent = e.message;
+    showError(e.message);
   }
 }
 tick();

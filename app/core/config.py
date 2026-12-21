@@ -4,11 +4,14 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+# These are in the public repository, so anybody could sign an admin token with them.
+DEV_JWT_SECRET = "local-dev-secret-change-me-0123456789"
+PUBLISHED = {"", DEV_JWT_SECRET, "change-me-to-a-long-random-string", "change-me", "admin-password-change-me"}
 
 
 def _edge_header() -> str:
@@ -22,7 +25,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=(PROJECT_ROOT / ".env", ".env"), env_file_encoding="utf-8", extra="ignore")
 
     app_name: str = "Tomato Dispatch API"
-    environment: str = "development"
+    # Production unless told otherwise, so a forgotten variable is a clear startup error and not an open door.
+    environment: Literal["production", "development", "test"] = "production"
     log_level: str = "INFO"
 
     # Storage
@@ -36,7 +40,7 @@ class Settings(BaseSettings):
     redis_max_connections: int = 60
 
     # Auth
-    jwt_secret: str = "dev-only-secret-change-me-0123456789abcdef"
+    jwt_secret: str = ""
     jwt_ttl_seconds: int = 7 * 24 * 3600
     admin_email: str | None = None
     admin_password: str | None = None
@@ -86,6 +90,20 @@ class Settings(BaseSettings):
         if value.startswith("postgresql://"):
             value = "postgresql+asyncpg://" + value[len("postgresql://") :]
         return value.replace("sslmode=", "ssl=")
+
+    @model_validator(mode="after")
+    def _refuse_published_secrets(self) -> "Settings":
+        if self.environment != "production":
+            self.jwt_secret = self.jwt_secret or DEV_JWT_SECRET
+            return self
+        if self.jwt_secret in PUBLISHED or len(self.jwt_secret) < 32:
+            raise ValueError(
+                "JWT_SECRET must be a private random value of at least 32 characters. Create one with: "
+                'python -c "import secrets; print(secrets.token_urlsafe(48))" (or set ENVIRONMENT=development locally)'
+            )
+        if self.admin_email and (self.admin_password or "") in PUBLISHED:
+            raise ValueError("ADMIN_PASSWORD must not be one of the example values from the repository")
+        return self
 
 
 settings = Settings()

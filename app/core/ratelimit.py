@@ -13,11 +13,12 @@ from collections.abc import Awaitable, Callable
 from typing import Literal
 
 from fastapi import Request, Response
+from redis.exceptions import RedisError
 
 from app.core import keys
 from app.core.config import settings
-from app.core.errors import TooManyRequests
-from app.core.redis import LuaScript, get_redis
+from app.core.errors import AppError, TooManyRequests
+from app.core.redis import LuaScript, get_redis, note_redis_failure, redis_is_away
 from app.core.security import decode_token
 
 log = logging.getLogger("tomato.ratelimit")
@@ -50,9 +51,9 @@ return {allowed, tostring(tokens), retry_ms}
 
 
 def client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    """The caller's address. X-Forwarded-For is never used: anyone can send one with whatever they like."""
+    if settings.client_ip_header and (address := request.headers.get(settings.client_ip_header)):
+        return address
     return request.client.host if request.client else "unknown"
 
 
@@ -63,36 +64,41 @@ def _subject(request: Request, by: str) -> str:
         if token:
             try:
                 return f"u:{decode_token(token).id}"
-            except Exception:
+            except AppError:
                 pass
     return f"ip:{client_ip(request)}"
+
+
+async def take_token(bucket: str, subject: str, *, capacity: int, per_minute: float) -> int | None:
+    """Use one token and return how many are left (None if not limited). Raises 429 when there are none."""
+    if not settings.rate_limit_enabled or redis_is_away():
+        return None
+    try:
+        allowed, remaining, retry_ms = await _TOKEN_BUCKET(
+            get_redis(), [keys.rate_limit(bucket, subject)], [capacity, per_minute / 60.0, int(time.time() * 1000), 1]
+        )
+    except (RedisError, OSError) as exc:
+        note_redis_failure()
+        log.warning("rate limiter unavailable, allowing requests: %s: %s", type(exc).__name__, exc)
+        return None
+    if not int(allowed):
+        retry_after = max(1, math.ceil(int(retry_ms) / 1000))
+        raise TooManyRequests(
+            f"Too many requests. Try again in {retry_after} s.",
+            code="RATE_LIMITED",
+            details={"bucket": bucket, "limit_per_minute": per_minute, "retry_after_seconds": retry_after},
+            headers={"Retry-After": str(retry_after), "X-RateLimit-Limit": str(capacity), "X-RateLimit-Remaining": "0"},
+        )
+    return max(0, int(float(remaining)))
 
 
 def rate_limit(
     bucket: str, *, capacity: int, per_minute: float, by: Literal["user", "ip"] = "user"
 ) -> Callable[[Request, Response], Awaitable[None]]:
-    rate = per_minute / 60.0
-
     async def dependency(request: Request, response: Response) -> None:
-        if not settings.rate_limit_enabled:
-            return
-        subject = _subject(request, by)
-        try:
-            allowed, remaining, retry_ms = await _TOKEN_BUCKET(
-                get_redis(), [keys.rate_limit(bucket, subject)], [capacity, rate, int(time.time() * 1000), 1]
-            )
-        except Exception:
-            log.warning("rate limiter unavailable, allowing request", exc_info=True)
-            return
-        response.headers["X-RateLimit-Limit"] = str(capacity)
-        response.headers["X-RateLimit-Remaining"] = str(max(0, int(float(remaining))))
-        if not int(allowed):
-            retry_after = max(1, math.ceil(int(retry_ms) / 1000))
-            raise TooManyRequests(
-                f"Too many requests. Try again in {retry_after} s.",
-                code="RATE_LIMITED",
-                details={"bucket": bucket, "limit_per_minute": per_minute, "retry_after_seconds": retry_after},
-                headers={"Retry-After": str(retry_after), "X-RateLimit-Limit": str(capacity), "X-RateLimit-Remaining": "0"},
-            )
+        left = await take_token(bucket, _subject(request, by), capacity=capacity, per_minute=per_minute)
+        if left is not None:
+            response.headers["X-RateLimit-Limit"] = str(capacity)
+            response.headers["X-RateLimit-Remaining"] = str(left)
 
     return dependency

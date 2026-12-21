@@ -1,6 +1,7 @@
 """Test hook used by the automated graders: create many actors at once and hand back their tokens.
 
-Only mounted when EVAL_MODE=true; otherwise the route does not exist (404).
+Only mounted when EVAL_MODE=true; otherwise the route does not exist (404). It needs no login, so it never
+creates admins: those come from ADMIN_EMAIL / ADMIN_PASSWORD only.
 
 A call that creates riders and restaurants together makes them a fleet of their own. Without that, a test run in
 the same place would inherit the orders still waiting from the last one, and its riders would be busy with those.
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.core.geo import random_point_near
+from app.core.ratelimit import rate_limit
 from app.core.security import create_token
 from app.models import Customer, Restaurant, Rider, User
 from app.schemas import ActorsIn, ActorsOut
@@ -23,7 +25,11 @@ router = APIRouter(prefix="/api/eval", tags=["Eval (test hook)"])
 
 
 @router.post("/actors", response_model=ActorsOut, summary="Create riders, restaurants and customers near a point")
-async def create_actors(body: ActorsIn, session: AsyncSession = Depends(get_session)) -> dict:
+async def create_actors(
+    body: ActorsIn,
+    session: AsyncSession = Depends(get_session),
+    _: None = Depends(rate_limit("eval_actors", capacity=100, per_minute=100, by="ip")),
+) -> dict:
     """Riders start offline: they come online with their first location ping. Restaurants created here
     confirm paid orders automatically (auto-accept), so a payment moves an order straight to ACCEPTED;
     a restaurant repeating ACCEPTED afterwards gets a harmless 200."""
@@ -35,7 +41,6 @@ async def create_actors(body: ActorsIn, session: AsyncSession = Depends(get_sess
     riders: list[dict] = []
     restaurants: list[dict] = []
     customers: list[dict] = []
-    admins: list[dict] = []
 
     for i in range(body.riders):
         rid = uuid.uuid4()
@@ -53,10 +58,6 @@ async def create_actors(body: ActorsIn, session: AsyncSession = Depends(get_sess
         lat, lng = random_point_near(lat0, lng0, body.radius_km * 1.3, rng)
         users.append({"id": cid, "role": "customer", "name": f"Customer {batch}-{i + 1}"})
         customers.append({"id": cid, "name": f"Customer {batch}-{i + 1}", "lat": lat, "lng": lng})
-    for i in range(body.admins):
-        aid = uuid.uuid4()
-        users.append({"id": aid, "role": "admin", "name": f"Admin {batch}-{i + 1}"})
-        admins.append({"id": aid})
 
     async with session.begin():
         if users:
@@ -81,5 +82,4 @@ async def create_actors(body: ActorsIn, session: AsyncSession = Depends(get_sess
             {"id": str(c["id"]), "token": create_token(c["id"], "customer"), "name": c["name"], "lat": c["lat"], "lng": c["lng"]}
             for c in customers
         ],
-        "admins": [{"id": str(a["id"]), "token": create_token(a["id"], "admin")} for a in admins],
     }
