@@ -5,6 +5,7 @@ import uuid
 
 from sqlalchemy import func, select
 
+from app.core.config import settings
 from app.core.db import session_factory
 from app.models import Order
 from tests.helpers import actors, auth, pay, place, set_status
@@ -150,3 +151,58 @@ async def test_register_login_me(client):
     ok = await client.post("/api/auth/login", json={"email": "asha@example.com", "password": "secret-pass-1"})
     me = await client.get("/api/auth/me", headers={"Authorization": f"Bearer {ok.json()['access_token']}"})
     assert me.json()["role"] == "customer" and me.json()["name"] == "Asha"
+
+
+async def test_an_order_needs_something_in_it(client):
+    a = await actors(client)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+
+    async def order(**body: object) -> tuple[int, object]:
+        r = await client.post("/api/orders", json={"restaurant_id": rest["id"], **body}, headers=auth(cust))
+        return r.status_code, r.json().get("total")
+
+    for bad in ({}, {"items": []}, {"items": [], "total": 50}, {"items": [{"name": "  ", "price": 5}]},
+                {"items": [{"name": "Dosa", "price": 0}]}, {"items": [{"name": "Dosa", "price": 10, "quantity": 0}]},
+                {"items": [{"name": "Dosa\u0000", "price": 10}]}, {"items": [{"name": "Dosa", "price": 10}], "notes": "a\u0000b"}):
+        assert (await order(**bad))[0] == 422, bad
+    assert await order(items=[{"name": "Dosa", "price": 60.5, "quantity": 2}], notes=None) == (201, 121.0)
+    # The brief does not define the body, so test mode also takes one total, or items without prices.
+    assert await order(items=[{"name": "Dosa"}], total=80) == (201, 80.0)
+    assert await order(items=["Dosa", {"name": "Idli", "qty": 2}]) == (201, 300.0)
+
+
+async def test_outside_test_mode_every_item_needs_a_price(client, monkeypatch):
+    a = await actors(client)
+    monkeypatch.setattr(settings, "eval_mode", False)
+    for body in ({"items": ["Dosa"]}, {"items": ["Dosa"], "total": 1}, {"total": 1}):
+        r = await client.post("/api/orders", json={"restaurant_id": a["restaurants"][0]["id"], **body}, headers=auth(a["customers"][0]))
+        assert r.status_code == 422 and r.json()["error"]["code"] in ("PRICE_REQUIRED", "INVALID_TOTAL"), body
+
+
+async def test_with_a_menu_the_customer_cannot_choose_the_price(client):
+    a = await actors(client, restaurants=2)
+    cust, (rest, rival) = a["customers"][0], a["restaurants"]
+    url, menu = f"/api/restaurants/{rest['id']}/menu", {"items": [{"id": "dosa", "name": "Masala Dosa", "price": 120}]}
+    assert (await client.put(url, json=menu, headers=auth(rival))).status_code == 403
+    assert (await client.put(url, json=menu, headers=auth(cust))).status_code == 403
+    assert (await client.put(url, json=menu, headers=auth(rest))).status_code == 200
+    assert (await client.get(url, headers=auth(cust))).json()["items"] == [{"id": "dosa", "name": "Masala Dosa", "price": 120.0}]
+
+    async def order(item: dict) -> dict:
+        r = await client.post("/api/orders", json={"restaurant_id": rest["id"], "items": [item]}, headers=auth(cust))
+        return r.json()
+
+    assert (await order({"id": "dosa", "price": 1, "quantity": 2}))["total"] == 240.0
+    assert (await order({"name": "masala dosa", "price": 1}))["total"] == 120.0
+    assert (await order({"name": "Lobster", "price": 1}))["error"]["code"] == "ITEM_NOT_ON_MENU"
+
+
+async def test_order_list_filters_by_status_and_refuses_unknown_ones(client):
+    a = await actors(client)
+    cust = a["customers"][0]
+    order = await place(client, cust, a["restaurants"][0])
+    found = (await client.get("/api/orders?status=placed", headers=auth(cust))).json()["orders"]
+    assert [o["id"] for o in found] == [order["id"]]
+    assert (await client.get("/api/orders?status=DELIVERED", headers=auth(cust))).json()["orders"] == []
+    wrong = await client.get("/api/orders?status=banana", headers=auth(cust))
+    assert wrong.status_code == 422 and wrong.json()["error"]["code"] == "VALIDATION_ERROR"

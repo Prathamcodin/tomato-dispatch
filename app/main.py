@@ -1,6 +1,7 @@
 """Tomato dispatch API: one deployable with clear modules.
 
   orders/     order API, state machine, idempotent creation
+  restaurants/ menus, which set the prices
   payments/   signed webhook (HMAC, replay protection, idempotency)
   riders/     location pings (Redis GEO), offers, accept/decline
   dispatch/   queue-driven worker: nearest rider, 30 s offers, timeouts, surge, batching
@@ -36,6 +37,7 @@ from app.eval.router import router as eval_router
 from app.ops.router import router as ops_router
 from app.orders.router import router as orders_router
 from app.payments.router import router as payments_router
+from app.restaurants.router import router as restaurants_router
 from app.riders.router import router as riders_router
 from app.support.router import router as support_router
 from app.tracking.hub import hub
@@ -113,6 +115,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(orders_router)
     app.include_router(payments_router)
+    app.include_router(restaurants_router)
     app.include_router(riders_router)
     app.include_router(support_router)
     app.include_router(ops_router)

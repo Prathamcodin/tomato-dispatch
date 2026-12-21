@@ -4,20 +4,19 @@ Order of checks:
 1. Signature and freshness (signature.verify): forged and old replayed requests stop here.
 2. Idempotency: the event id is inserted with ON CONFLICT DO NOTHING in the same transaction
    that updates the order, so an event takes effect exactly once, even if two copies arrive
-   at the same moment.
-   - Same event id, byte-identical delivery (same t and v1): a replay of a captured request,
-     rejected with REPLAYED_WEBHOOK.
-   - Same event id, new signature (a genuine provider retry): acknowledged with 200,
-     "duplicate": true, and nothing changes.
+   at the same moment. A later copy (a provider retry, or a capture replayed inside the five
+   minutes) gets 200 with "duplicate": true and changes nothing. Answering an error instead
+   would make a real provider retry forever.
 3. payment.succeeded marks the order PAID if the amount covers the total. Only then can the
    restaurant accept it (or, for restaurants with auto-accept on, it is accepted right away).
+   Money that arrives for a cancelled order is marked REFUND_DUE.
 """
 
 import json
 import uuid
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,51 +31,60 @@ from app.payments import signature
 from app.tracking.state import order_state, publish_order_event, save_order_state
 
 HANDLED = {"payment.succeeded", "payment.failed"}
+MAX_AMOUNT = Decimal("9999999999.99")  # what the column holds
 
 
-def _parse_amount(raw: object) -> Decimal | None:
-    if raw is None:
-        return None
+def _invalid(message: str) -> BadRequest:
+    return BadRequest(message, code="INVALID_PAYLOAD")
+
+
+def _parse_amount(raw: object) -> Decimal:
     try:
         amount = Decimal(str(raw))
-    except (InvalidOperation, ValueError) as exc:
-        raise BadRequest("data.amount must be a number", code="INVALID_PAYLOAD") from exc
-    if amount < 0 or not amount.is_finite():
-        raise BadRequest("data.amount must be a non-negative number", code="INVALID_PAYLOAD")
+    except InvalidOperation as exc:
+        raise _invalid("data.amount must be a number") from exc
+    if isinstance(raw, bool) or not amount.is_finite() or not 0 <= amount <= MAX_AMOUNT:
+        raise _invalid(f"data.amount must be between 0 and {MAX_AMOUNT}")
     return amount.quantize(Decimal("0.01"))
+
+
+def _parse_event(raw_body: bytes) -> tuple[str, str, dict]:
+    try:
+        event = json.loads(raw_body)
+    except ValueError as exc:
+        raise _invalid("Body is not valid JSON") from exc
+    if not isinstance(event, dict):
+        raise _invalid("Body must be a JSON object")
+    event_id, event_type = str(event.get("id") or ""), str(event.get("type") or "")
+    for name, value, longest in (("id", event_id, 255), ("type", event_type, 64)):
+        if not value or len(value) > longest or not value.isprintable():
+            raise _invalid(f"The event needs a {name} of at most {longest} printable characters")
+    data = event.get("data")
+    return event_id, event_type, data if isinstance(data, dict) else {}
 
 
 async def process_webhook(session: AsyncSession, raw_body: bytes, signature_header: str | None) -> dict:
     signed_at = signature.verify(settings.webhook_secret, signature_header, raw_body, settings.webhook_tolerance_seconds)
-    try:
-        event = json.loads(raw_body)
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise BadRequest("Body is not valid JSON", code="INVALID_PAYLOAD") from exc
-    if not isinstance(event, dict) or not event.get("id") or not event.get("type"):
-        raise BadRequest("Event needs an id and a type", code="INVALID_PAYLOAD")
-
-    event_id = str(event["id"])[:255]
-    event_type = str(event["type"])
-    data = event.get("data") if isinstance(event.get("data"), dict) else {}
-    delivery_signature = (signature_header or "").strip()[:512]
+    event_id, event_type, data = _parse_event(raw_body)
     after: list[Step] = []
 
     async with session.begin():
         inserted = await session.execute(
             pg_insert(PaymentEvent)
-            .values(id=event_id, type=event_type, signature=delivery_signature, signed_at=signed_at, outcome="received", received_at=utcnow())
+            .values(
+                id=event_id,
+                type=event_type,
+                signature=signature.sign(settings.webhook_secret, signed_at, raw_body),
+                signed_at=signed_at,
+                outcome="received",
+                received_at=utcnow(),
+            )
             .on_conflict_do_nothing(index_elements=["id"])
             .returning(PaymentEvent.id)
         )
         if inserted.first() is None:
             existing = await session.get(PaymentEvent, event_id)
             assert existing is not None
-            if existing.signature == delivery_signature:
-                raise BadRequest(
-                    "This exact webhook delivery was already received; replays are rejected",
-                    code="REPLAYED_WEBHOOK",
-                    details={"event_id": event_id},
-                )
             order = await session.get(Order, existing.order_id) if existing.order_id else None
             return {
                 "received": True,
@@ -97,8 +105,10 @@ async def process_webhook(session: AsyncSession, raw_body: bytes, signature_head
         try:
             order_id = uuid.UUID(str(data.get("order_id")))
         except ValueError as exc:
-            raise BadRequest("data.order_id must be an order id", code="INVALID_PAYLOAD") from exc
-        amount = _parse_amount(data.get("amount"))
+            raise _invalid("data.order_id must be an order id") from exc
+        if event_type == "payment.succeeded" and data.get("amount") is None:
+            raise _invalid("data.amount is required: we never assume how much was paid")
+        amount = _parse_amount(data["amount"]) if data.get("amount") is not None else None
 
         order = (
             await session.execute(
@@ -111,12 +121,17 @@ async def process_webhook(session: AsyncSession, raw_body: bytes, signature_head
         record.amount = amount
 
         if event_type == "payment.succeeded":
+            already = await session.scalar(
+                select(func.coalesce(func.sum(PaymentEvent.amount), 0)).where(
+                    PaymentEvent.order_id == order.id, PaymentEvent.outcome == "underpaid"
+                )
+            )
             if order.status == "CANCELLED":
                 order.payment_status = "REFUND_DUE"
                 outcome = "refund_due"
             elif order.payment_status == "PAID":
                 outcome = "already_paid"
-            elif amount is not None and amount + Decimal("0.01") < order.total:
+            elif (amount or 0) + (already or 0) < order.total:
                 order.payment_status = "UNDERPAID"
                 outcome = "underpaid"
             else:
@@ -129,12 +144,11 @@ async def process_webhook(session: AsyncSession, raw_body: bytes, signature_head
                         session, order, "ACCEPTED", actor_role="system", actor_id=None, reason="auto-accepted after payment"
                     )
                     outcome = "paid_and_accepted"
-        else:  # payment.failed
-            if order.payment_status == "PAID":
-                outcome = "ignored_already_paid"
-            else:
-                order.payment_status = "FAILED"
-                outcome = "failed"
+        elif order.payment_status in ("PENDING", "FAILED"):  # payment.failed
+            order.payment_status = "FAILED"
+            outcome = "failed"
+        else:  # an earlier payment went through; a failed extra attempt does not undo it
+            outcome = "ignored"
 
         order.version += 1
         order.updated_at = utcnow()

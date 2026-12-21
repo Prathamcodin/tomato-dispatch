@@ -22,8 +22,8 @@ router = APIRouter(prefix="/api/payments", tags=["Payments"])
     responses={
         400: {
             "model": ErrorResponse,
-            "description": "MALFORMED_SIGNATURE, INVALID_SIGNATURE (forged), STALE_WEBHOOK (old timestamp), "
-            "REPLAYED_WEBHOOK (identical delivery seen before) or INVALID_PAYLOAD",
+            "description": "MALFORMED_SIGNATURE, INVALID_SIGNATURE (forged), STALE_WEBHOOK (an old request replayed) "
+            "or INVALID_PAYLOAD",
         },
         404: {"model": ErrorResponse, "description": "Unknown order"},
     },
@@ -48,7 +48,8 @@ async def payment_webhook(
     x_signature: str | None = Header(default=None, alias="X-Signature"),
 ) -> dict:
     """Header `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`.
-    The signature is checked against the raw bytes of the body. Each event id takes effect once."""
+    The signature is checked against the raw bytes of the body. Each event id takes effect once; sending it
+    again returns 200 with `"duplicate": true` and changes nothing."""
     raw_body = await request.body()
     return await service.process_webhook(session, raw_body, x_signature)
 

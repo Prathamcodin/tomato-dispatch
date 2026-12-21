@@ -64,7 +64,9 @@ async def main(base: str, secret: str) -> None:
         ok = await c.post("/api/payments/webhook", content=event, headers={"X-Signature": header, "Content-Type": "application/json"})
         check(ok.status_code == 200 and ok.json()["payment_status"] == "PAID", "valid webhook accepted", ok.json().get("outcome"))
         again = await c.post("/api/payments/webhook", content=event, headers={"X-Signature": header, "Content-Type": "application/json"})
-        check(again.status_code == 400 and again.json()["error"]["code"] == "REPLAYED_WEBHOOK", "identical replay rejected")
+        check(again.status_code == 200 and again.json()["duplicate"] is True, "the same event again changes nothing")
+        empty = await c.post("/api/orders", json={"restaurant_id": rest["id"], "items": []}, headers=H(cust["token"]))
+        check(empty.status_code == 422, "an empty order is refused")
 
         r = await c.post(f"/api/orders/{order['id']}/status", json={"status": "ACCEPTED"}, headers=H(rest["token"]))
         check(r.status_code == 200 and r.json()["status"] == "ACCEPTED", "restaurant accept", r.json().get("status"))

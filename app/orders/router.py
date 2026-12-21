@@ -45,7 +45,8 @@ async def create_order(
     _: None = Depends(rate_limit("orders", capacity=300, per_minute=1200)),
 ) -> dict:
     """Sending the same Idempotency-Key again returns the same order (header `Idempotent-Replayed: true`),
-    even when both requests arrive at the same moment. The total is computed by the server from the items."""
+    even when both requests arrive at the same moment. The server works out the total; if the restaurant has
+    published a menu, only the menu's prices count."""
     order, status_code, replayed = await service.create_order(session, principal, payload, idempotency_key)
     response.status_code = status_code
     if replayed:

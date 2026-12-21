@@ -1,8 +1,8 @@
 """Request and response models (these also drive the OpenAPI docs at /docs).
 
 Request models are deliberately forgiving about field names (lat/latitude, qty/quantity,
-restaurantId/restaurant_id, ...) and ignore unknown fields, so clients written against a
-slightly different shape still work. Values are still strictly validated.
+restaurantId/restaurant_id, ...) and ignore unknown fields, because the brief does not define the order
+body and clients may use a slightly different shape. Values are strictly validated.
 """
 
 import uuid
@@ -10,7 +10,16 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    AfterValidator,
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from app.models import ORDER_STATUSES
 
@@ -72,7 +81,7 @@ class RegisterIn(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     role: Literal["customer", "restaurant", "rider"]
-    name: str = Field(min_length=1, max_length=120)
+    name: Text = Field(min_length=1, max_length=120)
     email: str = Field(min_length=3, max_length=255, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     password: str = Field(min_length=8, max_length=128)
     location: Point | None = None
@@ -144,13 +153,15 @@ class ActorsOut(BaseModel):
 class OrderItemIn(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
-    name: str = Field(default="Item", max_length=200, validation_alias=AliasChoices("name", "title", "item", "dish"))
-    price: Decimal = Field(
-        default=Decimal("0"), ge=0, le=100_000, validation_alias=AliasChoices("price", "unit_price", "amount", "cost")
+    name: Text = Field(
+        default="Item", min_length=1, max_length=200, validation_alias=AliasChoices("name", "title", "item", "dish")
+    )
+    price: Decimal | None = Field(
+        default=None, ge=0, le=100_000, validation_alias=AliasChoices("price", "unit_price", "unitPrice", "amount", "cost")
     )
     quantity: int = Field(default=1, ge=1, le=100, validation_alias=AliasChoices("quantity", "qty", "count"))
-    menu_item_id: str | None = Field(
-        default=None, max_length=100, validation_alias=AliasChoices("menu_item_id", "item_id", "id", "sku")
+    menu_item_id: Text | None = Field(
+        default=None, max_length=100, validation_alias=AliasChoices("menu_item_id", "menuItemId", "item_id", "id", "sku")
     )
 
     @field_validator("menu_item_id", mode="before")
@@ -187,10 +198,16 @@ class OrderCreate(BaseModel):
         ge=0,
         le=1_000_000,
         validation_alias=AliasChoices("total", "amount", "total_amount"),
-        description="Only used when items carry no prices; otherwise the server computes the total.",
+        description="Test mode only, and only when no item has a price. Otherwise the server computes the total.",
     )
-    notes: str | None = Field(default=None, max_length=500)
+    notes: Text | None = Field(default=None, max_length=500)
     customer_id: uuid.UUID | None = Field(default=None, description="Admins only: place the order for this customer")
+
+    @model_validator(mode="after")
+    def _something_was_ordered(self) -> "OrderCreate":
+        if not self.items and ("items" in self.model_fields_set or self.total is None):
+            raise ValueError("Add at least one item")
+        return self
 
     @field_validator("items", mode="before")
     @classmethod
@@ -208,7 +225,7 @@ class StatusChange(BaseModel):
     )
 
     status: str = Field(validation_alias=AliasChoices("status", "state", "to", "new_status"))
-    reason: str | None = Field(default=None, max_length=255)
+    reason: Text | None = Field(default=None, max_length=255)
 
     @field_validator("status")
     @classmethod
@@ -359,6 +376,40 @@ class RiderStatusOut(BaseModel):
     route: list[RouteStop] = Field(default=[], description="Where to go next, in order (two orders on one route are combined)")
 
 
+# ---------- restaurants ----------
+
+
+class MenuItem(BaseModel):
+    id: Text = Field(min_length=1, max_length=100)
+    name: Text = Field(min_length=1, max_length=200)
+    price: Decimal = Field(gt=0, le=100_000, decimal_places=2)
+
+
+class MenuIn(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"example": {"items": [{"id": "dosa", "name": "Masala Dosa", "price": 120}]}})
+
+    items: list[MenuItem] = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def _unique(self) -> "MenuIn":
+        for field in ("id", "name"):
+            values = [getattr(item, field).lower() for item in self.items]
+            if len(set(values)) != len(values):
+                raise ValueError(f"two menu items share the same {field}")
+        return self
+
+
+class MenuItemOut(BaseModel):
+    id: str
+    name: str
+    price: float
+
+
+class MenuOut(BaseModel):
+    restaurant_id: str
+    items: list[MenuItemOut]
+
+
 # ---------- ops ----------
 
 
@@ -394,7 +445,7 @@ class SupportAsk(BaseModel):
         json_schema_extra={"example": {"order_id": "3f0e4c7e-8a4b-4f43-9a7e-2a1f6b0c9d11", "question": "Where is my order?"}},
     )
 
-    question: str = Field(
+    question: Text = Field(
         min_length=1, max_length=1000, validation_alias=AliasChoices("question", "message", "query", "text", "q")
     )
     order_id: uuid.UUID | None = Field(default=None, validation_alias=AliasChoices("order_id", "orderId", "order"))

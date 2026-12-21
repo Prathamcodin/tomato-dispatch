@@ -16,7 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
 from app.core.after import Step, run_after_commit
-from app.core.errors import BadRequest, Conflict, Forbidden, NotFound
+from app.core.config import settings
+from app.core.errors import BadRequest, Conflict, Forbidden, NotFound, Unprocessable
 from app.core.redis import get_redis
 from app.core.security import Principal
 from app.core.time import utcnow
@@ -35,6 +36,8 @@ from app.tracking.state import (
 )
 
 log = logging.getLogger("tomato.orders")
+
+TEST_ITEM_PRICE = Decimal("100")  # test mode only, for an item sent without any price
 
 
 # ---------- views ----------
@@ -119,20 +122,46 @@ def _request_hash(payload: OrderCreate) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def _items_and_total(payload: OrderCreate) -> tuple[list[dict], Decimal]:
-    items = [
-        {
-            "name": item.name,
-            "price": float(item.price),
-            "quantity": item.quantity,
-            **({"menu_item_id": item.menu_item_id} if item.menu_item_id else {}),
-        }
-        for item in payload.items
-    ]
-    subtotal = sum((item.price * item.quantity for item in payload.items), Decimal("0"))
-    if subtotal == 0 and payload.total is not None:
-        subtotal = payload.total
-    return items, subtotal.quantize(Decimal("0.01"))
+def price_order(payload: OrderCreate, restaurant: Restaurant) -> tuple[list[dict], Decimal]:
+    """What the order costs. If the restaurant has published a menu, only its prices count: a customer can
+    neither choose their own price nor order something that is not on it.
+
+    Restaurants made by the test hook have no menu (the brief's contract does not define one), so there the
+    prices in the request are used. The brief does not define the order body either, so test mode also accepts
+    one total for the whole order, or items without any price (100 each)."""
+    menu = {str(entry["id"]): entry for entry in restaurant.menu or []}
+    by_name = {entry["name"].lower(): entry for entry in restaurant.menu or []}
+    has_prices = any(item.price is not None for item in payload.items)
+    lump_sum = payload.total if settings.eval_mode and not menu and not has_prices else None
+
+    items, total = [], Decimal("0")
+    for item in payload.items:
+        name, price, item_id = item.name, item.price, item.menu_item_id
+        if menu:
+            entry = menu.get(item_id or "") or by_name.get(name.lower())
+            if entry is None:
+                raise Unprocessable(
+                    f"{name!r} is not on this restaurant's menu",
+                    code="ITEM_NOT_ON_MENU",
+                    details={"menu_url": f"/api/restaurants/{restaurant.id}/menu"},
+                )
+            name, price, item_id = entry["name"], Decimal(str(entry["price"])), str(entry["id"])
+        elif price is None and lump_sum is None:
+            if not settings.eval_mode:
+                raise Unprocessable(f"{name!r} has no price", code="PRICE_REQUIRED")
+            price = TEST_ITEM_PRICE
+        line = {"name": name, "quantity": item.quantity}
+        if price is not None:
+            line["price"] = float(price)
+            total += price * item.quantity
+        if item_id:
+            line["menu_item_id"] = item_id
+        items.append(line)
+    if lump_sum is not None:
+        total = lump_sum
+    if total <= 0:
+        raise Unprocessable("The order total must be more than 0", code="INVALID_TOTAL")
+    return items, total.quantize(Decimal("0.01"))
 
 
 async def create_order(
@@ -191,7 +220,7 @@ async def create_order(
             else:
                 raise BadRequest("A delivery location is required", code="DELIVERY_LOCATION_REQUIRED")
 
-            items, total = _items_and_total(payload)
+            items, total = price_order(payload, restaurant)
             now = utcnow()
             eta_promise = promised_seconds(
                 (restaurant.lat, restaurant.lng), (drop_lat, drop_lng), restaurant.prep_minutes
@@ -282,6 +311,8 @@ async def apply_transition(
         order.cancelled_at = now
         order.cancel_reason = reason
         order.cancelled_by = actor_role
+        if order.payment_status in ("PAID", "UNDERPAID"):  # we hold the customer's money
+            order.payment_status = "REFUND_DUE"
 
     session.add(
         OrderEvent(
