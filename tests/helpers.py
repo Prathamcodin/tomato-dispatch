@@ -19,6 +19,11 @@ def auth(actor: dict) -> dict:
     return {"Authorization": f"Bearer {actor['token']}"}
 
 
+def keyed(actor: dict) -> dict:
+    """Headers for placing one new order."""
+    return {**auth(actor), "Idempotency-Key": str(uuid.uuid4())}
+
+
 def an_admin() -> dict:
     return {"token": create_token(uuid.uuid4(), "admin")}
 

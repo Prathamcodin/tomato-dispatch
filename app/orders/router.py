@@ -3,9 +3,11 @@ import contextlib
 import json
 import time
 import uuid
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import StreamingResponse
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
@@ -18,7 +20,7 @@ from app.models import ORDER_STATUSES
 from app.orders import service
 from app.schemas import ErrorResponse, OrderCreate, OrderList, OrderOut, StatusChange, TimelineOut, normalize_status
 from app.tracking.hub import hub, sse_event
-from app.tracking.state import get_rider_location, load_order_state, order_state, tracking_payload
+from app.tracking.state import followed_rider, load_order_state, order_state, tracking_payload
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
 
@@ -33,19 +35,22 @@ ERRORS = {
     "",
     status_code=201,
     response_model=OrderOut,
-    summary="Place an order (idempotent with the Idempotency-Key header)",
+    summary="Place an order (needs an Idempotency-Key header)",
     responses={**ERRORS, 409: {"model": ErrorResponse, "description": "Idempotency-Key reused with a different body"}},
 )
 async def create_order(
     payload: OrderCreate,
     response: Response,
+    idempotency_key: Annotated[
+        str,
+        Header(alias="Idempotency-Key", max_length=255, pattern=r"\S", description="Any value of your own, new for each order"),
+    ],
     principal: Principal = Depends(require_roles("customer", "admin")),
     session: AsyncSession = Depends(get_session),
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     _: None = Depends(rate_limit("orders", capacity=300, per_minute=1200)),
 ) -> dict:
     """Sending the same Idempotency-Key again returns the same order (header `Idempotent-Replayed: true`),
-    even when both requests arrive at the same moment. The server works out the total; if the restaurant has
+    even when both requests arrive at the same moment. Without a key a retry could order twice, so it is required. The server works out the total; if the restaurant has
     published a menu, only the menu's prices count."""
     order, status_code, replayed = await service.create_order(session, principal, payload, idempotency_key)
     response.status_code = status_code
@@ -75,8 +80,10 @@ async def get_order(
     principal: Principal = Depends(current_principal),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    order = await service.get_order_for(session, principal, order_id)
-    return await service.order_view(order)
+    """For the order's customer, restaurant and current rider, and for admins. The rider's position is shown while they
+    are working on the order. A rider with an open offer sees the job, but not whose order it is."""
+    order = await service.get_order_for(session, principal, order_id, or_offered=True)
+    return await service.order_view_for(principal, order)
 
 
 @router.post(
@@ -122,6 +129,11 @@ async def order_timeline(
 
 
 HEARTBEAT_SECONDS = 15
+FINISHED = ("DELIVERED", "CANCELLED")
+
+
+def event_id() -> str:
+    return f"{int(time.time() * 1000)}"
 
 
 @router.get(
@@ -154,6 +166,10 @@ async def track_order(
     channel = keys.order_channel(order_id)
     queue = hub.subscribe(channel)
 
+    def theirs(rider_id: str | None) -> bool:
+        """A rider may follow an order only while it is theirs; everybody else here stays a party for good."""
+        return principal.role != "rider" or rider_id == str(principal.id)
+
     async def stream():
         nonlocal state
         try:
@@ -162,22 +178,34 @@ async def track_order(
             latest = await load_order_state(redis, order_id)
             if latest and latest["v"] > state["v"]:
                 state = latest
-            rider = await get_rider_location(redis, state["rider_id"]) if state.get("rider_id") else None
-            snapshot = tracking_payload("snapshot", state, rider)
-            yield sse_event(snapshot, event_id=f"{int(time.time() * 1000)}")
-            if state["status"] in ("DELIVERED", "CANCELLED"):
-                return
-            while True:
-                if await request.is_disconnected():
+            while theirs(state["rider_id"]):
+                yield sse_event(tracking_payload("snapshot", state, await followed_rider(redis, state)), event_id=event_id())
+                seen = state["v"]
+                if state["status"] in FINISHED:
                     return
-                try:
-                    data = await asyncio.wait_for(queue.get(), timeout=HEARTBEAT_SECONDS)
-                except TimeoutError:
-                    yield ": keep-alive\n\n"
-                    continue
-                yield sse_event(data, event_id=f"{int(time.time() * 1000)}")
-                with contextlib.suppress(ValueError, TypeError):
-                    if json.loads(data).get("status") in ("DELIVERED", "CANCELLED"):
+                state = None
+                while state is None:
+                    if await request.is_disconnected():
+                        return
+                    try:
+                        data = await asyncio.wait_for(queue.get(), timeout=HEARTBEAT_SECONDS)
+                    except TimeoutError:
+                        # Quiet for a while. Pub/sub promises nothing, so check that no change went past us.
+                        with contextlib.suppress(RedisError, OSError):
+                            latest = await load_order_state(redis, order_id)
+                            if latest and latest["v"] > seen:
+                                state = latest
+                                continue
+                        yield ": keep-alive\n\n"
+                        continue
+                    event = json.loads(data)
+                    if event["version"] < seen:  # overtaken by a newer one
+                        continue
+                    if not theirs(event["rider_id"]):
+                        return
+                    seen = event["version"]
+                    yield sse_event(data, event_id=event_id())
+                    if event["status"] in FINISHED:
                         return
         finally:
             hub.unsubscribe(channel, queue)

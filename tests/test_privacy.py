@@ -1,0 +1,111 @@
+"""Who may see an order, and for how long the rider's position is anybody's business."""
+
+import asyncio
+import uuid
+
+import pytest
+from sqlalchemy import text
+
+from app.core.db import session_factory
+from app.dispatch.engine import dispatch_order
+from app.models import Order
+from app.support.tools import SupportTools, load_context
+from tests.helpers import accept, actors, an_admin, auth, give, ping, put_restaurant_at, ready_order, set_status
+from tests.test_tracking import events_of
+
+HIDDEN = {"lat": 12.9999, "lng": 77.6111}  # where the rider goes once the order is none of their business
+
+
+async def two_riders(client) -> tuple[dict, dict, dict, dict, dict]:
+    a = await actors(client, riders=2)
+    rest, cust, (near, far) = a["restaurants"][0], a["customers"][0], a["riders"]
+    await put_restaurant_at(rest, 12.97, 77.59)
+    await ping(client, near, 12.97, 77.59)
+    await ping(client, far, 12.98, 77.59)
+    return rest, cust, near, far, await ready_order(client, cust, rest)
+
+
+async def codes(client, order: dict, who: dict) -> list[int]:
+    out = []
+    for path in ("", "/events", "/track"):
+        r = await asyncio.wait_for(client.get(f"/api/orders/{order['id']}{path}", headers=auth(who)), timeout=5)
+        out.append(r.status_code)
+    return out
+
+
+async def test_a_rider_with_an_open_offer_sees_only_what_they_need_to_decide(client):
+    _, _, near, far, order = await two_riders(client)
+    await dispatch_order(uuid.UUID(order["id"]))
+    seen = await client.get(f"/api/orders/{order['id']}", headers=auth(near))
+    assert seen.status_code == 200
+    body = seen.json()
+    assert body["pickup"] and body["dropoff"] and body["total"] == order["total"] and body["status"] == "READY"
+    assert body["customer_id"] is None and body["notes"] is None and body["rider"] is None
+    assert (await codes(client, order, near))[1:] == [403, 403]  # no timeline and no live tracking before accepting
+    assert await codes(client, order, far) == [403, 403, 403]  # never asked
+
+
+@pytest.mark.parametrize("how", ["declined", "deadline_passed", "expired"])
+async def test_a_rider_who_let_the_order_go_loses_access(client, how):
+    _, _, near, far, order = await two_riders(client)
+    offer = await dispatch_order(uuid.UUID(order["id"]))
+    assert str(offer.rider_id) == near["id"]
+    if how == "declined":
+        assert (await client.post(f"/api/riders/{near['id']}/offers/{offer.offer_id}/decline", headers=auth(near))).status_code == 200
+    else:  # "deadline_passed": 30 s are over but the sweeper has not closed the offer yet
+        change = "expires_at = now() - interval '1 second'" + (", status = 'EXPIRED'" if how == "expired" else "")
+        async with session_factory()() as s, s.begin():
+            await s.execute(text(f"UPDATE offers SET {change} WHERE id = :id"), {"id": offer.offer_id})
+    assert await codes(client, order, near) == [403, 403, 403]
+    if how != "deadline_passed":
+        await give(client, order, far)
+        assert await codes(client, order, near) == [403, 403, 403]
+
+
+async def test_taking_an_order_back_ends_the_first_riders_access_and_their_open_stream(client):
+    _, _, near, _, order = await two_riders(client)
+    await give(client, order, near)
+    stream = asyncio.create_task(client.get(f"/api/orders/{order['id']}/track", headers=auth(near)))
+    await asyncio.sleep(0.3)
+    assert (await client.post(f"/api/ops/orders/{order['id']}/take-back", headers=auth(an_admin()))).status_code == 200
+    events = events_of((await asyncio.wait_for(stream, timeout=5)).text)
+    assert all(e["rider"] is None or e["rider"]["id"] == near["id"] for e in events)
+    assert await codes(client, order, near) == [403, 403, 403]
+
+
+@pytest.mark.parametrize("ending", ["DELIVERED", "CANCELLED"])
+async def test_the_riders_position_is_gone_once_the_order_is_finished(client, ending):
+    rest, cust, near, _, order = await two_riders(client)
+    await give(client, order, near)
+    live = (await client.get(f"/api/orders/{order['id']}", headers=auth(cust))).json()
+    assert live["rider"]["lat"] == pytest.approx(12.97)
+    if ending == "DELIVERED":
+        await set_status(client, order, near, "PICKED_UP")
+    changed = await set_status(client, order, near if ending == "DELIVERED" else rest, ending)
+    assert changed.status_code == 200 and changed.json()["rider"].get("lat") is None
+    await ping(client, near, **HIDDEN)
+
+    for who in (cust, rest, near):
+        one = (await client.get(f"/api/orders/{order['id']}", headers=auth(who))).json()
+        listed = (await client.get("/api/orders", headers=auth(who))).json()["orders"][0]
+        for view in (one, listed):
+            assert view["rider"]["id"] == near["id"]  # who it was stays on record; where they are does not
+            assert view["rider"]["lat"] is None and view["rider"]["updated_at"] is None and view["rider"]["online"] is None
+        fresh = await asyncio.wait_for(client.get(f"/api/orders/{order['id']}/track", headers=auth(who)), timeout=5)
+        assert [e["status"] for e in events_of(fresh.text)] == [ending]
+        assert events_of(fresh.text)[0]["rider"] is None and events_of(fresh.text)[0]["location"] is None
+        assert "12.9999" not in fresh.text
+
+    async with session_factory()() as s:
+        ctx = await load_context(s, await s.get(Order, uuid.UUID(order["id"])))
+    assert ctx.rider is None
+    assert "km_to_customer" not in SupportTools(ctx).run("get_rider_location")
+
+
+async def test_an_accepted_order_is_visible_to_its_rider(client):
+    _, _, near, _, order = await two_riders(client)
+    offer = await dispatch_order(uuid.UUID(order["id"]))
+    accepted = await accept(client, near, offer.offer_id)
+    assert accepted.json()["order"]["customer_id"] == order["customer_id"]
+    full = await client.get(f"/api/orders/{order['id']}", headers=auth(near))
+    assert full.status_code == 200 and full.json()["customer_id"] == order["customer_id"]

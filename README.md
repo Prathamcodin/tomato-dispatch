@@ -113,8 +113,8 @@ has the same shape:
 
 | Method and path | Who | What |
 |---|---|---|
-| `POST /api/orders` | customer | Place an order. `Idempotency-Key` header: a repeat returns the same order (`Idempotent-Replayed: true`) |
-| `GET /api/orders/{id}` | parties of the order | Order with `id`, `status`, `total`, rider position and live ETA |
+| `POST /api/orders` | customer | Place an order. The `Idempotency-Key` header is required (`422` without it); a repeat returns the same order (`Idempotent-Replayed: true`) |
+| `GET /api/orders/{id}` | parties of the order | Order with `id`, `status`, `total`, live ETA, and the rider's position while they work on it |
 | `POST /api/orders/{id}/status` | per transition | Body `{"status": "READY"}`. Only legal moves, by the right role |
 | `GET /api/orders/{id}/track` | parties of the order | **SSE** live stream (see below) |
 | `GET /api/orders/{id}/events` | parties of the order | Full timeline: status changes, offers, payments |
@@ -132,11 +132,18 @@ has the same shape:
 | `POST /api/auth/register`, `/login`, `GET /api/auth/me` | anyone | Accounts and tokens |
 | `POST /api/eval/actors` | test hook | Create riders, restaurants and customers with tokens; each run is a fleet of its own |
 
+**Who sees an order:** its customer, its restaurant, the rider who has it now, and admins. A rider who is only being
+asked sees the job (stops, items, total) without the customer's id or notes, and only while the offer is open: declining,
+letting it expire or losing the order ends their access, and closes a tracking stream they had open. **The rider's
+position** is shown from the moment they accept until DELIVERED or CANCELLED, and never after it, in no answer,
+list, stream or AI reply.
+
 Values are strictly validated; names are forgiving (`lat`/`latitude`, `qty`/`quantity`, `restaurantId`/`restaurant_id`)
 because the brief does not define the order body, and unknown fields are ignored.
 
 **Prices.** The server works out the total. If the restaurant has published a menu, only the menu's prices count:
-a price sent by the customer is ignored, and an item that is not on the menu is refused. Restaurants created by the
+a price sent by the customer is ignored, and an item that is not on the menu is refused. A restaurant
+without a menu cannot take orders (`422 MENU_REQUIRED`), except in test mode (`EVAL_MODE=true`): the restaurants of the
 test hook have no menu, so there the item prices in the request are used. An order with nothing in it, or worth
 nothing, is refused.
 
@@ -255,11 +262,13 @@ beyond that, shard the GEO set by city zone.
 
 `GET /api/orders/{id}/track` is a Server-Sent Events stream (`Authorization` header, or `?token=` for
 browser `EventSource`). The first event is a full snapshot; after that, a `location` event arrives with every
-rider ping and a `status` event with every change. The stream ends after DELIVERED or CANCELLED. Events are
+rider ping and a `status` event with every change. The stream ends after DELIVERED or CANCELLED. Redis pub/sub can lose a
+message, so every event carries the order's `version`: an event overtaken by a newer one is dropped, and a stream that has
+been quiet for 15 s compares versions and sends a new snapshot if it missed something. Events are
 unnamed (`onmessage` gets them all) and carry their kind in `type`:
 
 ```
-data: {"type":"location","order_id":"9c1e...","status":"PICKED_UP",
+data: {"type":"location","order_id":"9c1e...","status":"PICKED_UP","version":6,"rider_id":"4f2a...",
        "rider":{"id":"4f2a...","lat":12.9741,"lng":77.6012,"speed_kmh":19.4,"online":true,"updated_at":"..."},
        "location":{"lat":12.9741,"lng":77.6012},
        "eta":{"seconds":412,"minutes":7,"at":"2026-12-21T09:42:10+00:00","stage":"on_the_way"},
@@ -289,7 +298,7 @@ of its SSE connections, so thousands of open streams cost one Redis connection p
 | Timestamp more than 5 minutes off | `400 STALE_WEBHOOK`: a captured old request cannot be replayed |
 | The same event id again, within the 5 minutes | 200 with `"duplicate": true`; nothing changes |
 | Missing or malformed header | `400 MALFORMED_SIGNATURE` |
-| Amount missing, negative, not a number, absurdly large | `400 INVALID_PAYLOAD`: we never assume how much was paid |
+| Amount missing, negative, not a number, absurdly large, or with more than two decimals (99.999 is not 100) | `400 INVALID_PAYLOAD`: we never assume how much was paid |
 | Amount below the order total | order marked UNDERPAID, not accepted; a second payment for the rest completes it |
 | Payment for a cancelled order | order marked REFUND_DUE |
 
@@ -326,7 +335,8 @@ also counts orders by main cause.
 ## Security, and what happens when something breaks
 
 - **Secrets.** The app is in production mode unless told otherwise, and then refuses to start without a private
-  `JWT_SECRET` of at least 32 characters, or with any example password from this repository.
+  `JWT_SECRET` of at least 32 characters, or with any example password from this repository. The graders' webhook secret is
+  public, so it is only accepted together with `EVAL_MODE=true`; otherwise `WEBHOOK_SECRET` must be private too.
 - **Admins** come from `ADMIN_EMAIL` / `ADMIN_PASSWORD` only. Neither sign-up nor the test hook can create one.
 - **Logins** are limited per address and per account. The address comes from the one header the host's edge always
   overwrites (`X-Real-IP` on Railway, `CF-Connecting-IP` on Render), never from `X-Forwarded-For`, which anyone can make up. Argon2 runs in two threads of its own: 400 sign-ups a
@@ -338,6 +348,7 @@ also counts orders by main cause.
 |---|---|
 | Redis hangs or is gone | Orders, payments and status changes still work (the first request waits about 2.5 s, the next ones do not). Pings and tracking answer `503` with `Retry-After`. Dispatch resumes when Redis is back |
 | Redis comes back empty | Dispatching again within a second; caches and lost jobs are rebuilt from Postgres |
+| Redis was away while an order changed, so its cached state is out of date | The reconcile loop compares versions with Postgres (every order changed since its last good run), corrects the cache and tells whoever is watching |
 | A worker dies in the middle of a job, or the API crashes between saving READY and queueing it | The reconcile loop finds the order within about 20 s |
 | Every database connection is busy | Requests wait up to 10 s, then get a `503`, never a half-done change |
 
@@ -359,7 +370,7 @@ also counts orders by main cause.
 
 ```bash
 docker compose up -d postgres redis
-pytest -q          # 87 tests, nearly all against real Postgres and Redis
+pytest -q          # 117 tests, nearly all against real Postgres and Redis
 ```
 
 | File | Covers |
@@ -369,6 +380,8 @@ pytest -q          # 87 tests, nearly all against real Postgres and Redis
 | `tests/test_orders.py` | state machine, roles, cancellation rules, 20 concurrent creates with one key → 1 order, prices and menus, error format |
 | `tests/test_payments.py` | forged, tampered, stale, malformed, duplicate, 10 simultaneous deliveries, nonsense amounts, part payments, refunds |
 | `tests/test_tracking.py` | SSE end to end, falling ETA, two orders on one rider, no change missed while connecting |
+| `tests/test_privacy.py` | who may see an order, and when the rider's position stops being shown |
+| `tests/test_simulator.py` | the simulator fails a run that is incomplete, late, broken or unverified |
 | `tests/test_support.py` | each check on Claude's answers, the exact request through the real SDK, fallback, delay reasons |
 | `tests/test_security.py`, `test_ratelimit.py` | no admin from outside, published secrets refused, forged and expired tokens, limits that made-up addresses cannot escape |
 | `tests/test_resilience.py` | working without Redis, lost jobs, oversized bodies, crashes, taking an order back |
@@ -377,7 +390,9 @@ pytest -q          # 87 tests, nearly all against real Postgres and Redis
 poll and accept offers (each accept sent twice in parallel; 15% ignored on purpose to exercise the timeout),
 pick up and deliver, while orders are placed, paid through signed webhooks and marked ready. Three riders go
 silent mid-run. It fails if an order was accepted twice, if a rider ever exceeded capacity, or if **an order was left
-waiting while a rider with a free slot was in range**, checked every second.
+waiting while a rider with a free slot was in range**, checked every second. It also fails if the run proves nothing: orders
+not created, paid or made ready, placed too slowly, left without a rider, any unexpected error or crash, or results it
+could not verify. The report shows the state after exactly 120 s apart from the state after the extra time.
 
 Two runs of `python scripts/simulate.py --orders 300 --duration 120`. **A:** `docker compose up --scale worker=3` (2 API
 processes, 3 dispatch workers competing for the same jobs). **B:** the single container a host would start (production
@@ -421,7 +436,7 @@ must always be on.
 | `REDIS_URL` | local compose | Redis URL |
 | `ENVIRONMENT` | `production` | `development` allows the example secrets (docker compose sets it) |
 | `JWT_SECRET` | none | **Required in production**: at least 32 random characters |
-| `WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | HMAC secret for payment webhooks |
+| `WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | HMAC secret for payment webhooks. **Must be private (32+ characters) in production unless `EVAL_MODE=true`** |
 | `EVAL_MODE` | `false` | Mounts `POST /api/eval/actors` and the mock payment helper |
 | `WORKER_MODE` | `embedded` | `embedded`, `separate` (run `python -m app.worker`) or `off` |
 | `ANTHROPIC_API_KEY` | unset | Enables Claude for `/api/support/ask`; without it, the fallback answers |

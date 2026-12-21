@@ -10,7 +10,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from redis.exceptions import RedisError
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +22,7 @@ from app.core.redis import get_redis
 from app.core.security import Principal
 from app.core.time import utcnow
 from app.dispatch import queue
+from app.dispatch.route import ACTIVE
 from app.models import TAKEN_BACK, Customer, IdempotencyKey, Offer, Order, OrderEvent, Restaurant, Rider
 from app.orders import state_machine
 from app.schemas import OrderCreate
@@ -44,14 +45,16 @@ TEST_ITEM_PRICE = Decimal("100")  # test mode only, for an item sent without any
 
 
 async def order_views(orders: Iterable[Order]) -> list[dict]:
-    """The orders as the API shows them, with live rider positions. Without Redis they are still readable."""
+    """The orders as the API shows them, with the rider's live position while they are working on the order
+    (and never after it). Without Redis they are still readable."""
     orders = list(orders)
+    followed = [o.rider_id for o in orders if o.rider_id and o.status in ACTIVE]
     try:
-        riders = await load_riders(get_redis(), [o.rider_id for o in orders if o.rider_id])
+        riders = await load_riders(get_redis(), followed)
     except (RedisError, OSError):
         log.warning("live rider positions unavailable")
         riders = {}
-    return [_view(order, riders.get(str(order.rider_id))) for order in orders]
+    return [_view(order, riders.get(str(order.rider_id)) if order.status in ACTIVE else None) for order in orders]
 
 
 async def order_view(order: Order) -> dict:
@@ -94,24 +97,36 @@ def _view(order: Order, rider: dict | None) -> dict:
     }
 
 
-async def can_view(session: AsyncSession, principal: Principal, order: Order) -> bool:
-    if state_machine.is_party(principal, order):
-        return True
-    if principal.role == "rider":  # a rider who is being offered the order may look at it
-        offered = await session.scalar(
-            select(Offer.id).where(Offer.order_id == order.id, Offer.rider_id == principal.id).limit(1)
+async def _has_open_offer(session: AsyncSession, principal: Principal, order_id: uuid.UUID) -> bool:
+    """Being asked right now. An offer that was declined, taken back or is past its deadline does not count."""
+    return principal.role == "rider" and None is not await session.scalar(
+        select(Offer.id).where(
+            Offer.order_id == order_id,
+            Offer.rider_id == principal.id,
+            Offer.status == "PENDING",
+            Offer.expires_at > func.clock_timestamp(),
         )
-        return offered is not None
-    return False
+    )
 
 
-async def get_order_for(session: AsyncSession, principal: Principal, order_id: uuid.UUID) -> Order:
+async def get_order_for(
+    session: AsyncSession, principal: Principal, order_id: uuid.UUID, *, or_offered: bool = False
+) -> Order:
+    """The order, if this caller is one of its parties: its customer, its restaurant, the rider who has it now,
+    or an admin. With or_offered, also a rider who is deciding about it; show them offered_view only."""
     order = await session.get(Order, order_id)
     if order is None:
         raise NotFound("Order not found", code="ORDER_NOT_FOUND")
-    if not await can_view(session, principal, order):
-        raise Forbidden("This order does not belong to you", code="NOT_YOUR_ORDER")
-    return order
+    if state_machine.is_party(principal, order) or (or_offered and await _has_open_offer(session, principal, order_id)):
+        return order
+    raise Forbidden("This order does not belong to you", code="NOT_YOUR_ORDER")
+
+
+async def order_view_for(principal: Principal, order: Order) -> dict:
+    view = await order_view(order)
+    if not state_machine.is_party(principal, order):  # only offered to them: what the job is, not who it is for
+        view.update(customer_id=None, notes=None)
+    return view
 
 
 # ---------- create ----------
@@ -126,13 +141,16 @@ def price_order(payload: OrderCreate, restaurant: Restaurant) -> tuple[list[dict
     """What the order costs. If the restaurant has published a menu, only its prices count: a customer can
     neither choose their own price nor order something that is not on it.
 
-    Restaurants made by the test hook have no menu (the brief's contract does not define one), so there the
-    prices in the request are used. The brief does not define the order body either, so test mode also accepts
-    one total for the whole order, or items without any price (100 each)."""
+    Without a menu there is no price we can trust, so outside test mode the order is refused. Restaurants made by
+    the test hook have none (the brief's contract does not define one), so in test mode the prices in the request
+    are used. The brief does not define the order body either, so test mode also accepts one total for the whole
+    order, or items without any price (100 each)."""
+    if not restaurant.menu and not settings.eval_mode:
+        raise Unprocessable("This restaurant has not published a menu yet, so it cannot take orders", code="MENU_REQUIRED")
     menu = {str(entry["id"]): entry for entry in restaurant.menu or []}
     by_name = {entry["name"].lower(): entry for entry in restaurant.menu or []}
     has_prices = any(item.price is not None for item in payload.items)
-    lump_sum = payload.total if settings.eval_mode and not menu and not has_prices else None
+    lump_sum = payload.total if not menu and not has_prices else None
 
     items, total = [], Decimal("0")
     for item in payload.items:
@@ -147,8 +165,6 @@ def price_order(payload: OrderCreate, restaurant: Restaurant) -> tuple[list[dict
                 )
             name, price, item_id = entry["name"], Decimal(str(entry["price"])), str(entry["id"])
         elif price is None and lump_sum is None:
-            if not settings.eval_mode:
-                raise Unprocessable(f"{name!r} has no price", code="PRICE_REQUIRED")
             price = TEST_ITEM_PRICE
         line = {"name": name, "quantity": item.quantity}
         if price is not None:
@@ -159,13 +175,14 @@ def price_order(payload: OrderCreate, restaurant: Restaurant) -> tuple[list[dict
         items.append(line)
     if lump_sum is not None:
         total = lump_sum
+    total = total.quantize(Decimal("0.01"))
     if total <= 0:
         raise Unprocessable("The order total must be more than 0", code="INVALID_TOTAL")
-    return items, total.quantize(Decimal("0.01"))
+    return items, total
 
 
 async def create_order(
-    session: AsyncSession, principal: Principal, payload: OrderCreate, idempotency_key: str | None
+    session: AsyncSession, principal: Principal, payload: OrderCreate, idempotency_key: str
 ) -> tuple[Order, int, bool]:
     """Returns (order, http_status, replayed)."""
     if principal.role == "admin":
@@ -177,9 +194,7 @@ async def create_order(
     else:
         raise Forbidden("Only customers can place orders", code="FORBIDDEN_ROLE")
 
-    key = (idempotency_key or "").strip() or None
-    if key and len(key) > 255:
-        raise BadRequest("Idempotency-Key must be at most 255 characters", code="INVALID_IDEMPOTENCY_KEY")
+    key = idempotency_key.strip()
     request_hash = _request_hash(payload)
 
     async def replay() -> tuple[Order, int, bool]:
@@ -196,11 +211,10 @@ async def create_order(
             assert order is not None
             return order, record.response_status, True
 
-    if key:
-        existing = await session.get(IdempotencyKey, (principal.id, key))
-        await session.rollback()
-        if existing is not None:
-            return await replay()
+    existing = await session.get(IdempotencyKey, (principal.id, key))
+    await session.rollback()
+    if existing is not None:
+        return await replay()
 
     try:
         async with session.begin():
@@ -247,10 +261,9 @@ async def create_order(
             )
             session.add(order)
             await session.flush()
-            if key:
-                session.add(
-                    IdempotencyKey(user_id=principal.id, key=key, request_hash=request_hash, order_id=order.id, response_status=201)
-                )
+            session.add(
+                IdempotencyKey(user_id=principal.id, key=key, request_hash=request_hash, order_id=order.id, response_status=201)
+            )
             session.add(
                 OrderEvent(
                     order_id=order.id,
@@ -265,9 +278,7 @@ async def create_order(
     except IntegrityError:
         # Another request with the same Idempotency-Key committed first. Return its order.
         await session.rollback()
-        if key:
-            return await replay()
-        raise
+        return await replay()
 
     redis = get_redis()
     placed = {"event": "order_placed"}
@@ -380,7 +391,7 @@ async def change_status(
     after: list[Step] = []
     async with session.begin():
         order = await _lock_order(session, order_id)
-        if not await can_view(session, principal, order):
+        if not state_machine.is_party(principal, order):
             raise Forbidden("This order does not belong to you", code="NOT_YOUR_ORDER")
         changed = state_machine.validate(principal, order, target)
         if changed:

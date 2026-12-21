@@ -126,6 +126,14 @@ async def get_rider_location(redis: Redis, rider_id: object) -> dict[str, Any] |
     return (await load_riders(redis, [rider_id])).get(str(rider_id))
 
 
+async def followed_rider(redis: Redis, state: dict[str, Any]) -> dict[str, Any] | None:
+    """The position to show for this order. Only while the rider is working on it: after DELIVERED or
+    CANCELLED, where they are is nobody's business any more."""
+    if not state.get("rider_id") or state["status"] not in ACTIVE:
+        return None
+    return await get_rider_location(redis, state["rider_id"])
+
+
 def public_rider(rider: dict[str, Any] | None) -> dict[str, Any] | None:
     if not rider:
         return None
@@ -141,12 +149,15 @@ def tracking_payload(
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     now = now if now is not None else time.time()
-    eta: Eta | None = compute_eta(state, rider if state.get("rider_id") else None, now)
-    shown_rider = public_rider(rider) if state.get("rider_id") else None
+    rider = rider if state.get("rider_id") and state["status"] in ACTIVE else None
+    eta: Eta | None = compute_eta(state, rider, now)
+    shown_rider = public_rider(rider)
     payload: dict[str, Any] = {
         "type": kind,
         "order_id": state["id"],
         "status": state["status"],
+        "version": state["v"],
+        "rider_id": state.get("rider_id"),
         "rider": shown_rider,
         "location": {"lat": shown_rider["lat"], "lng": shown_rider["lng"]} if shown_rider else None,
         "eta": eta.as_dict() if eta else None,
@@ -170,7 +181,7 @@ async def publish_order_event(
     state = state or await load_order_state(redis, order_id)
     if not state:
         return None
-    rider = await get_rider_location(redis, state["rider_id"]) if state.get("rider_id") else None
+    rider = await followed_rider(redis, state)
     payload = tracking_payload(kind, state, rider, extra=extra)
     await redis.publish(keys.order_channel(order_id), json.dumps(payload))
     return payload

@@ -254,7 +254,7 @@ class OrderOut(BaseModel):
     total: float
     currency: str
     payment_status: str
-    customer_id: str
+    customer_id: str | None = Field(description="Hidden from a rider who has only been offered the order")
     restaurant_id: str
     rider_id: str | None
     items: list[dict[str, Any]]

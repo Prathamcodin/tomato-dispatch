@@ -1,5 +1,6 @@
 """When something around us breaks: Redis gone, oversized or broken requests, crashes."""
 
+import asyncio
 import json
 import logging
 import uuid
@@ -78,6 +79,49 @@ async def test_an_order_whose_job_was_lost_is_found_again(client, monkeypatch):
     assert await get_redis().exists(f"order:{order['id']}:track")
 
 
+async def test_a_delivery_redis_never_heard_about_stops_the_tracking(client, monkeypatch):
+    """The database says DELIVERED but the cache still says PICKED_UP: without a repair, everybody who is
+    watching would keep following the rider."""
+    a = await actors(client, riders=1)
+    rest, cust, rider = a["restaurants"][0], a["customers"][0], a["riders"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    order = await ready_order(client, cust, rest)
+    await give(client, order, rider)
+    await set_status(client, order, rider, "PICKED_UP")
+    await reconcile_once()
+    stream = asyncio.create_task(client.get(f"/api/orders/{order['id']}/track", headers=auth(cust)))
+    await asyncio.sleep(0.3)
+
+    async def lost(*_: object) -> None:
+        return None
+
+    with monkeypatch.context() as outage:
+        outage.setattr(service, "run_after_commit", lost)
+        assert (await set_status(client, order, rider, "DELIVERED")).status_code == 200
+    key = f"order:{order['id']}:track"
+    assert json.loads(await get_redis().get(key))["status"] == "PICKED_UP"
+    await reconcile_once()
+    assert json.loads(await get_redis().get(key))["status"] == "DELIVERED"
+    events = [json.loads(x[6:]) for x in (await asyncio.wait_for(stream, timeout=5)).text.splitlines() if x.startswith("data: ")]
+    assert events[-1]["status"] == "DELIVERED" and events[-1]["rider"] is None
+
+
+async def test_a_stream_that_missed_an_event_catches_up_by_itself(client, monkeypatch):
+    monkeypatch.setattr("app.orders.router.HEARTBEAT_SECONDS", 0.2)
+    a = await actors(client)
+    order = await place(client, a["customers"][0], a["restaurants"][0])
+    stream = asyncio.create_task(client.get(f"/api/orders/{order['id']}/track", headers=auth(a["customers"][0])))
+    await asyncio.sleep(0.3)
+
+    async def dropped(*_: object, **__: object) -> None:
+        return None
+
+    monkeypatch.setattr(service, "publish_order_event", dropped)  # the cache is right, the message got lost
+    await set_status(client, order, a["restaurants"][0], "CANCELLED")
+    text_seen = (await asyncio.wait_for(stream, timeout=5)).text
+    assert '"status":"CANCELLED"' in text_seen
+
+
 async def test_oversized_bodies_are_refused(client):
     huge = b'{"id": "' + b"x" * settings.max_body_bytes + b'"}'
     for path in ("/api/payments/webhook", "/api/auth/login"):
@@ -92,7 +136,7 @@ async def test_oversized_bodies_are_refused(client):
 
 
 async def test_a_crash_is_a_clean_500_whose_id_is_in_the_log(client, monkeypatch, caplog):
-    async def boom(*_):
+    async def boom(*_, **__):
         raise RuntimeError("something nobody expected")
 
     monkeypatch.setattr(service, "get_order_for", boom)

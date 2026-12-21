@@ -12,6 +12,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 # These are in the public repository, so anybody could sign an admin token with them.
 DEV_JWT_SECRET = "local-dev-secret-change-me-0123456789"
 PUBLISHED = {"", DEV_JWT_SECRET, "change-me-to-a-long-random-string", "change-me", "admin-password-change-me"}
+GRADERS_WEBHOOK_SECRET = "whsec_aiopen_r2_test"  # from the brief, so anybody can sign a payment with it
 
 
 def _edge_header() -> str:
@@ -51,8 +52,8 @@ class Settings(BaseSettings):
     # Known for Railway and Render; empty means there is no proxy and the connection's own address counts.
     client_ip_header: str = Field(default_factory=lambda: _edge_header())
 
-    # Payments (the graders sign events with this secret, so this one is public on purpose)
-    webhook_secret: str = "whsec_aiopen_r2_test"
+    # Payments. The graders sign events with this secret; outside test mode, production refuses to start with it.
+    webhook_secret: str = GRADERS_WEBHOOK_SECRET
     webhook_tolerance_seconds: int = 300
 
     # Test hook POST /api/eval/actors; off unless EVAL_MODE=true
@@ -104,6 +105,11 @@ class Settings(BaseSettings):
             )
         if self.admin_email and (self.admin_password or "") in PUBLISHED:
             raise ValueError("ADMIN_PASSWORD must not be one of the example values from the repository")
+        if not self.eval_mode and (self.webhook_secret == GRADERS_WEBHOOK_SECRET or len(self.webhook_secret) < 32):
+            raise ValueError(
+                "WEBHOOK_SECRET must be your payment provider's private secret of at least 32 characters: anybody can sign "
+                "payments with the one in the brief (for a deployment the graders test, set EVAL_MODE=true)"
+            )
         return self
 
 

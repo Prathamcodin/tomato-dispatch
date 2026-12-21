@@ -153,6 +153,7 @@ class Order(Base):
         ),
         Index("ix_orders_active", "status", postgresql_where=text("status NOT IN ('DELIVERED', 'CANCELLED')")),
         Index("ix_orders_created", "created_at"),
+        Index("ix_orders_updated", "updated_at"),  # the reconcile loop: what changed since last time
     )
 
 

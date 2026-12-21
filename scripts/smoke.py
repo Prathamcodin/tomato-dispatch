@@ -65,8 +65,10 @@ async def main(base: str, secret: str) -> None:
         check(ok.status_code == 200 and ok.json()["payment_status"] == "PAID", "valid webhook accepted", ok.json().get("outcome"))
         again = await c.post("/api/payments/webhook", content=event, headers={"X-Signature": header, "Content-Type": "application/json"})
         check(again.status_code == 200 and again.json()["duplicate"] is True, "the same event again changes nothing")
-        empty = await c.post("/api/orders", json={"restaurant_id": rest["id"], "items": []}, headers=H(cust["token"]))
+        empty = await c.post("/api/orders", json={"restaurant_id": rest["id"], "items": []}, headers={**H(cust["token"]), "Idempotency-Key": str(uuid.uuid4())})
         check(empty.status_code == 422, "an empty order is refused")
+        keyless = await c.post("/api/orders", json=body, headers=H(cust["token"]))
+        check(keyless.status_code == 422, "an order without an Idempotency-Key is refused")
 
         r = await c.post(f"/api/orders/{order['id']}/status", json={"status": "ACCEPTED"}, headers=H(rest["token"]))
         check(r.status_code == 200 and r.json()["status"] == "ACCEPTED", "restaurant accept", r.json().get("status"))
@@ -126,6 +128,9 @@ async def main(base: str, secret: str) -> None:
         check(len(etas) >= 2 and etas[-1] < etas[0], "ETA goes down as the rider approaches", etas)
         r = await c.get(f"/api/riders/{riders[0]['id']}", headers=H(riders[0]["token"]))
         check(r.json()["active_orders"] == 0, "rider freed after delivery")
+        await c.post(f"/api/riders/{riders[0]['id']}/location", json={"lat": lat + 0.01, "lng": lng}, headers=H(riders[0]["token"]))
+        r = await c.get(f"/api/orders/{order['id']}", headers=H(cust["token"]))
+        check(r.json()["rider"]["lat"] is None, "the rider can no longer be followed after delivery")
         print("\nALL SMOKE CHECKS PASSED")
 
 

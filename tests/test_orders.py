@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from app.core.config import settings
 from app.core.db import session_factory
 from app.models import Order
-from tests.helpers import actors, auth, pay, place, set_status
+from tests.helpers import actors, auth, keyed, pay, place, set_status
 
 
 async def test_order_json_has_id_status_total(client):
@@ -158,11 +158,11 @@ async def test_an_order_needs_something_in_it(client):
     cust, rest = a["customers"][0], a["restaurants"][0]
 
     async def order(**body: object) -> tuple[int, object]:
-        r = await client.post("/api/orders", json={"restaurant_id": rest["id"], **body}, headers=auth(cust))
+        r = await client.post("/api/orders", json={"restaurant_id": rest["id"], **body}, headers=keyed(cust))
         return r.status_code, r.json().get("total")
 
     for bad in ({}, {"items": []}, {"items": [], "total": 50}, {"items": [{"name": "  ", "price": 5}]},
-                {"items": [{"name": "Dosa", "price": 0}]}, {"items": [{"name": "Dosa", "price": 10, "quantity": 0}]},
+                {"items": [{"name": "Dosa", "price": 0}]}, {"items": [{"name": "Dosa", "price": 0.004}]}, {"items": [{"name": "Dosa", "price": 10, "quantity": 0}]},
                 {"items": [{"name": "Dosa\u0000", "price": 10}]}, {"items": [{"name": "Dosa", "price": 10}], "notes": "a\u0000b"}):
         assert (await order(**bad))[0] == 422, bad
     assert await order(items=[{"name": "Dosa", "price": 60.5, "quantity": 2}], notes=None) == (201, 121.0)
@@ -171,12 +171,24 @@ async def test_an_order_needs_something_in_it(client):
     assert await order(items=["Dosa", {"name": "Idli", "qty": 2}]) == (201, 300.0)
 
 
-async def test_outside_test_mode_every_item_needs_a_price(client, monkeypatch):
+async def test_outside_test_mode_a_restaurant_without_a_menu_takes_no_orders(client, monkeypatch):
     a = await actors(client)
     monkeypatch.setattr(settings, "eval_mode", False)
-    for body in ({"items": ["Dosa"]}, {"items": ["Dosa"], "total": 1}, {"total": 1}):
-        r = await client.post("/api/orders", json={"restaurant_id": a["restaurants"][0]["id"], **body}, headers=auth(a["customers"][0]))
-        assert r.status_code == 422 and r.json()["error"]["code"] in ("PRICE_REQUIRED", "INVALID_TOTAL"), body
+    for body in ({"items": ["Dosa"]}, {"items": [{"name": "Dosa", "price": 0.01}]}, {"items": ["Dosa"], "total": 1}, {"total": 1}):
+        r = await client.post("/api/orders", json={"restaurant_id": a["restaurants"][0]["id"], **body}, headers=keyed(a["customers"][0]))
+        assert r.status_code == 422 and r.json()["error"]["code"] == "MENU_REQUIRED", body
+
+
+async def test_an_idempotency_key_is_required(client):
+    a = await actors(client)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+    body = {"restaurant_id": rest["id"], "items": [{"name": "Dosa", "price": 50}]}
+    for headers in ({}, {"Idempotency-Key": ""}, {"Idempotency-Key": "   "}, {"Idempotency-Key": "k" * 256}):
+        r = await client.post("/api/orders", json=body, headers={**auth(cust), **headers})
+        assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR", headers
+        assert r.json()["error"]["details"][0]["field"].lower() == "idempotency-key"
+    assert (await client.get("/api/orders", headers=auth(cust))).json()["orders"] == []
+    assert (await client.post("/api/orders", json=body, headers={**auth(cust), "Idempotency-Key": "k" * 255})).status_code == 201
 
 
 async def test_with_a_menu_the_customer_cannot_choose_the_price(client):
@@ -189,7 +201,7 @@ async def test_with_a_menu_the_customer_cannot_choose_the_price(client):
     assert (await client.get(url, headers=auth(cust))).json()["items"] == [{"id": "dosa", "name": "Masala Dosa", "price": 120.0}]
 
     async def order(item: dict) -> dict:
-        r = await client.post("/api/orders", json={"restaurant_id": rest["id"], "items": [item]}, headers=auth(cust))
+        r = await client.post("/api/orders", json={"restaurant_id": rest["id"], "items": [item]}, headers=keyed(cust))
         return r.json()
 
     assert (await order({"id": "dosa", "price": 1, "quantity": 2}))["total"] == 240.0

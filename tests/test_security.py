@@ -44,7 +44,13 @@ def test_production_refuses_to_start_with_a_published_secret():
             Settings(_env_file=None, environment="production", jwt_secret=secret)
     with pytest.raises(ValidationError, match="ADMIN_PASSWORD"):
         Settings(_env_file=None, environment="production", jwt_secret=good, admin_email="a@b.co", admin_password="change-me")
-    assert Settings(_env_file=None, environment="production", jwt_secret=good, admin_email=None).jwt_secret == good
+    private = {"_env_file": None, "environment": "production", "jwt_secret": good, "admin_email": None}
+    # Anybody can sign a payment with the graders' secret, so only a test deployment may use it.
+    for secret in ("whsec_aiopen_r2_test", "", "short"):
+        with pytest.raises(ValidationError, match="WEBHOOK_SECRET"):
+            Settings(**private, eval_mode=False, webhook_secret=secret)
+    assert Settings(**private, eval_mode=False, webhook_secret="whsec_" + good).jwt_secret == good
+    assert Settings(**private, eval_mode=True).webhook_secret == "whsec_aiopen_r2_test"
     assert Settings.model_fields["environment"].default == "production"
 
 

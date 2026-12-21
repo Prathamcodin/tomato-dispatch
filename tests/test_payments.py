@@ -150,3 +150,17 @@ async def test_cancelling_a_paid_order_marks_the_refund(client):
     assert failed.json()["payment_status"] == "REFUND_DUE"
     overview = (await client.get("/api/ops/overview", headers=auth(an_admin()))).json()
     assert overview["refunds_due"] == 2
+
+
+async def test_a_fraction_of_a_paisa_is_refused_not_rounded_up_to_the_price(client):
+    a = await actors(client)
+    order = await place(client, a["customers"][0], a["restaurants"][0], price=100)
+    # Written into the JSON by hand: a float would already have rounded the longest one to 100.
+    for amount in ("99.999", "99.995", "99.99999999999999999999", '"99.999"', "100.001", "1e-400", "1e99999999999999999999"):
+        raw = webhook_body(order["id"], 0).replace(b'"amount": 0', f'"amount": {amount}'.encode())
+        r = await send_webhook(client, raw)
+        assert r.status_code == 400 and r.json()["error"]["code"] == "INVALID_PAYLOAD", (amount, r.text)
+    now = (await client.get(f"/api/orders/{order['id']}", headers=auth(a["customers"][0]))).json()
+    assert now["status"] == "PLACED" and now["payment_status"] == "PENDING"
+    raw = webhook_body(order["id"], 0).replace(b'"amount": 0', b'"amount": 100.000')  # the same money, just written longer
+    assert (await send_webhook(client, raw)).json()["payment_status"] == "PAID"

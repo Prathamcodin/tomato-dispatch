@@ -17,7 +17,7 @@ from app.models import Order, OrderEvent, Restaurant
 from app.support.delays import classify
 from app.support.grounding import Facts, numbers_in
 from app.tracking.eta import compute_eta
-from app.tracking.state import get_rider_location, order_state
+from app.tracking.state import followed_rider, order_state
 
 STATUS_MEANING = {
     "PLACED": "Order received; waiting for payment and for the restaurant to confirm.",
@@ -80,7 +80,7 @@ async def load_context(session: AsyncSession, order: Order) -> OrderContext:
             )
         ).all()
     )
-    rider = await get_rider_location(get_redis(), order.rider_id) if order.rider_id else None
+    rider = await followed_rider(get_redis(), order_state(order))
     return OrderContext(order, restaurant.name if restaurant else "the restaurant", events, rider)
 
 
@@ -146,6 +146,8 @@ class SupportTools:
         o, rider = self.ctx.order, self.ctx.rider
         if o.rider_id is None:
             return {"rider_assigned": False, "note": "No rider has been assigned to this order yet."}
+        if o.status in ("DELIVERED", "CANCELLED"):
+            return {"rider_assigned": True, "location_known": False, "note": "The order is finished, so the rider is no longer followed."}
         if rider is None:
             return {"rider_assigned": True, "location_known": False, "note": "We have no location from the rider yet."}
         here = (rider["lat"], rider["lng"])
@@ -157,7 +159,7 @@ class SupportTools:
             "speed_kmh": rider.get("speed_kmh"),
             "km_to_restaurant": round(haversine_km(*here, o.pickup_lat, o.pickup_lng), 2),
             "km_to_customer": round(haversine_km(*here, o.dropoff_lat, o.dropoff_lng), 2),
-            "has_picked_up_food": o.status in ("PICKED_UP", "DELIVERED"),
+            "has_picked_up_food": o.status == "PICKED_UP",
         }
 
     def _get_eta(self) -> dict:

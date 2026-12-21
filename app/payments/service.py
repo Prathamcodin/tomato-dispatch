@@ -45,13 +45,16 @@ def _parse_amount(raw: object) -> Decimal:
         raise _invalid("data.amount must be a number") from exc
     if isinstance(raw, bool) or not amount.is_finite() or not 0 <= amount <= MAX_AMOUNT:
         raise _invalid(f"data.amount must be between 0 and {MAX_AMOUNT}")
-    return amount.quantize(Decimal("0.01"))
+    cents = amount.quantize(Decimal("0.01"))
+    if cents != amount:  # never round: 99.999 is less than 100
+        raise _invalid("data.amount can have at most two decimal places")
+    return cents
 
 
 def _parse_event(raw_body: bytes) -> tuple[str, str, dict]:
     try:
-        event = json.loads(raw_body)
-    except ValueError as exc:
+        event = json.loads(raw_body, parse_float=Decimal)  # a float would already have rounded the amount
+    except (ValueError, InvalidOperation) as exc:
         raise _invalid("Body is not valid JSON") from exc
     if not isinstance(event, dict):
         raise _invalid("Body must be a JSON object")

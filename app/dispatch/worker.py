@@ -7,7 +7,7 @@
   expiry      expire offers past their 30-second deadline and re-dispatch those orders
   presence    take riders silent for 60 s offline; their open offers move on at once
   reconcile   safety net, run by one worker at a time: a READY order that somehow has no rider, no offer and
-              no retry is queued again, and Redis caches are rebuilt if Redis lost them
+              no retry is queued again, and cached order states that are lost or out of date are repaired
 
 Run it as its own process (python -m app.worker) or inside the API process (WORKER_MODE=embedded).
 Running several copies is safe; that is how the race tests exercise it.
@@ -21,8 +21,9 @@ import socket
 import time
 import uuid
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
-from sqlalchemy import Row, select, text
+from sqlalchemy import Row, or_, select, text
 
 from app.core import keys
 from app.core.config import settings
@@ -33,7 +34,14 @@ from app.dispatch.engine import DispatchResult, dispatch_order, work_for
 from app.dispatch.route import ACTIVE
 from app.models import Order, OrderEvent
 from app.riders.locations import sweep_offline
-from app.tracking.state import publish_ops_event, publish_rider_event, save_order_state
+from app.tracking.state import (
+    TERMINAL,
+    load_order_states,
+    publish_ops_event,
+    publish_order_event,
+    publish_rider_event,
+    save_order_state,
+)
 
 log = logging.getLogger("tomato.worker")
 
@@ -204,34 +212,49 @@ FORGOTTEN = text(
 )
 
 
+RECONCILED_AT = "reconcile:at"
+
+
 async def reconcile_once() -> int:
     redis = get_redis()
+    started = time.time()
+    # Everything that changed since the last good run, finished orders included, however long Redis was away.
+    # A minute of overlap covers changes that were being committed at the time.
+    since = datetime.fromtimestamp(float(await redis.get(RECONCILED_AT) or started - 600) - 60, UTC)
     async with session_factory()() as session:
         forgotten = (await session.scalars(FORGOTTEN, {"quiet": settings.dispatch_retry_max_seconds + 5})).all()
-        active = (
+        current = (
             await session.execute(
-                select(Order.id, Order.rider_id, Order.status).where(Order.status.in_(("PLACED", "ACCEPTED", *ACTIVE)))
+                select(Order.id, Order.rider_id, Order.status, Order.version).where(
+                    or_(Order.status.in_(("PLACED", "ACCEPTED", *ACTIVE)), Order.updated_at > since)
+                )
             )
         ).all()
     for order_id in forgotten:
         await queue.enqueue(redis, order_id, "reconcile")
-    if active:
-        await _rebuild_caches(active)
+    if current:
+        await _repair_caches(current)
+    await redis.set(RECONCILED_AT, started)
     return len(forgotten)
 
 
-async def _rebuild_caches(active: Sequence[Row]) -> None:
-    """What Redis may have lost (a restart without its data): cached order states, and who carries what."""
+async def _repair_caches(current: Sequence[Row]) -> None:
+    """Bring Redis back in line with Postgres: order states it lost (a restart without its data) or that are older
+    than the database's version (a write that never arrived), and who carries what. Whoever is watching an order
+    that was out of date is told what is true now; for a finished one, that ends their stream."""
     redis = get_redis()
-    cached = await redis.mget([keys.order_track(row.id) for row in active])
-    lost = [row.id for row, state in zip(active, cached, strict=True) if state is None]
-    if lost:
+    cached = await load_order_states(redis, [str(row.id) for row in current])
+    lost = {row.id for row, state in zip(current, cached, strict=True) if state is None and row.status not in TERMINAL}
+    stale = {row.id for row, state in zip(current, cached, strict=True) if state and state["v"] < row.version}
+    if lost or stale:
         async with session_factory()() as session:
-            orders = (await session.scalars(select(Order).where(Order.id.in_(lost)))).all()
+            orders = (await session.scalars(select(Order).where(Order.id.in_(lost | stale)))).all()
         for order in orders:
-            await save_order_state(redis, order)
+            state = await save_order_state(redis, order)
+            if order.id in stale:
+                await publish_order_event(redis, order.id, "status", state=state)
     async with redis.pipeline(transaction=False) as pipe:
-        for row in active:
+        for row in current:
             if row.rider_id and row.status in ACTIVE:
                 pipe.sadd(keys.rider_orders(row.rider_id), str(row.id))
         await pipe.execute()
