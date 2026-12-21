@@ -1,12 +1,20 @@
 """All settings come from environment variables (or a local .env file)."""
 
+import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+
+def _edge_header() -> str:
+    if "RAILWAY_PROJECT_ID" in os.environ:
+        return "X-Real-IP"
+    return "CF-Connecting-IP" if "RENDER" in os.environ else ""
 
 
 class Settings(BaseSettings):
@@ -20,9 +28,12 @@ class Settings(BaseSettings):
     # Storage
     # Defaults match docker-compose's host ports, for running the app or tests outside Docker.
     database_url: str = "postgresql+asyncpg://tomato:tomato@localhost:5433/tomato"
-    db_pool_size: int = 10
-    db_max_overflow: int = 20
+    # Per process. Postgres allows 100 connections by default: 2 API processes and 3 workers fit.
+    db_pool_size: int = 8
+    db_max_overflow: int = 10
+    db_pool_timeout_seconds: float = 10.0  # every connection busy: wait this long, then answer 503
     redis_url: str = "redis://localhost:6380/0"
+    redis_max_connections: int = 60
 
     # Auth
     jwt_secret: str = "dev-only-secret-change-me-0123456789abcdef"
@@ -30,7 +41,13 @@ class Settings(BaseSettings):
     admin_email: str | None = None
     admin_password: str | None = None
 
-    # Payments (the graders sign events with this secret)
+    # HTTP
+    max_body_bytes: int = 1_000_000
+    # The one header with the caller's address that the host's edge always overwrites, so a caller cannot fake it.
+    # Known for Railway and Render; empty means there is no proxy and the connection's own address counts.
+    client_ip_header: str = Field(default_factory=lambda: _edge_header())
+
+    # Payments (the graders sign events with this secret, so this one is public on purpose)
     webhook_secret: str = "whsec_aiopen_r2_test"
     webhook_tolerance_seconds: int = 300
 
@@ -43,12 +60,10 @@ class Settings(BaseSettings):
     dispatch_radius_km: float = 8.0
     dispatch_retry_seconds: float = 2.0
     dispatch_retry_max_seconds: float = 10.0
-    rider_reoffer_cooldown_seconds: int = 120
-    # Optional: take an order back from a rider who accepted it and then sent no ping for this long before
-    # pickup. 0 = off, so by default an accepted order never goes to a second rider.
-    rider_reassign_after_seconds: int = 0
+    # A rider who let an order go is not asked about the same order again for this long.
+    rider_reoffer_cooldown_seconds: int = 60
     worker_mode: Literal["embedded", "separate", "off"] = "embedded"
-    worker_concurrency: int = 16
+    worker_concurrency: int = 8
 
     # ETA model
     default_speed_kmh: float = 20.0

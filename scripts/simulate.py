@@ -5,15 +5,17 @@
     python scripts/simulate.py --base-url https://your-app.example.com
 
 Each rider pings its position, polls for offers, accepts most of them (some are ignored on
-purpose to exercise the 30-second timeout), rides to the restaurant, picks up, rides to the
-customer and delivers. Every accept is sent several times in parallel to provoke races.
-A few riders go silent mid-run to exercise the 60-second offline rule. Movement is
-time-warped (default 360 km/h, a ping every second) so deliveries finish inside a short run.
+purpose to exercise the 30-second timeout), and drives the planned stops: collect, deliver.
+Every accept is sent several times in parallel to provoke races. A few riders go silent
+mid-run to exercise the 60-second offline rule. Movement is time-warped (default 360 km/h, a
+ping every second) so deliveries finish inside a short run.
 
 At the end it verifies, from the client side and from the server's own view:
   - no order was accepted by two riders (and every assigned order belongs to its accepter)
   - no rider ever carried more than their capacity
-Exit code 1 if either rule was broken.
+  - no order was left waiting while a rider with a free slot was in range (sampled every second)
+Exit code 1 if any rule was broken. The server's own view needs an admin login (ADMIN_EMAIL,
+ADMIN_PASSWORD or the options below); without one, only the client side is checked.
 """
 
 import argparse
@@ -21,6 +23,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import os
 import random
 import statistics
 import sys
@@ -28,11 +31,17 @@ import time
 import uuid
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime
 
 import httpx
 
 sys.path.insert(0, __file__.rsplit("scripts", 1)[0])
 from app.core.geo import haversine_km, move_towards  # noqa: E402
+from app.dispatch.route import plan_route  # noqa: E402
+
+# The server's rules, for judging whether an order waited for a good reason.
+RADIUS_KM = 8.0
+ASK_AGAIN_AFTER_SECONDS = 60
 
 
 def _write_json(path: str, data: dict) -> None:
@@ -43,14 +52,6 @@ def _write_json(path: str, data: dict) -> None:
 def sign(secret: str, raw: bytes) -> str:
     t = int(time.time())
     return f"t={t},v1={hmac.new(secret.encode(), f'{t}.'.encode() + raw, hashlib.sha256).hexdigest()}"
-
-
-@dataclass
-class Job:
-    order_id: str
-    pickup: tuple[float, float]
-    dropoff: tuple[float, float]
-    picked: bool = False
 
 
 @dataclass
@@ -72,6 +73,9 @@ class Stats:
     sse_events: Counter = field(default_factory=Counter)
     sse_etas: list = field(default_factory=list)
     order_ids: list = field(default_factory=list)
+    let_go: dict = field(default_factory=dict)  # (order, rider) -> when they were asked and did not answer
+    waiting_samples: int = 0  # one per waiting order per second
+    needless_waits: list = field(default_factory=list)
 
 
 class Sim:
@@ -100,24 +104,24 @@ class Sim:
 
     async def rider(self, rider: dict, silent_after: float | None) -> None:
         pos = (rider["lat"], rider["lng"])
-        jobs: list[Job] = []
-        step = self.a.speed_kmh * self.a.ping_interval / 3600
+        jobs: list[dict] = []  # in the shape the route planner takes
         started = time.time()
-        last_ping = 0.0
+        last_ping = time.time() - self.a.ping_interval
         wander = (pos[0] + self.rng.uniform(-0.01, 0.01), pos[1] + self.rng.uniform(-0.01, 0.01))
         while not self.stop.is_set():
             now = time.time()
             if silent_after is not None and now - started > silent_after:
                 return  # this rider's phone died: it should go offline after 60 s
             if now - last_ping >= self.a.ping_interval:
+                # By the clock, not per ping: a busy laptop must not slow the riders down.
+                step = self.a.speed_kmh * min(now - last_ping, 5 * self.a.ping_interval) / 3600
                 last_ping = now
                 if jobs:
-                    job = jobs[0]
-                    target = job.dropoff if job.picked else job.pickup
-                    lat, lng, arrived = move_towards(pos[0], pos[1], target[0], target[1], step)
+                    stop = plan_route(pos, jobs)[0]
+                    lat, lng, arrived = move_towards(pos[0], pos[1], *stop.point, step)
                     pos = (lat, lng)
                     if arrived:
-                        await self.arrive(rider, jobs)
+                        await self.arrive(rider, jobs, stop)
                 else:
                     lat, lng, arrived = move_towards(pos[0], pos[1], wander[0], wander[1], step / 3)
                     pos = (lat, lng)
@@ -127,7 +131,7 @@ class Sim:
             await self.poll_offers(rider, jobs)
             await asyncio.sleep(self.a.poll_interval)
 
-    async def poll_offers(self, rider: dict, jobs: list[Job]) -> None:
+    async def poll_offers(self, rider: dict, jobs: list[dict]) -> None:
         r = await self.call("GET", f"/api/riders/{rider['id']}/offers", headers=self.h(rider))
         if r is None or r.status_code != 200:
             return
@@ -137,6 +141,7 @@ class Sim:
             rider["seen"].add(offer["offer_id"])
             if self.rng.random() > self.a.accept_prob:
                 self.s.offers_ignored += 1  # let it time out; the order must move to someone else
+                self.s.let_go[offer["order_id"], rider["id"]] = time.time()
                 continue
             url = f"/api/riders/{rider['id']}/offers/{offer['offer_id']}/accept"
             results = await asyncio.gather(*[self.call("POST", url, headers=self.h(rider)) for _ in range(self.a.race_accepts)])
@@ -151,29 +156,60 @@ class Sim:
                     self.s.max_load[rider["id"]] = max(self.s.max_load[rider["id"]], self.s.load[rider["id"]])
                     if order_id in self.s.ready_at:
                         self.s.assigned_after.append(time.time() - self.s.ready_at[order_id])
-                    jobs.append(Job(order_id, (offer["pickup"]["lat"], offer["pickup"]["lng"]), (offer["dropoff"]["lat"], offer["dropoff"]["lng"])))
+                    jobs.append({"id": order_id, "status": "READY", "assigned_at": time.time(),
+                                 "pickup_lat": offer["pickup"]["lat"], "pickup_lng": offer["pickup"]["lng"],
+                                 "dropoff_lat": offer["dropoff"]["lat"], "dropoff_lng": offer["dropoff"]["lng"]})
                 else:
                     self.s.accepts_lost[res.json().get("error", {}).get("code", res.status_code)] += 1
 
-    async def arrive(self, rider: dict, jobs: list[Job]) -> None:
-        job = jobs[0]
-        status = "DELIVERED" if job.picked else "PICKED_UP"
-        r = await self.call("POST", f"/api/orders/{job.order_id}/status", json={"status": status}, headers=self.h(rider))
-        if r is not None and r.status_code == 200:
-            if job.picked:
-                jobs.pop(0)
-                self.s.delivered += 1
-                self.s.load[rider["id"]] -= 1
-            else:
-                job.picked = True
-                self.s.picked += 1
-                # carrying several: deliver the nearest drop first
-                jobs.sort(key=lambda j: (not j.picked, haversine_km(*j.dropoff, *job.pickup)))
-        elif r is not None:
+    async def arrive(self, rider: dict, jobs: list[dict], stop) -> None:
+        job = next(j for j in jobs if j["id"] == stop.order_id)
+        status = "PICKED_UP" if stop.kind == "pickup" else "DELIVERED"
+        r = await self.call("POST", f"/api/orders/{job['id']}/status", json={"status": status}, headers=self.h(rider))
+        if r is None:
+            return
+        if r.status_code == 200 and status == "PICKED_UP":
+            job["status"] = "PICKED_UP"
+            self.s.picked += 1
+            return
+        if r.status_code == 200:
+            self.s.delivered += 1
+        else:
             self.s.errors[f"{status}:{r.status_code}"] += 1
-            if r.status_code in (403, 409):
-                jobs.pop(0)
-                self.s.load[rider["id"]] -= 1
+            if r.status_code not in (403, 409):
+                return
+        jobs.remove(job)
+        self.s.load[rider["id"]] -= 1
+
+    # ---------- is anybody waiting for no good reason? ----------
+
+    async def watch_waiting_orders(self) -> None:
+        """Every second: which orders are READY with neither a rider nor an offer, and could someone take them?
+        One sample can catch an order in the middle of being handed over, so it has to last for three."""
+        suspicious: Counter = Counter()
+        while not self.stop.is_set():
+            await asyncio.sleep(1)
+            views = await asyncio.gather(*[self.call("GET", f"/api/ops/{v}", headers=self.admin) for v in ("orders?limit=2000", "riders")])
+            if any(v is None or v.status_code != 200 for v in views):
+                continue
+            orders, riders, now = views[0].json()["orders"], views[1].json()["riders"], time.time()
+            free = [r for r in riders if r["active_orders"] + r["open_offers"] < r["capacity"]]
+            waiting = {}
+            for o in orders:
+                if o["status"] == "READY" and not o["rider_id"] and not o["has_open_offer"]:
+                    waited = now - datetime.fromisoformat(o["ready_at"]).timestamp()
+                    if waited > 2:
+                        waiting[o["id"]] = (o, waited)
+            self.s.waiting_samples += len(waiting)
+            for order_id, (o, waited) in waiting.items():
+                here = (o["pickup"]["lat"], o["pickup"]["lng"])
+                could = [r for r in free if r["fleet"] in (None, o["fleet"]) and haversine_km(*here, r["lat"], r["lng"]) <= RADIUS_KM
+                         and now - self.s.let_go.get((order_id, r["id"]), 0) > ASK_AGAIN_AFTER_SECONDS + 2]
+                suspicious[order_id] = suspicious[order_id] + 1 if could else 0
+                if suspicious[order_id] == 3:
+                    self.s.needless_waits.append({"order_id": order_id, "waited_seconds": round(waited, 1), "free_riders_in_range": len(could)})
+            for order_id in set(suspicious) - set(waiting):
+                del suspicious[order_id]
 
     # ---------- orders ----------
 
@@ -227,9 +263,15 @@ class Sim:
         a = self.a
         near = {"lat": a.lat, "lng": a.lng}
         r = await self.c.post("/api/eval/actors", json={"riders": a.riders, "restaurants": a.restaurants, "customers": a.customers,
-                                                        "admins": 1, "near": near, "rider_capacity": a.capacity, "radius_km": a.radius_km})
+                                                        "near": near, "rider_capacity": a.capacity, "radius_km": a.radius_km})
         r.raise_for_status()
         actors = r.json()
+        r = await self.c.post("/api/auth/login", json={"email": a.admin_email, "password": a.admin_password})
+        self.admin = {"Authorization": f"Bearer {r.json()['access_token']}"} if r.status_code == 200 else None
+        if self.admin:
+            asyncio.create_task(self.watch_waiting_orders())
+        else:
+            print("no admin login: checking from the client side only")
         print(f"created {a.riders} riders, {a.restaurants} restaurants, {a.customers} customers near {a.lat},{a.lng}")
 
         dropouts = set(self.rng.sample(range(a.riders), min(a.dropouts, a.riders)))
@@ -251,9 +293,9 @@ class Sim:
             await asyncio.sleep(1)
         self.stop.set()
         await asyncio.gather(*riders, return_exceptions=True)
-        return await self.verify(actors)
+        return await self.verify()
 
-    async def verify(self, actors: dict) -> int:
+    async def verify(self) -> int:
         s = self.s
         server_assignment = {}
         for order_id, customer in s.order_ids:
@@ -263,7 +305,7 @@ class Sim:
         double = [oid for oid, rs in s.winners.items() if len(rs) > 1]
         mismatched = [oid for oid, rs in s.winners.items() if server_assignment.get(oid) not in (None, rs[0])]
         over = {rid: n for rid, n in s.max_load.items() if n > self.a.capacity}
-        overview = (await self.c.get("/api/ops/overview", headers=self.h(actors["admins"][0]))).json()
+        overview = (await self.c.get("/api/ops/overview", headers=self.admin)).json() if self.admin else {}
         server_inv = overview.get("invariants", {})
 
         assigned = sum(1 for v in server_assignment.values() if v)
@@ -283,6 +325,11 @@ class Sim:
                 "max_load_seen": max(s.max_load.values(), default=0),
                 "server_invariants": server_inv,
             },
+            "waiting": {
+                "order_seconds_without_rider_or_offer": s.waiting_samples if self.admin else None,
+                "orders_that_waited_while_a_free_rider_was_in_range": len(s.needless_waits) if self.admin else None,
+                "examples": s.needless_waits[:5],
+            },
             "live_tracking": {"events_by_type": dict(s.sse_events), "eta_samples": len(s.sse_etas),
                               "eta_range_seconds": [min(s.sse_etas), max(s.sse_etas)] if s.sse_etas else None},
             "server_errors": dict(s.errors),
@@ -291,9 +338,11 @@ class Sim:
         print(json.dumps(report, indent=2))
         if self.a.report:
             await asyncio.to_thread(_write_json, self.a.report, report)
-        ok = not double and not mismatched and not over and not any(server_inv.values())
-        print("\nRESULT:", "PASS - zero double assignment, no rider over capacity" if ok else "FAIL")
-        return 0 if ok else 1
+        safe = not double and not mismatched and not over and not any(server_inv.values())
+        print("\nSAFETY: ", "PASS - zero double assignment, no rider over capacity" if safe else "FAIL")
+        if self.admin:
+            print("WAITING:", "PASS - no order waited while a free rider was in range" if not s.needless_waits else "FAIL")
+        return 0 if safe and not s.needless_waits else 1
 
 
 async def main() -> int:
@@ -320,6 +369,8 @@ async def main() -> int:
     p.add_argument("--radius-km", type=float, default=3.0)
     p.add_argument("--seed", type=int, default=None)
     p.add_argument("--report", default="sim-report.json")
+    p.add_argument("--admin-email", default=os.environ.get("ADMIN_EMAIL", "admin@tomato.local"))
+    p.add_argument("--admin-password", default=os.environ.get("ADMIN_PASSWORD", "admin-password-change-me"))
     args = p.parse_args()
     limits = httpx.Limits(max_connections=400, max_keepalive_connections=200)
     async with httpx.AsyncClient(base_url=args.base_url, timeout=30, limits=limits) as client:

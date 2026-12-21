@@ -14,6 +14,7 @@ from app.core.ratelimit import rate_limit
 from app.core.redis import get_redis
 from app.core.security import Principal, current_principal, current_principal_stream
 from app.core.time import iso
+from app.dispatch.route import plan_route
 from app.models import Offer, Rider
 from app.orders.service import order_view
 from app.riders import locations, offers
@@ -59,6 +60,7 @@ async def rider_status(
         select(func.count()).select_from(Offer).where(Offer.rider_id == rider_id, Offer.status == "PENDING")
     )
     location = await get_rider_location(get_redis(), rider_id)
+    stops = plan_route((location["lat"], location["lng"]), location["orders"]) if location else []
     return {
         "id": str(rider.id),
         "name": rider.name,
@@ -68,6 +70,7 @@ async def rider_status(
         "open_offers": open_offers or 0,
         "location": public_rider(location),
         "last_seen_seconds_ago": location["seconds_since_ping"] if location else None,
+        "route": [{"order_id": s.order_id, "type": s.kind, "lat": s.point[0], "lng": s.point[1]} for s in stops],
     }
 
 
@@ -160,17 +163,20 @@ async def rider_stream(
     rider_id: uuid.UUID,
     request: Request,
     principal: Principal = Depends(current_principal_stream),
+    session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
-    """New offers, assignments and cancellations for this rider, as they happen (`type`: offer | offer_expired
-    | assigned | order_cancelled)."""
+    """Starts with the offers open right now, then everything that happens to this rider (`type`: offer |
+    offer_expired | offer_withdrawn | assigned | order_cancelled | order_taken_back)."""
     ensure_self(principal, rider_id)
     channel = keys.rider_channel(rider_id)
-    queue = hub.subscribe(channel)
+    queue = hub.subscribe(channel)  # first listen, then read what is open, so no offer falls in between
+    open_now = await offers.list_offers(session, rider_id)
+    await session.close()  # do not hold a database connection for the life of the stream
 
     async def stream():
         try:
             yield "retry: 3000\n\n"
-            yield sse_event({"type": "connected", "rider_id": str(rider_id)})
+            yield sse_event({"type": "connected", "rider_id": str(rider_id), "offers": open_now})
             while not await request.is_disconnected():
                 try:
                     data = await asyncio.wait_for(queue.get(), timeout=15)

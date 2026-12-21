@@ -19,7 +19,9 @@ from app.core import keys
 from app.core.config import settings
 from app.core.redis import LuaScript
 from app.core.time import iso
-from app.tracking.state import batched_via, load_order_states, publish_ops_event, tracking_payload
+from app.dispatch import queue
+from app.dispatch.route import ACTIVE
+from app.tracking.state import load_order_states, publish_ops_event, tracking_payload
 
 _PING = LuaScript("""
 local function hav(lat1, lng1, lat2, lng2)
@@ -122,6 +124,7 @@ async def record_ping(
     if result.active_orders:
         await _fan_out(redis, rider, result.active_orders, now)
     if result.came_online:
+        await queue.wake_rider(redis, rid, "came_online")
         await publish_ops_event(redis, {"type": "rider_online", "rider_id": rid, "lat": lat, "lng": lng})
     return result
 
@@ -129,13 +132,14 @@ async def record_ping(
 async def _fan_out(redis: Redis, rider: dict, order_ids: list[str], now: float) -> None:
     rider["updated_at"] = iso(now)
     states = [s for s in await load_order_states(redis, order_ids) if s]
+    carried = [s for s in states if s["status"] in ACTIVE and s["rider_id"] == rider["id"]]
+    rider["orders"] = carried
     async with redis.pipeline(transaction=False) as pipe:
+        for state in carried:
+            pipe.publish(keys.order_channel(state["id"]), json.dumps(tracking_payload("location", state, rider, now=now)))
         for state in states:
-            if state["status"] in ("DELIVERED", "CANCELLED"):
-                continue
-            via = batched_via(state, states, rider)
-            payload = tracking_payload("location", state, rider, now=now, via=via)
-            pipe.publish(keys.order_channel(state["id"]), json.dumps(payload))
+            if state not in carried:  # finished, or no longer theirs: stop following it
+                pipe.srem(keys.rider_orders(rider["id"]), state["id"])
         await pipe.execute()
 
 
@@ -145,10 +149,17 @@ async def sweep_offline(redis: Redis, now: float | None = None) -> list[str]:
     return list(stale or [])
 
 
-async def nearby_online_riders(
-    redis: Redis, lat: float, lng: float, radius_km: float, limit: int = 60
-) -> list[tuple[str, float]]:
-    """Online riders near a point, nearest first: [(rider_id, distance_km)]."""
+@dataclass(frozen=True)
+class NearbyRider:
+    id: uuid.UUID
+    distance_km: float
+    lat: float
+    lng: float
+
+
+async def nearby_online_riders(redis: Redis, lat: float, lng: float, radius_km: float) -> list[NearbyRider]:
+    """Every online rider within the radius, nearest first. There is no cap on purpose: the nearest ones may
+    all be full, and cutting the list short would hide a free rider standing just behind them."""
     found = await redis.geosearch(
         keys.RIDERS_GEO,
         longitude=lng,
@@ -156,18 +167,17 @@ async def nearby_online_riders(
         radius=radius_km,
         unit="km",
         sort="ASC",
-        count=limit,
         withdist=True,
+        withcoord=True,
     )
     if not found:
         return []
-    ids = [member for member, _ in found]
-    scores = await redis.zmscore(keys.RIDERS_SEEN, ids)
+    seen_at = await redis.zmscore(keys.RIDERS_SEEN, [member for member, _, _ in found])
     cutoff = time.time() - settings.rider_offline_after_seconds
     # Double-check freshness: the sweeper may not have run since a rider went quiet.
     return [
-        (member, float(dist))
-        for (member, dist), seen in zip(found, scores, strict=True)
+        NearbyRider(uuid.UUID(member), float(distance), float(point[1]), float(point[0]))
+        for (member, distance, point), seen in zip(found, seen_at, strict=True)
         if seen is not None and seen >= cutoff
     ]
 

@@ -1,0 +1,139 @@
+"""When something around us breaks: Redis gone, oversized or broken requests, crashes."""
+
+import json
+import logging
+import uuid
+
+import pytest
+from sqlalchemy import text
+
+from app.core import redis as redis_module
+from app.core.config import settings
+from app.core.db import close_db, init_db, session_factory
+from app.core.logging import JsonFormatter
+from app.core.redis import close_redis, get_redis, init_redis
+from app.dispatch.worker import reconcile_once
+from app.orders import service
+from tests.helpers import actors, an_admin, auth, give, pay, ping, place, ready_order, set_status
+
+
+@pytest.fixture
+async def without_redis(client, monkeypatch):
+    """Call it to cut Redis off; it is back after the test."""
+    monkeypatch.setattr(settings, "rate_limit_enabled", True)
+
+    async def cut() -> None:
+        await close_redis()
+        init_redis("redis://127.0.0.1:1/0")  # nothing listens there
+        redis_module._skip_until = 0.0
+
+    yield cut
+    await close_redis()
+    init_redis()
+    redis_module._skip_until = 0.0
+
+
+async def test_orders_and_payments_keep_working_without_redis(client, without_redis):
+    a = await actors(client, riders=1)
+    cust, rest, rider = a["customers"][0], a["restaurants"][0], a["riders"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    assigned = await ready_order(client, cust, rest)
+    await give(client, assigned, rider)
+    await without_redis()
+
+    order = await place(client, cust, rest)  # 201: the order is saved, so the customer must not see an error
+    await pay(client, order)
+    assert (await set_status(client, order, rest, "READY")).status_code == 200
+    assert (await set_status(client, assigned, rider, "PICKED_UP")).status_code == 200
+    seen = (await client.get(f"/api/orders/{assigned['id']}", headers=auth(cust))).json()
+    assert seen["status"] == "PICKED_UP" and seen["rider_id"] == rider["id"] and seen["eta_minutes"]
+    # What truly needs Redis says so clearly, and asks the client to come back.
+    down = await client.post(f"/api/riders/{rider['id']}/location", json={"lat": 1, "lng": 1}, headers=auth(rider))
+    assert down.status_code == 503 and down.json()["error"]["code"] == "TEMPORARILY_UNAVAILABLE" and down.headers["Retry-After"]
+    ready = await client.get("/readyz")
+    assert ready.status_code == 503 and ready.json()["error"]["details"] == {"failing": ["redis"]}
+    assert (await client.get("/healthz")).status_code == 200
+
+
+async def test_when_every_database_connection_is_busy_the_answer_is_a_503(client, monkeypatch):
+    for name, value in {"db_pool_size": 1, "db_max_overflow": 0, "db_pool_timeout_seconds": 0.2}.items():
+        monkeypatch.setattr(settings, name, value)
+    a = await actors(client)
+    await close_db()
+    init_db()
+    async with session_factory()() as hog:
+        await hog.execute(text("SELECT 1"))  # holds the only connection
+        busy = await client.get("/api/orders", headers=auth(a["customers"][0]))
+        assert busy.status_code == 503 and busy.json()["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
+    assert (await client.get("/api/orders", headers=auth(a["customers"][0]))).status_code == 200
+
+
+async def test_an_order_whose_job_was_lost_is_found_again(client, monkeypatch):
+    a = await actors(client, riders=1)
+    order = await ready_order(client, a["customers"][0], a["restaurants"][0])
+    await get_redis().flushdb()  # Redis lost everything, the queued job included
+    monkeypatch.setattr(settings, "dispatch_retry_max_seconds", -5.0)  # no need to wait for the quiet period
+    assert await reconcile_once() == 1
+    assert await get_redis().xlen("dispatch:jobs") == 1
+    assert await get_redis().exists(f"order:{order['id']}:track")
+
+
+async def test_oversized_bodies_are_refused(client):
+    huge = b'{"id": "' + b"x" * settings.max_body_bytes + b'"}'
+    for path in ("/api/payments/webhook", "/api/auth/login"):
+        r = await client.post(path, content=huge, headers={"Content-Type": "application/json"})
+        assert r.status_code == 413 and r.json()["error"]["code"] == "PAYLOAD_TOO_LARGE"
+
+        async def chunks():  # no Content-Length to look at
+            for start in range(0, len(huge), 100_000):
+                yield huge[start : start + 100_000]
+
+        assert (await client.post(path, content=chunks(), headers={"Content-Type": "application/json"})).status_code == 413
+
+
+async def test_a_crash_is_a_clean_500_whose_id_is_in_the_log(client, monkeypatch, caplog):
+    async def boom(*_):
+        raise RuntimeError("something nobody expected")
+
+    monkeypatch.setattr(service, "get_order_for", boom)
+    lines: list[dict] = []
+    handler = logging.Handler()
+    handler.setFormatter(JsonFormatter())
+    handler.emit = lambda record: lines.append(json.loads(handler.format(record)))
+    logging.getLogger("tomato.request").addHandler(handler)
+    try:
+        r = await client.get(f"/api/orders/{uuid.uuid4()}", headers={**auth(an_admin()), "Origin": "https://app.example"})
+    finally:
+        logging.getLogger("tomato.request").removeHandler(handler)
+    error = r.json()["error"]
+    assert r.status_code == 500 and error["code"] == "INTERNAL_ERROR" and "nobody expected" not in r.text
+    assert r.headers["X-Request-ID"] == error["request_id"] and r.headers["access-control-allow-origin"] == "*"
+    crash = next(line for line in lines if "exc" in line)
+    assert crash["request_id"] == error["request_id"] and "nobody expected" in crash["exc"]
+
+
+async def test_strange_request_ids_are_replaced_and_good_ones_kept(client):
+    kept = await client.get("/healthz", headers={"X-Request-ID": "trace-123"})
+    assert kept.headers["X-Request-ID"] == "trace-123"
+    for strange in (b"\xff\xfe", b"a b", b"x" * 500):
+        r = await client.get("/healthz", headers={b"X-Request-ID": strange})
+        assert r.status_code == 200 and len(r.headers["X-Request-ID"]) == 32
+
+
+async def test_ops_can_take_an_order_back_from_a_rider_who_vanished(client):
+    a = await actors(client, riders=2)
+    rest, cust, (gone, backup) = a["restaurants"][0], a["customers"][0], a["riders"]
+    await ping(client, gone, rest["lat"], rest["lng"])
+    await ping(client, backup, rest["lat"] + 0.01, rest["lng"])
+    order = await ready_order(client, cust, rest)
+    url = f"/api/ops/orders/{order['id']}/take-back"
+    assert (await client.post(url, headers=auth(an_admin()))).status_code == 409  # nobody has it yet
+    await give(client, order, gone)
+    assert (await client.post(url, headers=auth(rest))).status_code == 403
+    back = await client.post(url, json={"reason": "phone is dead"}, headers=auth(an_admin()))
+    assert back.status_code == 200 and back.json()["rider_id"] is None and back.json()["status"] == "READY"
+    assert (await client.get(f"/api/riders/{gone['id']}", headers=auth(gone))).json()["active_orders"] == 0
+    await give(client, order, backup)  # not offered to the first rider again, although they are nearer
+    assert (await set_status(client, order, gone, "PICKED_UP")).status_code == 403
+    assert (await client.post(url, headers=auth(an_admin()))).status_code == 200
+    assert (await set_status(client, order, backup, "PICKED_UP")).status_code == 403

@@ -1,5 +1,8 @@
 """The dispatch queue: a Redis Stream read by a consumer group, plus a sorted set of delayed retries.
 
+Two kinds of job: "find a rider for this order" and "this rider has a free slot, find them an order".
+The second kind is why a waiting order is served the moment somebody frees up, not at its next retry.
+
 - Each job is delivered to one worker of the group at a time and acknowledged after it is handled.
 - If a worker dies mid-job, the job stays "pending" in the group; another worker claims it after
   60 s (XAUTOCLAIM), so no job is lost.
@@ -41,6 +44,16 @@ async def enqueue(redis: Redis, order_id: uuid.UUID | str, reason: str) -> None:
     )
 
 
+async def wake_rider(redis: Redis, rider_id: uuid.UUID | str, reason: str) -> None:
+    """The rider can take another order: delivered one, came online, or let an offer go."""
+    await redis.xadd(
+        keys.DISPATCH_STREAM,
+        {"rider_id": str(rider_id), "reason": reason, "at": f"{time.time():.3f}"},
+        maxlen=100_000,
+        approximate=True,
+    )
+
+
 async def schedule(redis: Redis, order_id: uuid.UUID | str, delay_seconds: float) -> None:
     """Retry later. If a retry is already scheduled sooner, the sooner one wins (ZADD LT)."""
     await redis.zadd(keys.DISPATCH_DELAYED, {str(order_id): time.time() + delay_seconds}, lt=True)
@@ -76,6 +89,11 @@ async def claim_stale(redis: Redis, consumer: str, min_idle_ms: int = 60_000, co
     )
     messages = result[1] if result and len(result) > 1 else []
     return [(message_id, fields) for message_id, fields in messages if fields]
+
+
+async def take_turn(redis: Redis, task: str, seconds: float) -> bool:
+    """True for one worker per period, so N workers do not all repeat the same periodic task."""
+    return bool(await redis.set(keys.turn(task), "1", nx=True, px=int(seconds * 1000)))
 
 
 async def ack(redis: Redis, message_id: str) -> None:

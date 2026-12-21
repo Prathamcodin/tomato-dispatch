@@ -1,6 +1,9 @@
 """Test hook used by the automated graders: create many actors at once and hand back their tokens.
 
 Only mounted when EVAL_MODE=true; otherwise the route does not exist (404).
+
+A call that creates riders and restaurants together makes them a fleet of their own. Without that, a test run in
+the same place would inherit the orders still waiting from the last one, and its riders would be busy with those.
 """
 
 import random
@@ -27,6 +30,7 @@ async def create_actors(body: ActorsIn, session: AsyncSession = Depends(get_sess
     rng = random.Random()
     lat0, lng0 = body.near.lat, body.near.lng
     batch = uuid.uuid4().hex[:6]
+    fleet = uuid.uuid4().hex if body.riders and body.restaurants else None
     users: list[dict] = []
     riders: list[dict] = []
     restaurants: list[dict] = []
@@ -37,13 +41,13 @@ async def create_actors(body: ActorsIn, session: AsyncSession = Depends(get_sess
         rid = uuid.uuid4()
         lat, lng = random_point_near(lat0, lng0, body.radius_km, rng)
         users.append({"id": rid, "role": "rider", "name": f"Rider {batch}-{i + 1}"})
-        riders.append({"id": rid, "name": f"Rider {batch}-{i + 1}", "capacity": body.rider_capacity, "active_orders": 0, "_lat": lat, "_lng": lng})
+        riders.append({"id": rid, "name": f"Rider {batch}-{i + 1}", "capacity": body.rider_capacity, "active_orders": 0, "fleet": fleet, "_lat": lat, "_lng": lng})
     for i in range(body.restaurants):
         rid = uuid.uuid4()
         lat, lng = random_point_near(lat0, lng0, min(body.radius_km, 2.0), rng)
         name = f"Kitchen {batch}-{i + 1}"
         users.append({"id": rid, "role": "restaurant", "name": name})
-        restaurants.append({"id": rid, "name": name, "lat": lat, "lng": lng, "prep_minutes": rng.randint(8, 20), "auto_accept": True})
+        restaurants.append({"id": rid, "name": name, "lat": lat, "lng": lng, "prep_minutes": rng.randint(8, 20), "auto_accept": True, "fleet": fleet})
     for i in range(body.customers):
         cid = uuid.uuid4()
         lat, lng = random_point_near(lat0, lng0, body.radius_km * 1.3, rng)

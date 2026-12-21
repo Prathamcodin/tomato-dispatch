@@ -4,10 +4,14 @@ import asyncio
 import json
 import time
 import uuid
+from types import SimpleNamespace
 
+from app.core.db import session_factory
+from app.core.security import decode_token
 from app.dispatch.engine import dispatch_order
+from app.orders import service
 from app.tracking.eta import compute_eta
-from tests.helpers import actors, auth, ping, ready_order, set_status
+from tests.helpers import actors, auth, give, ping, place, put_restaurant_at, ready_order, set_status
 
 
 def events_of(body: str) -> list[dict]:
@@ -52,6 +56,75 @@ async def test_stream_accepts_query_token_and_checks_ownership(client):
     await set_status(client, order, a["restaurants"][0], "CANCELLED")
     ok = await client.get(f"/api/orders/{order['id']}/track?token={owner['token']}")
     assert ok.status_code == 200 and events_of(ok.text)[0]["status"] == "CANCELLED"
+
+
+async def test_eta_counts_the_riders_other_order_and_is_the_same_everywhere(client):
+    a = await actors(client, riders=1, restaurants=2, customers=2)
+    (here, south), (first, second), rider = a["restaurants"], a["customers"], a["riders"][0]
+    await put_restaurant_at(here, 12.970, 77.59)
+    await put_restaurant_at(south, 12.961, 77.59)
+    await ping(client, rider, 12.970, 77.59)
+    one = await ready_order(client, first, here, drop=(13.015, 77.59))  # 5 km north
+    await give(client, one, rider)
+    await set_status(client, one, rider, "PICKED_UP")
+
+    async def eta(order: dict, customer: dict) -> int:
+        return (await client.get(f"/api/orders/{order['id']}", headers=auth(customer))).json()["eta_seconds"]
+
+    before = await eta(one, first)
+    two = await ready_order(client, second, south, drop=(12.952, 77.59))  # the other way
+    await give(client, two, rider)
+    # The second customer waits for the 5 km trip north and back; the first one is not affected.
+    assert 40 * 60 < await eta(two, second) < 55 * 60
+    assert abs(await eta(one, first) - before) <= 1
+
+    stream = asyncio.create_task(client.get(f"/api/orders/{two['id']}/track", headers=auth(second)))
+    await asyncio.sleep(0.3)
+    await ping(client, rider, 12.975, 77.59)
+    read = await eta(two, second)
+    await set_status(client, two, here, "CANCELLED")
+    await set_status(client, two, south, "CANCELLED")
+    events = events_of((await asyncio.wait_for(stream, timeout=10)).text)
+    live = [e["eta_seconds"] for e in events if e["type"] == "location"]
+    assert len(live) == 1 and abs(live[0] - read) <= 1  # reading the order and watching it agree
+
+
+async def test_a_change_between_reading_the_order_and_listening_is_not_missed(client, monkeypatch):
+    a = await actors(client)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+    order = await place(client, cust, rest)
+    real = service.get_order_for
+
+    async def read_then_cancelled(*args):
+        found = await real(*args)
+        await set_status(client, order, cust, "CANCELLED")  # happens after the read, before we listen
+        return found
+
+    monkeypatch.setattr(service, "get_order_for", read_then_cancelled)
+    response = await asyncio.wait_for(client.get(f"/api/orders/{order['id']}/track", headers=auth(cust)), timeout=5)
+    assert events_of(response.text)[0]["status"] == "CANCELLED"
+
+
+async def test_rider_stream_starts_with_the_offers_already_open(client):
+    a = await actors(client, riders=1)
+    rest, cust, rider = a["restaurants"][0], a["customers"][0], a["riders"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    order = await ready_order(client, cust, rest)
+    offered = await dispatch_order(uuid.UUID(order["id"]))
+    lines: list[str] = []
+
+    async def connected_after(n: int):  # stop the endless stream once we have seen enough
+        return len(lines) >= n
+
+    from app.riders.router import rider_stream
+
+    async with session_factory()() as session:
+        request = SimpleNamespace(is_disconnected=lambda: connected_after(2))
+        response = await rider_stream(uuid.UUID(rider["id"]), request, decode_token(rider["token"]), session)
+        async for chunk in response.body_iterator:
+            lines.append(chunk)
+    first = events_of("".join(lines))[0]
+    assert first["type"] == "connected" and [o["offer_id"] for o in first["offers"]] == [str(offered.offer_id)]
 
 
 def test_eta_counts_down_and_has_sensible_stages():

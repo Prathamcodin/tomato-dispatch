@@ -3,8 +3,13 @@ import time
 import uuid
 
 import httpx
+from sqlalchemy import update
 
 from app.core.config import settings
+from app.core.db import session_factory
+from app.core.security import create_token
+from app.dispatch.engine import dispatch_order
+from app.models import Restaurant
 from app.payments.signature import signature_header
 
 NEAR = {"lat": 12.9716, "lng": 77.5946}
@@ -14,13 +19,14 @@ def auth(actor: dict) -> dict:
     return {"Authorization": f"Bearer {actor['token']}"}
 
 
-async def actors(
-    c: httpx.AsyncClient, riders: int = 0, restaurants: int = 1, customers: int = 1, capacity: int = 2, admins: int = 0
-) -> dict:
+def an_admin() -> dict:
+    return {"token": create_token(uuid.uuid4(), "admin")}
+
+
+async def actors(c: httpx.AsyncClient, riders: int = 0, restaurants: int = 1, customers: int = 1, capacity: int = 2) -> dict:
     r = await c.post(
         "/api/eval/actors",
-        json={"riders": riders, "restaurants": restaurants, "customers": customers, "admins": admins, "near": NEAR,
-              "rider_capacity": capacity},
+        json={"riders": riders, "restaurants": restaurants, "customers": customers, "near": NEAR, "rider_capacity": capacity},
     )
     assert r.status_code == 200, r.text
     return r.json()
@@ -31,12 +37,22 @@ async def ping(c: httpx.AsyncClient, rider: dict, lat: float, lng: float) -> Non
     assert r.status_code == 200, r.text
 
 
-async def place(c: httpx.AsyncClient, customer: dict, restaurant: dict, key: str | None = None, price: float = 100) -> dict:
+async def put_restaurant_at(restaurant: dict, lat: float, lng: float) -> None:
+    """The test hook scatters restaurants at random; tests about distances need them in a known place."""
+    restaurant.update(lat=lat, lng=lng)
+    async with session_factory()() as s, s.begin():
+        await s.execute(update(Restaurant).where(Restaurant.id == uuid.UUID(restaurant["id"])).values(lat=lat, lng=lng))
+
+
+async def place(
+    c: httpx.AsyncClient, customer: dict, restaurant: dict, key: str | None = None, price: float = 100, drop: tuple | None = None
+) -> dict:
     headers = {**auth(customer), "Idempotency-Key": key or str(uuid.uuid4())}
+    lat, lng = drop or (customer["lat"], customer["lng"])
     r = await c.post(
         "/api/orders",
         json={"restaurant_id": restaurant["id"], "items": [{"name": "Thali", "price": price, "quantity": 1}],
-              "delivery": {"lat": customer["lat"], "lng": customer["lng"]}},
+              "delivery": {"lat": lat, "lng": lng}},
         headers=headers,
     )
     assert r.status_code == 201, r.text
@@ -62,12 +78,27 @@ async def set_status(c: httpx.AsyncClient, order: dict, actor: dict, status: str
     return await c.post(f"/api/orders/{order['id']}/status", json={"status": status}, headers=auth(actor))
 
 
-async def ready_order(c: httpx.AsyncClient, customer: dict, restaurant: dict) -> dict:
-    order = await place(c, customer, restaurant)
+async def ready_order(c: httpx.AsyncClient, customer: dict, restaurant: dict, drop: tuple | None = None) -> dict:
+    order = await place(c, customer, restaurant, drop=drop)
     await pay(c, order)  # eval restaurants auto-accept paid orders
     r = await set_status(c, order, restaurant, "READY")
     assert r.status_code == 200, r.text
     return r.json()
+
+
+async def open_offers(c: httpx.AsyncClient, rider: dict) -> list[dict]:
+    return (await c.get(f"/api/riders/{rider['id']}/offers", headers=auth(rider))).json()["offers"]
+
+
+async def accept(c: httpx.AsyncClient, rider: dict, offer_id: object) -> httpx.Response:
+    return await c.post(f"/api/riders/{rider['id']}/offers/{offer_id}/accept", headers=auth(rider))
+
+
+async def give(c: httpx.AsyncClient, order: dict, rider: dict) -> None:
+    """Dispatch the order and have this rider accept it."""
+    result = await dispatch_order(uuid.UUID(order["id"]))
+    assert str(result.rider_id) == rider["id"], f"went to {result.rider_id} ({result.outcome}), not to the expected rider"
+    assert (await accept(c, rider, result.offer_id)).status_code == 200
 
 
 def stale_header(raw: bytes, age_seconds: int) -> str:

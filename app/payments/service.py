@@ -14,7 +14,6 @@ Order of checks:
 """
 
 import json
-import logging
 import uuid
 from decimal import Decimal, InvalidOperation
 
@@ -22,16 +21,15 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.after import Step, run_after_commit
 from app.core.config import settings
 from app.core.errors import BadRequest, NotFound
 from app.core.redis import get_redis
 from app.core.time import utcnow
 from app.models import Order, OrderEvent, PaymentEvent, Restaurant
-from app.orders.service import AfterCommit, apply_transition
+from app.orders.service import apply_transition
 from app.payments import signature
-from app.tracking.state import publish_order_event, save_order_state
-
-log = logging.getLogger("tomato.payments")
+from app.tracking.state import order_state, publish_order_event, save_order_state
 
 HANDLED = {"payment.succeeded", "payment.failed"}
 
@@ -61,7 +59,7 @@ async def process_webhook(session: AsyncSession, raw_body: bytes, signature_head
     event_type = str(event["type"])
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
     delivery_signature = (signature_header or "").strip()[:512]
-    after: list[AfterCommit] = []
+    after: list[Step] = []
 
     async with session.begin():
         inserted = await session.execute(
@@ -151,14 +149,13 @@ async def process_webhook(session: AsyncSession, raw_body: bytes, signature_head
         )
 
     redis = get_redis()
-    for task in after:
-        try:
-            await task()
-        except Exception:
-            log.warning("after-commit task failed", exc_info=True)
     if not after:
-        state = await save_order_state(redis, order)
-        await publish_order_event(redis, order.id, "status", state=state, extra={"payment_status": order.payment_status})
+        paid = {"payment_status": order.payment_status}
+        after = [
+            lambda: save_order_state(redis, order),
+            lambda: publish_order_event(redis, order.id, "status", state=order_state(order), extra=paid),
+        ]
+    await run_after_commit(f"payment {event_id}", after)
     return {
         "received": True,
         "event_id": event_id,

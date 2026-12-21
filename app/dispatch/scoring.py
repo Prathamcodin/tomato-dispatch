@@ -1,27 +1,31 @@
-"""How a rider is chosen for an order: nearest first, adjusted for batching and surge.
+"""How a rider is chosen for an order, and which order a rider is given when several want them.
 
-Surge-aware assignment: we compare demand (READY orders waiting for a rider near the pickup)
-with supply (online riders with a free slot near the pickup).
-  normal  demand <= supply       nearest idle rider first
-  busy    demand up to 2x supply  batching gets a bigger bonus (one rider, two orders)
-  surge   demand > 2x supply      batching bonus is largest and the search radius grows 50%
+Score = how many km later the food arrives than if a free rider already stood at the restaurant.
+  An idle rider: simply their distance to the restaurant, so the nearest one wins.
+  A busy rider with a free slot: the detour through the stops they already have (see route.py).
 
-Any rider with a free slot can be chosen. One already busy with an unrelated order is ranked
-as if they were a few km further away, so an idle rider nearby wins, but an order never waits
-while somebody could carry it. That handicap shrinks as demand grows.
+Batching: two orders that travel in the bag together on nearly the same route. Under pressure they get a
+bonus, because one rider then serves two customers.
 
-Batching: a rider already carrying one order is offered a second one only when the two
-pickups are close (<= 1 km) and the extra distance for the second order is small.
+Surge compares demand (READY orders waiting near the restaurant) with supply (riders with a free slot there):
+  normal  demand <= supply        the nearest rider wins
+  busy    demand up to 2x supply  batching gets a bonus
+  surge   demand > 2x supply      a bigger bonus, and the search radius grows by half
+
+Fairness: waiting counts as distance. Every 10 seconds an order has waited makes it 1 km "closer", so a new
+order next to the rider cannot keep jumping ahead of one that has been waiting.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-from app.core.geo import haversine_km
+from app.dispatch.route import Point, drop_of, km, pickup_of, trip_for
 
 SURGE_AREA_KM = 3.0
-BATCH_PICKUP_GAP_KM = 1.0
-BATCH_DROP_GAP_KM = 3.0
-BUSY_UNRELATED_PENALTY_KM = {"normal": 4.0, "busy": 2.0, "surge": 1.0}
+SURGE_RADIUS_FACTOR = 1.5
+STOP_KM = 0.4  # a stop for another order takes about 90 s, roughly 0.4 km of riding
+BATCH_EXTRA_KM = 3.0
+BATCH_BONUS_KM = {"normal": 0.0, "busy": 1.0, "surge": 2.0}
+WAITING_KM_PER_SECOND = 0.1
 
 
 @dataclass
@@ -45,68 +49,31 @@ def surge_level(demand: int, supply: int) -> Surge:
 
 
 @dataclass
-class BatchFit:
-    ok: bool
-    detour_km: float = 0.0
-    with_order: str | None = None
-
-
-def batch_fit(order: dict, carried: list[dict]) -> BatchFit:
-    """order / carried: dicts with id, status, pickup_lat/lng, dropoff_lat/lng."""
-    if len(carried) != 1:
-        return BatchFit(False)
-    other = carried[0]
-    if other["status"] != "READY":  # rider is still on the way to the first pickup
-        return BatchFit(False)
-    p_new = (order["pickup_lat"], order["pickup_lng"])
-    d_new = (order["dropoff_lat"], order["dropoff_lng"])
-    p_old = (other["pickup_lat"], other["pickup_lng"])
-    d_old = (other["dropoff_lat"], other["dropoff_lng"])
-    pickup_gap = haversine_km(*p_old, *p_new)
-    drop_gap = haversine_km(*d_old, *d_new)
-    if pickup_gap > BATCH_PICKUP_GAP_KM or drop_gap > BATCH_DROP_GAP_KM:
-        return BatchFit(False)
-    alone = haversine_km(*p_old, *d_old)
-    together = pickup_gap + min(
-        haversine_km(*p_new, *d_old) + haversine_km(*d_old, *d_new),
-        haversine_km(*p_new, *d_new) + haversine_km(*d_new, *d_old),
-    )
-    detour = together - alone
-    direct_new = haversine_km(*p_new, *d_new)
-    return BatchFit(detour <= direct_new + 1.0, round(detour, 3), other["id"])
-
-
-@dataclass
 class Candidate:
     rider_id: str
     distance_km: float
     score: float
-    batched: bool = False
     batch_with: str | None = None
-    notes: list[str] = field(default_factory=list)
+
+    @property
+    def batched(self) -> bool:
+        return self.batch_with is not None
 
 
 def score_candidate(
-    rider_id: str,
-    distance_km: float,
-    carried: list[dict],
-    pending_offers: int,
-    order: dict,
-    surge: Surge,
+    rider_id: str, here: Point, distance_km: float, carried: list[dict], order: dict, surge: Surge
 ) -> Candidate:
-    if not carried and not pending_offers:
+    """carried: the orders this rider has, plus any they are being offered right now."""
+    if not carried:
         return Candidate(rider_id, distance_km, distance_km)
-    if carried:
-        fit = batch_fit(order, carried)
-        if fit.ok:
-            bonus = {"normal": 0.5, "busy": 1.5, "surge": 2.5}[surge.level]
-            return Candidate(
-                rider_id,
-                distance_km,
-                distance_km + fit.detour_km * 0.5 - bonus,
-                batched=True,
-                batch_with=fit.with_order,
-                notes=[f"batch detour {fit.detour_km} km"],
-            )
-    penalty = BUSY_UNRELATED_PENALTY_KM[surge.level]
-    return Candidate(rider_id, distance_km, distance_km + penalty, notes=["busy with an unrelated order"])
+    trip = trip_for(here, carried, order)
+    direct = km(pickup_of(order), drop_of(order))
+    score = trip.km_to_drop - direct + STOP_KM * trip.stops_before
+    if trip.shares_bag_with and score - distance_km <= BATCH_EXTRA_KM:
+        return Candidate(rider_id, distance_km, score - BATCH_BONUS_KM[surge.level], batch_with=trip.shares_bag_with)
+    return Candidate(rider_id, distance_km, score)
+
+
+def rank(score: float, waited_seconds: float) -> float:
+    """Which of several orders gets a rider: the lowest rank."""
+    return score - WAITING_KM_PER_SECOND * max(0.0, waited_seconds)

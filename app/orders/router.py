@@ -10,14 +10,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
 from app.core.db import get_session
+from app.core.errors import Unprocessable
 from app.core.ratelimit import rate_limit
 from app.core.redis import get_redis
 from app.core.security import Principal, current_principal, current_principal_stream, require_roles
 from app.models import ORDER_STATUSES
 from app.orders import service
-from app.schemas import ErrorResponse, OrderCreate, OrderList, OrderOut, StatusChange, TimelineOut
+from app.schemas import ErrorResponse, OrderCreate, OrderList, OrderOut, StatusChange, TimelineOut, normalize_status
 from app.tracking.hub import hub, sse_event
-from app.tracking.state import get_rider_location, order_state, tracking_payload
+from app.tracking.state import get_rider_location, load_order_state, order_state, tracking_payload
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
 
@@ -60,9 +61,11 @@ async def list_orders(
     principal: Principal = Depends(current_principal),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    orders = await service.list_orders(session, principal, status.upper() if status else None, limit)
-    redis = get_redis()
-    return {"orders": [await service.order_view(o, redis) for o in orders]}
+    try:
+        wanted = normalize_status(status) if status else None
+    except ValueError as exc:
+        raise Unprocessable(str(exc), details=[{"field": "status", "message": str(exc)}]) from exc
+    return {"orders": await service.order_views(await service.list_orders(session, principal, wanted, limit))}
 
 
 @router.get("/{order_id}", response_model=OrderOut, summary="Get one order", responses=ERRORS)
@@ -148,11 +151,16 @@ async def track_order(
 
     redis = get_redis()
     channel = keys.order_channel(order_id)
-    queue = hub.subscribe(channel)  # subscribe before the snapshot so nothing falls in between
+    queue = hub.subscribe(channel)
 
     async def stream():
+        nonlocal state
         try:
             yield "retry: 3000\n\n"
+            # Look again now that we are listening, so a change made since the first read is not missed.
+            latest = await load_order_state(redis, order_id)
+            if latest and latest["v"] > state["v"]:
+                state = latest
             rider = await get_rider_location(redis, state["rider_id"]) if state.get("rider_id") else None
             snapshot = tracking_payload("snapshot", state, rider)
             yield sse_event(snapshot, event_id=f"{int(time.time() * 1000)}")

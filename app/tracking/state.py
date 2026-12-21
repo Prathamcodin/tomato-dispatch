@@ -9,17 +9,18 @@ the hot ping path.
 import json
 import time
 import uuid
+from collections.abc import Iterable
 from typing import Any
 
 from redis.asyncio import Redis
 
 from app.core import keys
 from app.core.config import settings
-from app.core.geo import haversine_km
 from app.core.redis import LuaScript
 from app.core.time import iso, to_epoch
+from app.dispatch.route import ACTIVE
 from app.models import Order
-from app.tracking.eta import Eta, Point, compute_eta
+from app.tracking.eta import Eta, compute_eta
 
 TERMINAL = ("DELIVERED", "CANCELLED")
 
@@ -97,13 +98,32 @@ def _rider_from_hash(rider_id: str, data: dict[str, str], seen: float | None, no
     }
 
 
-async def get_rider_location(redis: Redis, rider_id: object) -> dict[str, Any] | None:
-    rid = str(rider_id)
+async def load_riders(redis: Redis, rider_ids: Iterable[object]) -> dict[str, dict[str, Any]]:
+    """Position of each rider plus the orders they carry ("orders"), which the ETA needs. Two round trips,
+    however many riders are asked for. Riders we have never heard from are left out."""
+    ids = list(dict.fromkeys(str(r) for r in rider_ids))
+    if not ids:
+        return {}
     async with redis.pipeline(transaction=False) as pipe:
-        pipe.hgetall(keys.rider_location(rid))
-        pipe.zscore(keys.RIDERS_SEEN, rid)
-        data, seen = await pipe.execute()
-    return _rider_from_hash(rid, data, seen, time.time())
+        for rid in ids:
+            pipe.hgetall(keys.rider_location(rid))
+            pipe.zscore(keys.RIDERS_SEEN, rid)
+            pipe.smembers(keys.rider_orders(rid))
+        raw = await pipe.execute()
+    order_ids = sorted({oid for i in range(len(ids)) for oid in raw[3 * i + 2]})
+    states = {s["id"]: s for s in await load_order_states(redis, order_ids) if s}
+    now, riders = time.time(), {}
+    for i, rid in enumerate(ids):
+        rider = _rider_from_hash(rid, raw[3 * i], raw[3 * i + 1], now)
+        if rider is not None:
+            mine = (states.get(oid) for oid in raw[3 * i + 2])
+            rider["orders"] = [s for s in mine if s and s["status"] in ACTIVE and s["rider_id"] == rid]
+            riders[rid] = rider
+    return riders
+
+
+async def get_rider_location(redis: Redis, rider_id: object) -> dict[str, Any] | None:
+    return (await load_riders(redis, [rider_id])).get(str(rider_id))
 
 
 def public_rider(rider: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -112,33 +132,16 @@ def public_rider(rider: dict[str, Any] | None) -> dict[str, Any] | None:
     return {k: rider[k] for k in ("id", "lat", "lng", "speed_kmh", "heading", "updated_at", "online") if k in rider}
 
 
-def batched_via(state: dict[str, Any], others: list[dict[str, Any]], rider: dict[str, Any] | None) -> list[Point]:
-    """For a rider carrying two orders: drops that come before this order's drop."""
-    if not rider or state["status"] != "PICKED_UP":
-        return []
-    here = (float(rider["lat"]), float(rider["lng"]))
-    mine = haversine_km(*here, float(state["dropoff_lat"]), float(state["dropoff_lng"]))
-    via = []
-    for other in others:
-        if other.get("id") == state["id"] or other.get("status") != "PICKED_UP":
-            continue
-        point = (float(other["dropoff_lat"]), float(other["dropoff_lng"]))
-        if haversine_km(*here, *point) < mine:
-            via.append(point)
-    return via
-
-
 def tracking_payload(
     kind: str,
     state: dict[str, Any],
     rider: dict[str, Any] | None,
     *,
     now: float | None = None,
-    via: list[Point] | None = None,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     now = now if now is not None else time.time()
-    eta: Eta | None = compute_eta(state, rider if state.get("rider_id") else None, now, via)
+    eta: Eta | None = compute_eta(state, rider if state.get("rider_id") else None, now)
     shown_rider = public_rider(rider) if state.get("rider_id") else None
     payload: dict[str, Any] = {
         "type": kind,

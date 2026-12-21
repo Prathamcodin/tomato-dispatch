@@ -100,7 +100,7 @@ async def test_roles_and_ownership(client):
 
 
 async def test_cancellation_rules(client):
-    a = await actors(client, admins=0)
+    a = await actors(client)
     cust, rest = a["customers"][0], a["restaurants"][0]
     early = await place(client, cust, rest)
     await pay(client, early)

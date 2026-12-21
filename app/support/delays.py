@@ -96,7 +96,7 @@ def classify(order: Order, events: list[OrderEvent], rider: dict | None, now: fl
             if expired + declined >= 1:
                 reasons.append(_reason("RIDERS_NOT_ACCEPTING", f"{expired + declined} rider offer(s) timed out or were declined", 3))
             if no_rider:
-                reasons.append(_reason("NO_RIDER_NEARBY", f"No free rider in range on {no_rider} search(es)", 3))
+                reasons.append(_reason("NO_RIDER_NEARBY", f"No free rider in range so far, after {_minutes(waited)} min", 3))
             if waited > ASSIGNMENT_GRACE_SECONDS and not (expired + declined or no_rider):
                 reasons.append(_reason("ASSIGNMENT_DELAY", f"Waiting {_minutes(waited)} min for a rider", 2))
         elif waited > ASSIGNMENT_GRACE_SECONDS:
@@ -122,10 +122,8 @@ def classify(order: Order, events: list[OrderEvent], rider: dict | None, now: fl
             elif status == "PICKED_UP" and picked and now - picked > 300 and 0 < (rider.get("speed_kmh") or 0) < 10:
                 reasons.append(_reason("SLOW_TRAFFIC", f"Rider is moving at about {rider['speed_kmh']:.0f} km/h", 1))
 
-    if counts.get("rider_reassigned") and status in ("READY", "PICKED_UP"):
-        reasons.append(
-            _reason("RIDER_REASSIGNED", "The first rider stopped sending their location before pickup, so a new rider was found", 2)
-        )
+    if counts.get("rider_released") and status in ("READY", "PICKED_UP"):
+        reasons.append(_reason("RIDER_REASSIGNED", "The first rider could not collect the food, so another one takes over", 2))
     if surge_levels & {"busy", "surge"}:
         reasons.append(_reason("HIGH_DEMAND", "More orders than free riders near the restaurant", 1))
     trip = haversine_km(order.pickup_lat, order.pickup_lng, order.dropoff_lat, order.dropoff_lng)

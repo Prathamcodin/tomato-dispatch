@@ -8,7 +8,7 @@ from app.core.db import session_factory
 from app.dispatch.engine import dispatch_order
 from app.models import OrderEvent
 from app.support import agent
-from tests.helpers import actors, auth, ping, ready_order
+from tests.helpers import actors, an_admin, auth, ping, ready_order
 
 
 def tool_call(name: str) -> SimpleNamespace:
@@ -116,11 +116,11 @@ async def test_cannot_ask_about_someone_elses_order(client):
 
 
 async def test_ops_delay_view_classifies_late_orders(client):
-    a = await actors(client, admins=1)
+    a = await actors(client)
     order = await ready_order(client, a["customers"][0], a["restaurants"][0])
     async with session_factory()() as s, s.begin():
         s.add(OrderEvent(order_id=uuid.UUID(order["id"]), type="no_rider_available", data={"surge": {"level": "surge"}}))
-    r = await client.get("/api/ops/delays?include_on_time=true", headers=auth(a["admins"][0]))
+    r = await client.get("/api/ops/delays?include_on_time=true", headers=auth(an_admin()))
     body = r.json()
     assert r.status_code == 200 and body["count"] == 1
     codes = [x["code"] for x in body["orders"][0]["reasons"]]

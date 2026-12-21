@@ -9,6 +9,9 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError
+from sqlalchemy.exc import DataError, InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 log = logging.getLogger("tomato.errors")
@@ -66,9 +69,23 @@ class Conflict(AppError):
     code = "CONFLICT"
 
 
+class Unprocessable(AppError):
+    status_code = 422
+    code = "VALIDATION_ERROR"
+
+
 class TooManyRequests(AppError):
     status_code = 429
     code = "RATE_LIMITED"
+
+
+class Unavailable(AppError):
+    status_code = 503
+    code = "TEMPORARILY_UNAVAILABLE"
+
+    def __init__(self, message: str = "We are a bit busy, please try again in a moment", **kw: Any) -> None:
+        kw.setdefault("headers", {"Retry-After": "2"})
+        super().__init__(message, **kw)
 
 
 def error_body(code: str, message: str, details: Any = None, request_id: str | None = None) -> dict:
@@ -93,7 +110,9 @@ _HTTP_CODES = {
     409: "CONFLICT",
     413: "PAYLOAD_TOO_LARGE",
     415: "UNSUPPORTED_MEDIA_TYPE",
+    422: "VALIDATION_ERROR",
     429: "RATE_LIMITED",
+    503: "TEMPORARILY_UNAVAILABLE",
 }
 
 
@@ -129,10 +148,18 @@ def install_error_handlers(app: FastAPI) -> None:
             headers=getattr(exc, "headers", None),
         )
 
-    @app.exception_handler(Exception)
-    async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
-        log.exception("Unhandled error on %s %s", request.method, request.url.path)
-        return JSONResponse(
-            error_body("INTERNAL_ERROR", "Something went wrong on our side", None, _request_id(request)),
-            status_code=500,
-        )
+    @app.exception_handler(DataError)
+    async def _unstorable(request: Request, exc: DataError) -> JSONResponse:
+        """A value passed validation but Postgres cannot hold it: still the caller's mistake, not a crash."""
+        log.warning("value rejected by the database on %s: %s", request.url.path, exc.orig)
+        body = error_body("VALIDATION_ERROR", "A value in the request cannot be stored", None, _request_id(request))
+        return JSONResponse(body, status_code=422)
+
+    async def _unavailable(request: Request, exc: Exception) -> JSONResponse:
+        """Postgres or Redis is away, or every connection is in use: ask the caller to retry."""
+        log.error("dependency unavailable on %s %s: %s: %s", request.method, request.url.path, type(exc).__name__, exc)
+        busy = Unavailable()
+        return JSONResponse(error_body(busy.code, busy.message, None, _request_id(request)), status_code=503, headers=busy.headers)
+
+    for kind in (OperationalError, InterfaceError, PoolTimeout, RedisError, OSError):
+        app.add_exception_handler(kind, _unavailable)

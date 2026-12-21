@@ -8,6 +8,7 @@ import os
 
 os.environ.update(
     {
+        "ENVIRONMENT": "test",
         "DATABASE_URL": os.environ.get("TEST_DATABASE_URL", "postgresql+asyncpg://tomato:tomato@localhost:5433/tomato_test"),
         "REDIS_URL": os.environ.get("TEST_REDIS_URL", "redis://localhost:6380/15"),
         "EVAL_MODE": "true",

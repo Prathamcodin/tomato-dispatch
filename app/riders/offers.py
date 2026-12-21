@@ -20,12 +20,13 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
+from app.core.after import run_after_commit
 from app.core.errors import Conflict, NotFound
 from app.core.redis import get_redis
 from app.core.time import utcnow
 from app.dispatch import queue
 from app.models import Offer, Order, OrderEvent, Rider
-from app.tracking.state import publish_order_event, publish_rider_event, save_order_state
+from app.tracking.state import order_state, publish_order_event, publish_rider_event, save_order_state
 
 
 def offer_view(offer: Offer, order: Order, now: datetime | None = None) -> dict:
@@ -162,17 +163,26 @@ async def accept_offer(session: AsyncSession, rider_id: uuid.UUID, offer_id: uui
             )
 
     if error is not None:
-        if redispatch_reason:
-            await queue.enqueue(redis, order.id, redispatch_reason)
+        reason = redispatch_reason or "offer_closed"
+        await run_after_commit(
+            "late accept",
+            [lambda: queue.enqueue(redis, order.id, reason), lambda: queue.wake_rider(redis, rider_id, reason)],
+        )
         raise error
 
     # Committed: refresh caches and notify everyone watching.
     fresh = await session.get(Order, order.id, populate_existing=True)
     assert fresh is not None
-    await redis.sadd(keys.rider_orders(rider_id), str(fresh.id))
-    state = await save_order_state(redis, fresh)
-    await publish_order_event(redis, fresh.id, "assigned", state=state)
-    await publish_rider_event(redis, rider_id, {"type": "assigned", "offer_id": str(offer_id), "order_id": str(fresh.id)})
+    assigned_event = {"type": "assigned", "offer_id": str(offer_id), "order_id": str(fresh.id)}
+    await run_after_commit(
+        "accept",
+        [
+            lambda: redis.sadd(keys.rider_orders(rider_id), str(fresh.id)),
+            lambda: save_order_state(redis, fresh),
+            lambda: publish_order_event(redis, fresh.id, "assigned", state=order_state(fresh)),
+            lambda: publish_rider_event(redis, rider_id, assigned_event),
+        ],
+    )
     return {"offer_id": str(offer_id), "order_id": str(fresh.id), "rider_id": str(rider_id), "status": "ACCEPTED", "order": fresh}
 
 
@@ -194,5 +204,8 @@ async def decline_offer(session: AsyncSession, rider_id: uuid.UUID, offer_id: uu
             )
         )
         order_id = offer.order_id
-    await queue.enqueue(redis, order_id, "offer_declined")
+    await run_after_commit(
+        "decline",
+        [lambda: queue.enqueue(redis, order_id, "offer_declined"), lambda: queue.wake_rider(redis, rider_id, "offer_declined")],
+    )
     return {"offer_id": str(offer_id), "order_id": str(order_id), "status": "DECLINED"}

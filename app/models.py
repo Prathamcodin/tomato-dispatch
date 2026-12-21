@@ -35,6 +35,7 @@ ROLES = ("customer", "restaurant", "rider", "admin")
 ORDER_STATUSES = ("PLACED", "ACCEPTED", "READY", "PICKED_UP", "DELIVERED", "CANCELLED")
 OFFER_STATUSES = ("PENDING", "ACCEPTED", "EXPIRED", "DECLINED", "CANCELLED")
 PAYMENT_STATUSES = ("PENDING", "PAID", "FAILED", "UNDERPAID", "REFUND_DUE")
+TAKEN_BACK = "taken_back_by_ops"  # why an accepted offer was closed; that rider is not asked again for the order
 
 
 def _one_of(column: str, values: tuple[str, ...]) -> str:
@@ -68,6 +69,9 @@ class Restaurant(Base):
     prep_minutes: Mapped[int] = mapped_column(Integer, default=15, server_default="15")
     # When on, a paid order is confirmed at once; otherwise the restaurant accepts it by hand.
     auto_accept: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # [{"id", "name", "price"}]. With a menu, prices come from here and nowhere else.
+    menu: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    fleet: Mapped[str | None] = mapped_column(String(32))  # see Rider.fleet
 
 
 class Customer(Base):
@@ -86,6 +90,9 @@ class Rider(Base):
     name: Mapped[str] = mapped_column(String(120))
     capacity: Mapped[int] = mapped_column(Integer, default=2, server_default="2")
     active_orders: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Riders only get orders of their own fleet. No fleet (everybody who signs up) fits every one. Each run of the
+    # test hook is a fleet of its own, so test runs in the same place cannot take each other's riders.
+    fleet: Mapped[str | None] = mapped_column(String(32))
 
     __table_args__ = (
         CheckConstraint("capacity BETWEEN 1 AND 10", name="ck_riders_capacity"),
@@ -111,6 +118,7 @@ class Order(Base):
     dropoff_lng: Mapped[float] = mapped_column(Float)
     prep_minutes: Mapped[int] = mapped_column(Integer, default=15)
     notes: Mapped[str | None] = mapped_column(Text)
+    fleet: Mapped[str | None] = mapped_column(String(32))  # the restaurant's, see Rider.fleet
     version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, server_default=func.now())
@@ -144,6 +152,7 @@ class Order(Base):
             postgresql_where=text("status = 'READY' AND rider_id IS NULL"),
         ),
         Index("ix_orders_active", "status", postgresql_where=text("status NOT IN ('DELIVERED', 'CANCELLED')")),
+        Index("ix_orders_created", "created_at"),
     )
 
 
@@ -175,6 +184,7 @@ class Offer(Base):
         Index("ix_offers_rider_pending", "rider_id", postgresql_where=text("status = 'PENDING'")),
         Index("ix_offers_pending_expiry", "expires_at", postgresql_where=text("status = 'PENDING'")),
         Index("ix_offers_order_created", "order_id", "created_at"),
+        Index("ix_offers_created", "created_at"),
     )
 
 

@@ -13,7 +13,6 @@ import asyncio
 import contextlib
 import logging
 import time
-import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -27,8 +26,9 @@ from app.auth.router import ensure_admin
 from app.auth.router import router as auth_router
 from app.core.config import settings
 from app.core.db import close_db, get_engine, init_db
-from app.core.errors import install_error_handlers
+from app.core.errors import Unavailable, install_error_handlers
 from app.core.logging import setup_logging
+from app.core.middleware import BodyLimitMiddleware, RequestContextMiddleware
 from app.core.redis import close_redis, get_redis, init_redis
 from app.dispatch.queue import ensure_group
 from app.dispatch.worker import run_worker
@@ -59,29 +59,6 @@ worker offers it to the nearest free rider for 30 seconds, then to the next one.
 """
 
 
-class RequestIdMiddleware:
-    """Gives every request an id (or keeps the caller's X-Request-ID) and returns it in the response."""
-
-    def __init__(self, app) -> None:
-        self.app = app
-
-    async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-        incoming = dict(scope.get("headers") or []).get(b"x-request-id", b"").decode()[:100]
-        request_id = incoming or uuid.uuid4().hex
-        scope.setdefault("state", {})["request_id"] = request_id
-
-        async def send_with_id(message) -> None:
-            if message["type"] == "http.response.start":
-                message.setdefault("headers", [])
-                message["headers"] = [*message["headers"], (b"x-request-id", request_id.encode())]
-            await send(message)
-
-        await self.app(scope, receive, send_with_id)
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
@@ -90,8 +67,10 @@ async def lifespan(app: FastAPI):
     redis = get_redis()
     await ensure_group(redis)
     await hub.start(redis)
-    with contextlib.suppress(Exception):
+    try:
         await ensure_admin()
+    except Exception:
+        log.exception("could not set up the admin account; the API still starts")
     stop = asyncio.Event()
     worker_task = None
     if settings.worker_mode == "embedded":
@@ -119,6 +98,9 @@ def create_app() -> FastAPI:
         redoc_url="/redoc",
         openapi_url="/openapi.json",
     )
+    # The last one added is the outermost, so CORS headers are on every answer, errors included.
+    app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -126,7 +108,6 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
         expose_headers=["X-Request-ID", "Idempotent-Replayed", "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining"],
     )
-    app.add_middleware(RequestIdMiddleware)
     install_error_handlers(app)
 
     app.include_router(auth_router)
@@ -154,9 +135,16 @@ def create_app() -> FastAPI:
     @app.get("/readyz", tags=["Health"], summary="Readiness: database and Redis reachable")
     async def readyz() -> dict:
         started = time.perf_counter()
-        async with get_engine().connect() as conn:
-            await conn.execute(text("SELECT 1"))
-        await get_redis().ping()
+
+        async def database() -> None:
+            async with get_engine().connect() as conn:
+                await conn.execute(text("SELECT 1"))
+
+        checks = {"database": database(), "redis": get_redis().ping()}
+        results = await asyncio.gather(*[asyncio.wait_for(check, 3) for check in checks.values()], return_exceptions=True)
+        failing = [name for name, result in zip(checks, results, strict=True) if isinstance(result, BaseException)]
+        if failing:
+            raise Unavailable(f"Not ready: {', '.join(failing)}", code="NOT_READY", details={"failing": failing})
         return {"status": "ready", "checked_in_ms": round((time.perf_counter() - started) * 1000, 1)}
 
     return app

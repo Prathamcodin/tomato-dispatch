@@ -4,12 +4,15 @@ Travel time = straight-line distance x road factor (1.3) / speed. The speed is t
 own recent average from their pings (smoothed, clamped to 8-45 km/h), or 20 km/h when we
 have no data. The ETA is recomputed on every location ping, so it moves as the rider moves.
 
+A rider with two orders follows one plan (app/dispatch/route.py), and each customer's ETA counts every stop
+that comes before their own door. Reading an order and following it live use the same calculation.
+
 Stages:
   awaiting_confirmation  PLACED: payment / restaurant confirmation still pending
   preparing              ACCEPTED: kitchen time left + finding a rider + the ride
   finding_rider          READY, no rider yet
-  rider_to_restaurant    rider assigned: max(rider to restaurant, food left to cook) + handover + ride
-  on_the_way             PICKED_UP: rider to customer (via any earlier drop of a batched order)
+  rider_to_restaurant    rider assigned: their stops up to this delivery, with a handover at each one
+  on_the_way             PICKED_UP: the same, starting from where the rider is now
 """
 
 import math
@@ -19,14 +22,13 @@ from dataclasses import dataclass
 from app.core.config import settings
 from app.core.geo import haversine_km
 from app.core.time import iso
+from app.dispatch.route import ACTIVE, Point, km, plan_route
 
 HANDOVER_SECONDS = 90
 ASSIGNMENT_ESTIMATE_SECONDS = 120
 CONFIRMATION_ESTIMATE_SECONDS = 60
 MIN_SPEED_KMH = 8.0
 MAX_SPEED_KMH = 45.0
-
-Point = tuple[float, float]
 
 
 @dataclass(frozen=True)
@@ -43,16 +45,8 @@ class Eta:
         return {"seconds": self.seconds, "minutes": self.minutes, "at": iso(self.at), "stage": self.stage}
 
 
-def travel_seconds(km: float, speed_kmh: float) -> float:
-    return km * settings.road_factor / max(speed_kmh, MIN_SPEED_KMH) * 3600
-
-
-def route_seconds(start: Point, stops: list[Point], speed_kmh: float) -> float:
-    total, here = 0.0, start
-    for stop in stops:
-        total += travel_seconds(haversine_km(here[0], here[1], stop[0], stop[1]), speed_kmh)
-        here = stop
-    return total
+def travel_seconds(distance_km: float, speed_kmh: float) -> float:
+    return distance_km * settings.road_factor / max(speed_kmh, MIN_SPEED_KMH) * 3600
 
 
 def rider_speed(rider: dict | None) -> float:
@@ -78,8 +72,22 @@ def prep_remaining_seconds(state: dict, now: float) -> float:
     return prep
 
 
-def compute_eta(state: dict, rider: dict | None, now: float | None = None, via: list[Point] | None = None) -> Eta | None:
-    """state: the cached order state; rider: last known rider location (or None)."""
+def seconds_until_delivered(state: dict, rider: dict) -> float:
+    """Follow the rider's planned stops until this order's door."""
+    others = [o for o in rider.get("orders") or () if o["id"] != state["id"] and o["status"] in ACTIVE]
+    here = (float(rider["lat"]), float(rider["lng"]))
+    speed, total = rider_speed(rider), 0.0  # their measured speed for this leg, the city average after it
+    for stop in plan_route(here, [state, *others]):
+        total += travel_seconds(km(here, stop.point), speed)
+        if stop.order_id == state["id"] and stop.kind == "drop":
+            break
+        total += HANDOVER_SECONDS
+        here, speed = stop.point, settings.default_speed_kmh
+    return total
+
+
+def compute_eta(state: dict, rider: dict | None, now: float | None = None) -> Eta | None:
+    """state: the cached order state; rider: their last known position and orders (or None)."""
     now = now if now is not None else time.time()
     status = state["status"]
     if status == "DELIVERED":
@@ -90,21 +98,17 @@ def compute_eta(state: dict, rider: dict | None, now: float | None = None, via: 
     pickup = (float(state["pickup_lat"]), float(state["pickup_lng"]))
     drop = (float(state["dropoff_lat"]), float(state["dropoff_lng"]))
     ride = travel_seconds(haversine_km(*pickup, *drop), settings.default_speed_kmh)
-    has_rider = bool(state.get("rider_id")) and rider is not None and rider.get("lat") is not None
-    via = via or []
+    located = rider if state.get("rider_id") and rider and rider.get("lat") is not None else None
 
     if status == "PICKED_UP":
-        if has_rider:
-            here = (float(rider["lat"]), float(rider["lng"]))
-            seconds = route_seconds(here, [*via, drop], rider_speed(rider))
+        if located:
+            seconds = seconds_until_delivered(state, located)
         else:
             picked = float(state.get("picked_up_at") or now)
             seconds = max(60.0, ride - (now - picked))
         stage = "on_the_way"
-    elif has_rider:
-        here = (float(rider["lat"]), float(rider["lng"]))
-        to_restaurant = route_seconds(here, [*via, pickup], rider_speed(rider))
-        seconds = max(to_restaurant, prep_remaining_seconds(state, now)) + HANDOVER_SECONDS + ride
+    elif located and status == "READY":
+        seconds = seconds_until_delivered(state, located)
         stage = "rider_to_restaurant"
     elif status == "PLACED":
         seconds = CONFIRMATION_ESTIMATE_SECONDS + prep_remaining_seconds(state, now) + ASSIGNMENT_ESTIMATE_SECONDS
@@ -113,9 +117,9 @@ def compute_eta(state: dict, rider: dict | None, now: float | None = None, via: 
     elif status == "ACCEPTED":
         seconds = prep_remaining_seconds(state, now) + ASSIGNMENT_ESTIMATE_SECONDS + HANDOVER_SECONDS + ride
         stage = "preparing"
-    else:  # READY without a rider
+    else:  # READY, and either no rider yet or we do not know where they are
         seconds = ASSIGNMENT_ESTIMATE_SECONDS + HANDOVER_SECONDS + ride
-        stage = "finding_rider"
+        stage = "rider_to_restaurant" if state.get("rider_id") else "finding_rider"
 
     seconds = max(0, int(round(seconds)))
     return Eta(seconds, stage, now + seconds)

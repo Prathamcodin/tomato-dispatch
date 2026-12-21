@@ -8,14 +8,13 @@ import uuid
 from sqlalchemy import delete, func, select, text, update
 
 from app.core import keys
-from app.core.config import settings
 from app.core.db import session_factory
 from app.core.redis import get_redis
-from app.dispatch.engine import dispatch_order
-from app.dispatch.worker import expire_offers, reassign_lost_riders, run_worker
-from app.models import Offer, Order, OrderEvent, Restaurant, Rider
+from app.dispatch.engine import dispatch_order, work_for
+from app.dispatch.worker import expire_offers, run_worker
+from app.models import Offer, Order, OrderEvent, Rider
 from app.riders.locations import sweep_offline
-from tests.helpers import actors, auth, ping, ready_order, set_status
+from tests.helpers import accept, actors, auth, give, open_offers, ping, put_restaurant_at, ready_order, set_status
 
 
 async def offers_for(order_id: str) -> list[Offer]:
@@ -151,62 +150,165 @@ async def test_a_rider_with_a_free_slot_gets_a_second_unrelated_order(client):
     """Capacity 2 means two orders, even when the second one is not on the same route."""
     a = await actors(client, riders=1, restaurants=2, capacity=2)
     cust, rider = a["customers"][0], a["riders"][0]
-    # Two kitchens about 3.3 km apart: too far to count as one batched route.
-    async with session_factory()() as s, s.begin():
-        for i, rest in enumerate(a["restaurants"]):
-            await s.execute(update(Restaurant).where(Restaurant.id == uuid.UUID(rest["id"])).values(lat=12.96 + 0.03 * i, lng=77.59))
+    for i, rest in enumerate(a["restaurants"]):
+        await put_restaurant_at(rest, 12.96 + 0.03 * i, 77.59)  # about 3.3 km apart
     await ping(client, rider, 12.96, 77.59)
 
     for rest in a["restaurants"]:
-        order = await ready_order(client, cust, rest)
-        result = await dispatch_order(uuid.UUID(order["id"]))
-        assert result.outcome == "offered", f"rider had a free slot but got {result.outcome}"
-        r = await client.post(f"/api/riders/{rider['id']}/offers/{result.offer_id}/accept", headers=auth(rider))
-        assert r.status_code == 200
+        await give(client, await ready_order(client, cust, rest), rider)
     third = await ready_order(client, cust, a["restaurants"][0])
     assert (await dispatch_order(uuid.UUID(third["id"]))).outcome == "no_rider"
 
 
-async def test_an_idle_rider_is_preferred_over_a_busy_one(client):
+async def test_an_idle_rider_beats_a_closer_one_who_is_busy_elsewhere(client):
     a = await actors(client, riders=2, restaurants=2, capacity=2)
-    cust = a["customers"][0]
-    busy, idle = a["riders"]
-    async with session_factory()() as s, s.begin():
-        for i, rest in enumerate(a["restaurants"]):
-            await s.execute(update(Restaurant).where(Restaurant.id == uuid.UUID(rest["id"])).values(lat=12.96 + 0.03 * i, lng=77.59))
+    cust, (busy, idle), (north, south) = a["customers"][0], a["riders"], a["restaurants"]
+    await put_restaurant_at(south, 12.96, 77.59)
+    await put_restaurant_at(north, 12.99, 77.59)
     await ping(client, busy, 12.96, 77.59)
-    first = await ready_order(client, cust, a["restaurants"][0])
-    offer = await dispatch_order(uuid.UUID(first["id"]))
-    await client.post(f"/api/riders/{busy['id']}/offers/{offer.offer_id}/accept", headers=auth(busy))
+    await give(client, await ready_order(client, cust, south, drop=(12.93, 77.59)), busy)
 
-    # The busy rider is closer to the second kitchen, but someone idle is nearby.
-    await ping(client, busy, 12.99, 77.59)
-    await ping(client, idle, 13.00, 77.59)
-    second = await ready_order(client, cust, a["restaurants"][1])
-    assert str((await dispatch_order(uuid.UUID(second["id"]))).rider_id) == idle["id"]
+    # The busy rider passes right by the second kitchen, but first has to go 6.7 km the other way. The idle
+    # one is 3.9 km out, beyond the first circle we search.
+    await ping(client, busy, 12.989, 77.59)
+    await ping(client, idle, 13.025, 77.59)
+    order = await ready_order(client, cust, north, drop=(13.01, 77.59))
+    assert str((await dispatch_order(uuid.UUID(order["id"]))).rider_id) == idle["id"]
+
+
+async def test_two_orders_on_one_route_go_to_one_rider(client):
+    """Batching: same kitchen, neighbouring customers, one rider already collecting there."""
+    a = await actors(client, riders=2, restaurants=1, capacity=2)
+    cust, (first, other), rest = a["customers"][0], a["riders"], a["restaurants"][0]
+    await put_restaurant_at(rest, 12.97, 77.59)
+    await ping(client, first, 12.971, 77.59)
+    await ping(client, other, 12.985, 77.59)
+    await give(client, await ready_order(client, cust, rest, drop=(12.99, 77.60)), first)
+    second = await ready_order(client, cust, rest, drop=(12.992, 77.601))
+    result = await dispatch_order(uuid.UUID(second["id"]))
+    assert str(result.rider_id) == first["id"] and result.offer["batched"]
+    assert (await accept(client, first, result.offer_id)).status_code == 200
+    # The rider app gets one combined plan: both pickups, then both drops.
+    route = (await client.get(f"/api/riders/{first['id']}", headers=auth(first))).json()["route"]
+    assert [stop["type"] for stop in route] == ["pickup", "pickup", "drop", "drop"]
+
+
+async def test_a_free_rider_behind_seventy_full_ones_gets_the_order(client):
+    """The nearest riders may all be full. The search must not stop there."""
+    a = await actors(client, riders=71)
+    rest, cust, (*crowd, free) = a["restaurants"][0], a["customers"][0], a["riders"]
+    async with session_factory()() as s, s.begin():
+        await s.execute(update(Rider).where(Rider.id != uuid.UUID(free["id"])).values(active_orders=2))
+    await asyncio.gather(*[ping(client, r, rest["lat"] + 0.00001 * i, rest["lng"]) for i, r in enumerate(crowd)])
+    for km_away in (2, 7):  # close by, and beyond the first circle we search
+        await ping(client, free, rest["lat"] + km_away / 111.2, rest["lng"])
+        order = await ready_order(client, cust, rest)
+        await give(client, order, free)
+
+
+async def test_test_runs_in_the_same_place_do_not_take_each_others_riders(client):
+    """Each call of the test hook is a fleet of its own: orders left waiting by one run are not its successor's problem."""
+    old, new = await actors(client, riders=1), await actors(client, riders=2)
+    (idle,), (near, far) = old["riders"], new["riders"]
+    for rest in (old["restaurants"][0], new["restaurants"][0]):
+        await put_restaurant_at(rest, 12.97, 77.59)
+    left_over = await ready_order(client, old["customers"][0], old["restaurants"][0])
+    assert (await dispatch_order(uuid.UUID(left_over["id"]))).outcome == "no_rider"
+
+    await ping(client, near, 12.971, 77.59)
+    await ping(client, far, 12.98, 77.59)
+    await ping(client, idle, 12.97, 77.59)  # nearest of all, but from the old run
+    assert (await work_for(uuid.UUID(near["id"])))[1] == []
+    order = await ready_order(client, new["customers"][0], new["restaurants"][0])
+    await give(client, order, near)
+    await give(client, left_over, idle)
+    # A rider created on their own has no fleet and can help anybody.
+    helper = (await client.post("/api/eval/actors", json={"riders": 1})).json()["riders"][0]
+    await ping(client, helper, 12.97, 77.59)
+    await give(client, await ready_order(client, new["customers"][0], new["restaurants"][0], drop=(12.90, 77.50)), helper)
+
+
+async def test_an_order_that_waited_goes_before_a_new_one(client):
+    a = await actors(client, riders=1, capacity=1)
+    rest, cust, rider = a["restaurants"][0], a["customers"][0], a["riders"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    current = await ready_order(client, cust, rest)
+    await give(client, current, rider)
+    waiting = await ready_order(client, cust, rest)
+    assert (await dispatch_order(uuid.UUID(waiting["id"]))).outcome == "no_rider"
+    for status in ("PICKED_UP", "DELIVERED"):
+        assert (await set_status(client, current, rider, status)).status_code == 200
+
+    # A brand-new order is dispatched first, and hands the rider to the one that has been waiting.
+    new = await ready_order(client, cust, rest)
+    result = await dispatch_order(uuid.UUID(new["id"]))
+    assert result.outcome == "gave_way" and result.order_id == uuid.UUID(waiting["id"])
+    assert [o["order_id"] for o in await open_offers(client, rider)] == [waiting["id"]]
+
+
+async def test_a_waiting_order_is_served_the_moment_a_rider_is_free(client):
+    """Not at its next retry: here the retry is a minute away."""
+    a = await actors(client, riders=2, capacity=1)
+    rest, cust, (busy, sleeper) = a["restaurants"][0], a["customers"][0], a["riders"]
+    await ping(client, busy, rest["lat"], rest["lng"])
+    current = await ready_order(client, cust, rest)
+    await give(client, current, busy)
+    first, second = [await ready_order(client, cust, rest) for _ in range(2)]
+    for order in (first, second):
+        assert (await dispatch_order(uuid.UUID(order["id"]))).outcome == "no_rider"
+    await get_redis().flushdb()  # forget every queued job and retry
+    await get_redis().zadd(keys.DISPATCH_DELAYED, {o["id"]: time.time() + 60 for o in (first, second)})
+
+    async def seconds_until_offered(rider: dict) -> tuple[float, str]:
+        started = time.time()
+        while time.time() - started < 5:
+            if found := await open_offers(client, rider):
+                return time.time() - started, found[0]["order_id"]
+            await asyncio.sleep(0.05)
+        raise AssertionError("no offer within 5 s")
+
+    stop = asyncio.Event()
+    worker = asyncio.create_task(run_worker(stop))
+    try:
+        await ping(client, busy, rest["lat"], rest["lng"])
+        for status in ("PICKED_UP", "DELIVERED"):
+            await set_status(client, current, busy, status)
+        delivered, order_id = await seconds_until_offered(busy)
+        assert order_id == first["id"] and delivered < 2
+        await ping(client, sleeper, rest["lat"], rest["lng"])  # their first ping: they come online
+        came_online, order_id = await seconds_until_offered(sleeper)
+        assert order_id == second["id"] and came_online < 2
+    finally:
+        stop.set()
+        await worker
 
 
 async def test_dispatchers_competing_for_the_same_riders_do_not_deadlock(client):
-    """More orders than riders, from kitchens that rank the riders in different orders: every
-    dispatcher finds riders already taken and moves on to its next choice at the same time."""
+    """More orders than riders, from kitchens that rank the riders in different orders: every dispatcher finds
+    riders already taken, or an older order that wants the same one, at the same time as all the others."""
     a = await actors(client, riders=8, restaurants=4, customers=4, capacity=1)
     corners = [(12.96, 77.58), (12.96, 77.60), (12.98, 77.58), (12.98, 77.60)]
-    async with session_factory()() as s, s.begin():
-        for rest, (lat, lng) in zip(a["restaurants"], corners, strict=True):
-            await s.execute(update(Restaurant).where(Restaurant.id == uuid.UUID(rest["id"])).values(lat=lat, lng=lng))
+    for rest, (lat, lng) in zip(a["restaurants"], corners, strict=True):
+        await put_restaurant_at(rest, lat, lng)
     for i, rider in enumerate(a["riders"]):
         lat, lng = corners[i % 4]
         await ping(client, rider, lat + 0.001 * (i // 4), lng)
     orders = [await ready_order(client, a["customers"][i % 4], a["restaurants"][i % 4]) for i in range(24)]
 
     for _ in range(3):
-        results = await asyncio.gather(*[dispatch_order(uuid.UUID(o["id"])) for o in orders], return_exceptions=True)
-        errors = [r for r in results if isinstance(r, Exception)]
-        assert not errors, f"{len(errors)} dispatches failed: {str(errors[0])[:200]}"
+        for _ in range(6):  # a dispatcher may step back for an older order; the next pass serves it
+            results = await asyncio.gather(*[dispatch_order(uuid.UUID(o["id"])) for o in orders], return_exceptions=True)
+            errors = [r for r in results if isinstance(r, Exception)]
+            assert not errors, f"{len(errors)} dispatches failed: {str(errors[0])[:200]}"
+            async with session_factory()() as s:
+                taken = (await s.scalars(select(Offer.rider_id).where(Offer.status == "PENDING"))).all()
+            assert len(taken) == len(set(taken)), "a rider with one slot got two offers"
+            if len(taken) == 8:
+                break
+        assert len(taken) == 8, "a free rider was left without an offer"
         async with session_factory()() as s, s.begin():
-            pending = (await s.scalars(select(Offer.rider_id).where(Offer.status == "PENDING"))).all()
-            assert len(pending) == len(set(pending)) == 8  # every rider busy once, nobody twice
             await s.execute(delete(Offer))
+
 
 async def test_accept_at_the_same_moment_as_the_expiry_sweeper(client):
     """The sweeper has expired the offer but not committed yet when the accept arrives."""
@@ -267,10 +369,10 @@ async def test_many_orders_many_riders_three_workers_no_double_assignment(client
                 for res in results:
                     if res.status_code == 200:
                         accepted.setdefault(offer["order_id"], []).append(rider["id"])
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.25)
 
     bots = [asyncio.create_task(rider_bot(r)) for r in riders]
-    orders = [await ready_order(client, random.choice(custs), random.choice(rests)) for _ in range(30)]
+    orders = await asyncio.gather(*[ready_order(client, random.choice(custs), random.choice(rests)) for _ in range(30)])
 
     deadline = time.time() + 40
     while time.time() < deadline:
@@ -300,33 +402,6 @@ async def test_many_orders_many_riders_three_workers_no_double_assignment(client
     assert all(per_rider[rid] == loads[rid] <= 2 for rid in per_rider)
     for order_id, rider_id in rows:
         assert accepted[str(order_id)] == [str(rider_id)]
-
-
-async def test_silent_rider_keeps_the_order_unless_reassignment_is_switched_on(client, monkeypatch):
-    a = await actors(client, riders=2)
-    rest, cust = a["restaurants"][0], a["customers"][0]
-    gone, backup = a["riders"]
-    await ping(client, gone, rest["lat"], rest["lng"])
-    await ping(client, backup, rest["lat"] + 0.01, rest["lng"])
-    order = await ready_order(client, cust, rest)
-    first = await dispatch_order(uuid.UUID(order["id"]))
-    assert str(first.rider_id) == gone["id"]
-    assert (await client.post(f"/api/riders/{gone['id']}/offers/{first.offer_id}/accept", headers=auth(gone))).status_code == 200
-
-    # Their last ping was three minutes ago and they never picked the food up.
-    await get_redis().hset(keys.rider_location(gone["id"]), "ts", time.time() - 180)
-    assert await reassign_lost_riders() == []  # default: an accepted order never goes to a second rider
-    monkeypatch.setattr(settings, "rider_reassign_after_seconds", 120)
-    assert await reassign_lost_riders() == [uuid.UUID(order["id"])]
-    now = (await client.get(f"/api/orders/{order['id']}", headers=auth(cust))).json()
-    assert now["status"] == "READY" and now["rider_id"] is None
-    assert (await client.get(f"/api/riders/{gone['id']}", headers=auth(gone))).json()["active_orders"] == 0
-
-    second = await dispatch_order(uuid.UUID(order["id"]))
-    assert str(second.rider_id) == backup["id"]
-    assert (await client.post(f"/api/riders/{backup['id']}/offers/{second.offer_id}/accept", headers=auth(backup))).status_code == 200
-    late = await set_status(client, order, gone, "PICKED_UP")
-    assert late.status_code == 403
 
 
 async def test_delivery_frees_the_rider(client):

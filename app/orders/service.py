@@ -5,27 +5,28 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Iterable
 from datetime import timedelta
 from decimal import Decimal
 
-from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
+from app.core.after import Step, run_after_commit
 from app.core.errors import BadRequest, Conflict, Forbidden, NotFound
 from app.core.redis import get_redis
 from app.core.security import Principal
 from app.core.time import utcnow
 from app.dispatch import queue
-from app.models import Customer, IdempotencyKey, Offer, Order, OrderEvent, Restaurant, Rider
+from app.models import TAKEN_BACK, Customer, IdempotencyKey, Offer, Order, OrderEvent, Restaurant, Rider
 from app.orders import state_machine
 from app.schemas import OrderCreate
 from app.tracking.eta import compute_eta, promised_seconds
 from app.tracking.state import (
-    get_rider_location,
+    load_riders,
     order_state,
     public_rider,
     publish_order_event,
@@ -35,15 +36,26 @@ from app.tracking.state import (
 
 log = logging.getLogger("tomato.orders")
 
-AfterCommit = Callable[[], Awaitable[None]]
-
 
 # ---------- views ----------
 
 
-async def order_view(order: Order, redis: Redis | None = None) -> dict:
-    redis = redis or get_redis()
-    rider = await get_rider_location(redis, order.rider_id) if order.rider_id else None
+async def order_views(orders: Iterable[Order]) -> list[dict]:
+    """The orders as the API shows them, with live rider positions. Without Redis they are still readable."""
+    orders = list(orders)
+    try:
+        riders = await load_riders(get_redis(), [o.rider_id for o in orders if o.rider_id])
+    except (RedisError, OSError):
+        log.warning("live rider positions unavailable")
+        riders = {}
+    return [_view(order, riders.get(str(order.rider_id))) for order in orders]
+
+
+async def order_view(order: Order) -> dict:
+    return (await order_views([order]))[0]
+
+
+def _view(order: Order, rider: dict | None) -> dict:
     eta = compute_eta(order_state(order), rider, time.time())
     shown = public_rider(rider) if rider else ({"id": str(order.rider_id)} if order.rider_id else None)
     return {
@@ -198,6 +210,7 @@ async def create_order(
                 dropoff_lng=drop_lng,
                 prep_minutes=restaurant.prep_minutes,
                 notes=payload.notes,
+                fleet=restaurant.fleet,
                 created_at=now,
                 updated_at=now,
                 promised_at=now + timedelta(seconds=eta_promise),
@@ -228,8 +241,14 @@ async def create_order(
         raise
 
     redis = get_redis()
-    await save_order_state(redis, order)
-    await publish_order_event(redis, order.id, "status", extra={"event": "order_placed"})
+    placed = {"event": "order_placed"}
+    await run_after_commit(
+        "order placed",
+        [
+            lambda: save_order_state(redis, order),
+            lambda: publish_order_event(redis, order.id, "status", state=order_state(order), extra=placed),
+        ],
+    )
     return order, 201, False
 
 
@@ -244,11 +263,10 @@ async def apply_transition(
     actor_role: str,
     actor_id: uuid.UUID | None,
     reason: str | None = None,
-) -> list[AfterCommit]:
-    """Apply a validated transition inside the caller's transaction. Returns after-commit work."""
+) -> list[Step]:
+    """Apply a validated transition inside the caller's transaction. Returns the work to do after commit."""
     redis = get_redis()
-    previous = order.status
-    now = utcnow()
+    previous, rider_id, now = order.status, order.rider_id, utcnow()
     order.status = target
     order.version += 1
     order.updated_at = now
@@ -277,52 +295,60 @@ async def apply_transition(
         )
     )
 
-    after: list[AfterCommit] = []
-    rider_id = order.rider_id
+    async def broadcast() -> None:
+        await save_order_state(redis, order)
+        await publish_order_event(redis, order.id, "status", state=order_state(order), extra={"previous_status": previous})
+
+    after: list[Step] = [broadcast]
+    if target == "READY":
+        after.append(lambda: queue.enqueue(redis, order.id, "ready"))
+
     if target in state_machine.TERMINAL and rider_id is not None:
         await session.execute(
             update(Rider).where(Rider.id == rider_id, Rider.active_orders > 0).values(active_orders=Rider.active_orders - 1)
         )
 
-        async def release_rider() -> None:
+        async def free_the_rider() -> None:
             await redis.srem(keys.rider_orders(rider_id), str(order.id))
+            await queue.wake_rider(redis, rider_id, target.lower())
             if target == "CANCELLED":
                 await publish_rider_event(redis, rider_id, {"type": "order_cancelled", "order_id": str(order.id)})
 
-        after.append(release_rider)
+        after.append(free_the_rider)
+
     if target == "CANCELLED":
-        await session.execute(
+        closed = await session.execute(
             update(Offer)
             .where(Offer.order_id == order.id, Offer.status == "PENDING")
             .values(status="CANCELLED", responded_at=now, close_reason="order_cancelled")
+            .returning(Offer.id, Offer.rider_id)
         )
-    if target == "READY":
+        for offer_id, asked_rider in closed.all():
 
-        async def start_dispatch() -> None:
-            await queue.enqueue(redis, order.id, "ready")
+            async def withdraw_offer(offer_id: uuid.UUID = offer_id, asked: uuid.UUID = asked_rider) -> None:
+                gone = {"type": "offer_withdrawn", "offer_id": str(offer_id), "order_id": str(order.id)}
+                await queue.wake_rider(redis, asked, "order_cancelled")
+                await publish_rider_event(redis, asked, gone)
 
-        after.append(start_dispatch)
-
-    async def broadcast() -> None:
-        state = await save_order_state(redis, order)
-        await publish_order_event(redis, order.id, "status", state=state, extra={"previous_status": previous})
-
-    after.insert(0, broadcast)
+            after.append(withdraw_offer)
     return after
+
+
+async def _lock_order(session: AsyncSession, order_id: uuid.UUID) -> Order:
+    order = await session.scalar(
+        select(Order).where(Order.id == order_id).with_for_update(key_share=True).execution_options(populate_existing=True)
+    )
+    if order is None:
+        raise NotFound("Order not found", code="ORDER_NOT_FOUND")
+    return order
 
 
 async def change_status(
     session: AsyncSession, principal: Principal, order_id: uuid.UUID, target: str, reason: str | None
 ) -> tuple[Order, bool]:
-    after: list[AfterCommit] = []
+    after: list[Step] = []
     async with session.begin():
-        order = (
-            await session.execute(
-                select(Order).where(Order.id == order_id).with_for_update(key_share=True).execution_options(populate_existing=True)
-            )
-        ).scalar_one_or_none()
-        if order is None:
-            raise NotFound("Order not found", code="ORDER_NOT_FOUND")
+        order = await _lock_order(session, order_id)
         if not await can_view(session, principal, order):
             raise Forbidden("This order does not belong to you", code="NOT_YOUR_ORDER")
         changed = state_machine.validate(principal, order, target)
@@ -330,12 +356,48 @@ async def change_status(
             after = await apply_transition(
                 session, order, target, actor_role=principal.role, actor_id=principal.id, reason=reason
             )
-    for task in after:
-        try:
-            await task()
-        except Exception:
-            log.warning("after-commit task failed for order %s", order_id, exc_info=True)
+    await run_after_commit(f"{target} {order_id}", after)
     return order, changed
+
+
+async def take_back(session: AsyncSession, principal: Principal, order_id: uuid.UUID, reason: str | None) -> Order:
+    """Ops only: the rider accepted but cannot collect the food (dead phone, breakdown). Free them and find
+    someone else. A person decides this: the system never moves an accepted order on its own."""
+    async with session.begin():
+        order = await _lock_order(session, order_id)
+        rider_id = order.rider_id
+        if order.status != "READY" or rider_id is None:
+            raise Conflict("Only an order still waiting to be collected by its rider can be taken back",
+                           code="NOT_AWAITING_PICKUP", details={"status": order.status})
+        order.rider_id = None
+        order.assigned_at = None
+        order.version += 1
+        order.updated_at = utcnow()
+        await session.execute(
+            update(Rider).where(Rider.id == rider_id, Rider.active_orders > 0).values(active_orders=Rider.active_orders - 1)
+        )
+        await session.execute(
+            update(Offer)
+            .where(Offer.order_id == order_id, Offer.status == "ACCEPTED")
+            .values(status="CANCELLED", close_reason=TAKEN_BACK, responded_at=utcnow())
+        )
+        session.add(
+            OrderEvent(order_id=order_id, type="rider_released", actor_role=principal.role, actor_id=principal.id,
+                       data={"rider_id": str(rider_id), "reason": reason or "taken back by ops"})
+        )
+    redis = get_redis()
+    changed, gone = {"dispatch": "rider_changed"}, {"type": "order_taken_back", "order_id": str(order_id)}
+    await run_after_commit(
+        "take back",
+        [
+            lambda: redis.srem(keys.rider_orders(rider_id), str(order_id)),
+            lambda: save_order_state(redis, order),
+            lambda: queue.enqueue(redis, order_id, "taken_back"),
+            lambda: publish_order_event(redis, order_id, "status", state=order_state(order), extra=changed),
+            lambda: publish_rider_event(redis, rider_id, gone),
+        ],
+    )
+    return order
 
 
 # ---------- lists and timeline ----------

@@ -8,9 +8,9 @@ slightly different shape still work. Values are still strictly validated.
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from app.models import ORDER_STATUSES
 
@@ -27,6 +27,16 @@ STATUS_ALIASES = {
     "COMPLETED": "DELIVERED",
     "DELIVER": "DELIVERED",
 }
+
+
+def _no_control_characters(value: str) -> str:
+    if any(ord(ch) < 32 and ch not in "\n\r\t" for ch in value):
+        raise ValueError("must not contain control characters")
+    return value
+
+
+# Text a person typed: surrounding spaces removed, and nothing Postgres cannot store.
+Text = Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(_no_control_characters)]
 
 
 def normalize_status(value: str) -> str:
@@ -330,6 +340,13 @@ class DeclineOut(BaseModel):
     status: str
 
 
+class RouteStop(BaseModel):
+    order_id: str
+    type: Literal["pickup", "drop"]
+    lat: float
+    lng: float
+
+
 class RiderStatusOut(BaseModel):
     id: str
     name: str
@@ -339,6 +356,14 @@ class RiderStatusOut(BaseModel):
     open_offers: int
     location: RiderView | None = None
     last_seen_seconds_ago: float | None = None
+    route: list[RouteStop] = Field(default=[], description="Where to go next, in order (two orders on one route are combined)")
+
+
+# ---------- ops ----------
+
+
+class TakeBackIn(BaseModel):
+    reason: Text | None = Field(default=None, max_length=255)
 
 
 # ---------- payments ----------

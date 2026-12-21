@@ -16,7 +16,9 @@ def init_db(url: str | None = None) -> None:
         url or settings.database_url,
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
+        pool_timeout=settings.db_pool_timeout_seconds,
         pool_pre_ping=True,
+        connect_args={"timeout": 5, "command_timeout": 20, "server_settings": {"application_name": "tomato"}},
     )
     _sessionmaker = async_sessionmaker(_engine, expire_on_commit=False)
 

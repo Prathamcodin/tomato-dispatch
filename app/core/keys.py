@@ -24,6 +24,12 @@ DISPATCH_STREAM = "dispatch:jobs"
 DISPATCH_GROUP = "dispatchers"
 DISPATCH_DELAYED = "dispatch:delayed"
 
+
+def turn(task: str) -> str:
+    """Held by whichever worker runs a periodic task this time."""
+    return f"dispatch:turn:{task}"
+
+
 # Realtime pub/sub channels. One pattern subscription per API process covers them all.
 REALTIME_PATTERN = "rt:*"
 OPS_CHANNEL = "rt:ops"
