@@ -6,8 +6,10 @@ No order ever goes to two riders, no rider ever carries more than they can, and 
 rider move with an ETA that updates on every ping.
 
 - **API docs:** `/docs` (Swagger) and `/redoc`
-- **Live ops map:** `/ops` shows riders moving, their loads, open orders and the two safety counters
-  (orders accepted twice, riders over capacity) updating every 2 s. Log in as admin; run the simulator to watch it.
+- **Live map:** `/live` (test mode, no login) shows test riders moving, their loads and open orders, without names or ids;
+  run the simulator to watch it
+- **Ops map:** `/ops` shows riders moving, their loads, open orders and the two safety counters
+  (orders accepted twice, riders over capacity) for everybody, updating every 2 s. Log in as admin.
 - **Stack:** Python 3.12, FastAPI, PostgreSQL 16 (SQLAlchemy 2 async, Alembic), Redis 7 (GEO, Streams, pub/sub), Claude for AI support
 - **One deployable** with clear modules; the dispatch worker can run inside the API process or as separate processes
 
@@ -92,7 +94,7 @@ flowchart LR
 | `app/dispatch` | Queue (Redis Streams), matching engine, route planner, scoring (surge, batching, fairness), worker loops |
 | `app/tracking` | Realtime gateway (SSE fan-out), tracking state cache, ETA model |
 | `app/support` | AI support (Claude tool loop, answer checks, fallback), delay classification |
-| `app/ops` | Admin views: live overview with safety invariants, delays, riders, surge; taking an order back |
+| `app/ops` | Public live map (test mode) and admin views: live overview with safety invariants, delays, riders, surge; taking an order back |
 | `app/eval` | The graders' test hook, mounted only when `EVAL_MODE=true` |
 
 Where state lives: **Postgres** holds everything that must be correct (orders, offers, riders' loads,
@@ -128,7 +130,8 @@ has the same shape:
 | `POST /api/support/ask` | customer, restaurant, admin | `{"order_id", "question"}` |
 | `GET /api/riders/{id}` | that rider | Load, position, and the planned stops in order (`route`) |
 | `GET`, `PUT /api/restaurants/{id}/menu` | anyone logged in; that restaurant | Read or publish a menu |
-| `GET /api/ops/overview`, `/delays`, `/riders`, `/orders`, `/surge` | admin | Live numbers, delay reasons, map data, surge |
+| `GET /api/ops/overview`, `/delays`, `/riders`, `/orders`, `/surge`, `/dispatch` | admin | Live numbers, delay reasons, map data, surge, how long each stage of dispatch takes |
+| `GET /api/live/map` | anyone (test mode only) | What `/live` shows: test riders and orders, no ids or names |
 | `POST /api/ops/orders/{id}/take-back` | admin | Take an accepted order back from a rider who cannot collect it |
 | `POST /api/auth/register`, `/login`, `GET /api/auth/me` | anyone | Accounts and tokens |
 | `POST /api/eval/actors` | test hook | Create riders, restaurants and customers with tokens; each run is a fleet of its own |
@@ -140,8 +143,11 @@ position** is shown from the moment they accept until DELIVERED or CANCELLED, an
 list, stream or AI reply. It works the other way round as well: once the order is finished, the rider's history keeps
 the job but no longer the customer's address, id or notes.
 
-Values are strictly validated; names are forgiving (`lat`/`latitude`, `qty`/`quantity`, `restaurantId`/`restaurant_id`)
-because the brief does not define the order body, and unknown fields are ignored.
+Values are strictly validated; names are forgiving (`lat`/`latitude`, `qty`/`quantity`, `restaurantId`/`restaurant_id`,
+`dropLocation`/`delivery_address`/`destination`) because the brief does not define the order body, and unknown fields are
+ignored. **A place to deliver to is never one of those:** it is used, or the order is refused. An address in words
+only is kept as a note for the rider in test mode (the food goes to the customer's saved location) and refused with
+`422 COORDINATES_REQUIRED` otherwise.
 
 **Prices.** The server works out the total. If the restaurant has published a menu, only the menu's prices count:
 a price sent by the customer is ignored, and an item that is not on the menu is refused. A restaurant
@@ -197,7 +203,9 @@ restaurants from `/api/eval/actors` have it on; a restaurant that then sends `AC
 6. Riders only get orders of their own fleet. Each call of the test hook that creates riders and restaurants together
    makes a new fleet, so test runs in the same place cannot take each other's riders or inherit each other's leftover
    orders. Everybody who signs up normally has no fleet, which fits every one.
-7. A rider silent for 60 s goes offline and loses any offer not yet accepted. An **accepted** order never moves by
+7. Test riders can be asked before their first ping: they count as standing where the test hook put them, for 60 s, and
+   only when nobody who has pinged can take the order.
+8. A rider silent for 60 s goes offline and loses any offer not yet accepted. An **accepted** order never moves by
    itself: ops see it as RIDER_OFFLINE and can take it back with one call.
 
 **Who gets the order.** A rider's score is how many kilometres later the food arrives than if a free rider already
@@ -269,7 +277,8 @@ beyond that, shard the GEO set by city zone.
 browser `EventSource`). The first event is a full snapshot; after that, a `location` event arrives with every
 rider ping and a `status` event with every change. The stream ends after DELIVERED or CANCELLED. Redis pub/sub can lose a
 message, so every event carries the order's `version`: an event overtaken by a newer one is dropped, and a stream that has
-been quiet for 15 s compares versions and sends a new snapshot if it missed something. Events are
+been quiet for 15 s compares versions (with Postgres, if the cache has lost the order) and sends a new snapshot if it
+missed something. Events are
 unnamed (`onmessage` gets them all) and carry their kind in `type`:
 
 ```
@@ -280,8 +289,9 @@ data: {"type":"location","order_id":"9c1e...","status":"PICKED_UP","version":6,"
        "eta_seconds":412,"eta_minutes":7,"ts":"2026-12-21T09:35:18+00:00"}
 ```
 
-Types: `snapshot`, `status`, `assigned`, `location`, `dispatch` (finding a rider), `closed`. A keep-alive comment is
-sent every 15 s.
+Types: `snapshot`, `status`, `assigned`, `location`, `eta` (every 15 s while nothing else happens, so the time also counts
+down while the food is cooking), `rider_offline` (no ping for a minute; the next `location` means they are back),
+`dispatch` (finding a rider), `closed`.
 
 **Limits.** One person can have five streams of the same order open per API process, and 500 in all. One more closes
 their oldest, which ends with a `closed` event. The newest is never the one refused: a phone that lost its network
@@ -323,8 +333,8 @@ the same path, handy from `/docs`.
 ## AI support and delay reasons
 
 `POST /api/support/ask` with `{"order_id": "...", "question": "Why is it late?"}`. Claude (Opus 5.5, low effort,
-server-side refusal fallback on) answers through four tools: `get_order_status`, `get_rider_location`, `get_eta`
-and `get_delay_analysis`. An answer reaches the customer only if it survives every check:
+server-side refusal fallback on) answers through five tools: `get_order_status`, `get_rider_location`, `get_eta`,
+`get_delay_analysis` and `get_dispatch_history` (how many riders were asked, did not answer or declined). An answer reaches the customer only if it survives every check:
 
 1. The tools are bound to the one order the caller may see. The model cannot name another order, so a question
    like "show me order X" cannot leak data.
@@ -336,7 +346,12 @@ and `get_delay_analysis`. An answer reaches the customer only if it survives eve
    that "it just left the kitchen" is untrue. `scripts/eval_support.py` measures how well it does on labelled sentences.
 
 If any check fails or cannot be made, or Claude is unavailable (no key, timeout, rate limit, refusal), the customer gets
-a plain answer built from the same data, with `"source": "fallback"`. The `status` field always comes from the database.
+a plain answer built from the same data, with `"source": "fallback"`. That one fits the question too: where, when, why
+late, has it arrived, why no rider has accepted, payment, refund, somebody else's order. The words of the question only
+choose which facts are told, so "it was delivered, right?" gets "No, not yet" for as long as that is true.
+
+The `status` field always comes from the database, and `evidence` holds what every tool returned, so anybody can check
+the answer against it.
 
 **Delay classification for ops** (`GET /api/ops/delays`, also used by the `get_delay_analysis` tool) works from
 real timestamps and events, and every reason carries its evidence: PAYMENT_PENDING,
@@ -385,11 +400,17 @@ the last 24 hours (`delivered_late`), and counts both by main cause.
   it still arrives at most 3 km later than it would alone. The rider app gets the combined stops from
   `GET /api/riders/{id}`: collect, collect, deliver, deliver.
 
+See all three in 15 seconds, on any server in test mode: `python scripts/demo_bonus.py --base-url https://...`
+
+- **Batching:** a second order on the same route goes to the rider who has the first; one the other way does not.
+- **Surge:** a rider 10 km away is out of range for one order, and is asked once three are waiting.
+- **Rate limiting:** the 11th question to support at once gets a `429`; another customer is answered as usual.
+
 ## Tests and the load simulator
 
 ```bash
 docker compose up -d postgres redis
-pytest -q          # 142 tests, nearly all against real Postgres and Redis
+pytest -q          # 235 tests, nearly all against real Postgres and Redis
 ```
 
 | File | Covers |
@@ -398,11 +419,11 @@ pytest -q          # 142 tests, nearly all against real Postgres and Redis
 | `tests/test_route.py` | the route planner and scoring; a second order never delays the first customer by more than 1 km per stop |
 | `tests/test_orders.py` | state machine, roles, cancellation rules, 20 concurrent creates with one key → 1 order, prices and menus, the distance limit, unpaid orders, error format |
 | `tests/test_payments.py` | forged, tampered, stale, malformed, duplicate, 10 simultaneous deliveries, reused event ids, nonsense amounts, part payments, paying too much, refunds |
-| `tests/test_tracking.py` | SSE end to end, falling ETA, two orders on one rider, no change missed while connecting, too many streams |
+| `tests/test_tracking.py` | SSE end to end, falling ETA, also while cooking, a rider who goes silent, lost messages, two orders on one rider, no change missed while connecting, too many streams |
 | `tests/test_privacy.py` | who may see an order, and when the rider's position and the customer's address stop being shown |
-| `tests/test_ops.py` | the ops page runs nothing a user typed, late orders in the right order, a true reason for every late delivery |
+| `tests/test_ops.py` | the ops page runs nothing a user typed, the public map shows no real people, late orders in the right order, a true reason for every late delivery |
 | `tests/test_simulator.py` | the simulator fails a run that is incomplete, late, broken or unverified |
-| `tests/test_support.py` | each check on Claude's answers, the exact request through the real SDK, fallback, delay reasons |
+| `tests/test_support.py` | each check on Claude's answers, the exact request through the real SDK, the right plain answer for each question, delay reasons |
 | `tests/test_security.py`, `test_ratelimit.py` | no admin from outside, published secrets refused, forged and expired tokens, limits that made-up addresses cannot escape |
 | `tests/test_resilience.py` | working and starting without Redis, lost jobs, oversized bodies, crashes, taking an order back |
 
@@ -414,37 +435,43 @@ waiting while a rider with a free slot was in range**, checked every second. It 
 not created, paid or made ready, placed too slowly, left without a rider, any unexpected error or crash, or results it
 could not verify. The report shows the state after exactly 120 s apart from the state after the extra time.
 
-Two runs of `python scripts/simulate.py --orders 300 --duration 120`. **A:** `docker compose up --scale worker=3` (2 API
-processes, 3 dispatch workers competing for the same jobs). **B:** the single container a host would start (production
-mode, worker embedded, limited to 512 MB).
+`--strict` forgives nothing: every order created and paid before the 120 s are up, 95% of first offers within a second,
+every tracking stream showing a moving rider with an ETA, and a known reason for every order without a rider. The report
+also says how busy the simulator itself was, so that a slow test machine is not mistaken for a slow server.
 
-| Check | A: 3 workers | B: one container |
-|---|---|---|
-| Orders created and paid / assigned by the end | 300 / 299 (the last one had an open offer) | 300 / 300 |
-| **Orders accepted by two riders** | **0** | **0** |
-| **Riders over capacity** (client and server view) | **0** | **0** |
-| **Orders that waited while a free rider was in range** | **0** | **0** |
-| Second copies of an accept, all refused | 299 | 300 |
-| Food ready to first offer | median 37 ms, p95 90 ms, slowest 365 ms | median 38 ms, p95 92 ms, slowest 291 ms |
-| Food ready to rider assigned, first offer accepted | median 1.3 s, p95 4.0 s (257 orders) | median 0.5 s, p95 0.9 s (249 orders) |
-| Food ready to rider assigned, all orders | median 1.6 s, p95 32 s | median 0.5 s, p95 31 s |
-| Server warnings, errors, deadlocks | 0 | 0 |
+`python scripts/simulate.py --orders 300 --riders 100 --duration 120 --strict` against the single container a host would
+start (production mode, 2 CPUs), **passed**. The raw report is in `reports/strict-300-orders.json`.
+
+| Check | Result |
+|---|---|
+| Orders created and paid within 120 s / assigned by the end | 300 / 300 |
+| **Orders accepted by two riders** | **0** |
+| **Riders over capacity** (client and server view) | **0** |
+| **Orders that waited while a free rider was in range** | **0** |
+| Second copies of an accept, all refused | 300 |
+| Food ready to first offer | median 38 ms, p95 78 ms, slowest 503 ms |
+| Food ready to rider assigned, first offer accepted | median 0.6 s, p95 0.9 s (246 orders) |
+| Food ready to rider assigned, all orders | median 0.7 s, p95 31 s |
+| Unexpected errors, server warnings | 0 |
 
 The first offer is the server's work. The two rows below it also contain the simulated riders, who look for offers every
-0.75 s, and so how busy the laptop was. The 31 s are the orders whose first rider ignored the offer on purpose or had
-gone silent: 30 s of waiting for an answer, then the next rider. When every rider is full, orders wait for one to free up; the check above makes sure that is the
-only reason. Killing two of the three workers in the middle of a run (`docker kill`) left 200 of 200 orders assigned, and
+0.75 s. The 31 s are the orders whose first rider ignored the offer on purpose or had gone silent: 30 s of waiting for an
+answer, then the next rider. When every rider is full, orders wait for one to free up; the check above makes sure that is
+the only reason.
+
+Killing two of the three workers in the middle of a run (`docker kill`) left 200 of 200 orders assigned, and
 no first offer took longer than 0.1 s.
 
 Orders that never find a rider do not slow down the others: 130 of them, waiting for hours, cost the container 1% of a
 CPU core (it was 16% before retries slowed down with the waiting time).
 
-Measured on a laptop with everything, including the simulator, on the same machine. The container used 326 MB.
+Measured on a laptop with everything, including the simulator, on the same machine. The container used 391 MB.
 
 ## Deployment
 
-The image runs migrations (guarded by a Postgres advisory lock) and then the API with the dispatch worker
-embedded, so one service plus managed Postgres and Redis is enough. 512 MB of memory is enough.
+The image runs migrations (one instance at a time, and again if they meet a query of the version still running), then the API and the dispatch worker, each in its own
+process, so one service plus managed Postgres and Redis is enough. (Inside the API's process, matching would wait in line
+behind every request: a busy API would mean late offers.) 512 MB of memory is enough.
 
 **Railway:** create a project from this repo, add PostgreSQL and Redis, and set `JWT_SECRET`, `ADMIN_EMAIL`,
 `ADMIN_PASSWORD`, `EVAL_MODE=true` for the graders, and `ANTHROPIC_API_KEY` (`DATABASE_URL` and `REDIS_URL` come from the
@@ -461,8 +488,8 @@ must always be on.
 | `ENVIRONMENT` | `production` | `development` allows the example secrets (docker compose sets it) |
 | `JWT_SECRET` | none | **Required in production**: at least 32 random characters |
 | `WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | HMAC secret for payment webhooks. **Must be private (32+ characters) in production unless `EVAL_MODE=true`** |
-| `EVAL_MODE` | `false` | Mounts `POST /api/eval/actors` and the mock payment helper |
-| `WORKER_MODE` | `embedded` | `embedded`, `separate` (run `python -m app.worker`) or `off` |
+| `EVAL_MODE` | `false` | Mounts `POST /api/eval/actors`, the mock payment helper and the public live map |
+| `WORKER_MODE` | the image: its own process; otherwise `embedded` | `embedded` (inside the API), `separate` (run `python -m app.worker`) or `off` |
 | `ANTHROPIC_API_KEY` | unset | Enables Claude for `/api/support/ask`; without it, the fallback answers |
 | `SUPPORT_MODEL`, `SUPPORT_JUDGE_MODEL` | `claude-opus-5-5`, `claude-haiku-5-5` | Who answers, and who checks the wording |
 | `OFFER_TIMEOUT_SECONDS` | 30 | How long a rider has to accept |
@@ -473,5 +500,5 @@ must always be on.
 | `DISPATCH_RADIUS_KM` | 8 | Search radius (×1.5 in a surge) |
 | `RATE_LIMIT_ENABLED` | `true` | Turn rate limiting off for local load tests if needed |
 | `CLIENT_IP_HEADER` | detected on Railway and Render | The header with the caller's address that your proxy always overwrites |
-| `WEB_CONCURRENCY` | 2 | API processes in the image |
+| `WEB_CONCURRENCY` | one per CPU, at most 2 | API processes in the image |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | unset | The admin account, created or updated on startup |

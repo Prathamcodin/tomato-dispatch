@@ -16,6 +16,7 @@ from redis.asyncio import Redis
 
 from app.core import keys
 from app.core.config import settings
+from app.core.db import read_session_factory
 from app.core.redis import LuaScript
 from app.core.time import iso, to_epoch
 from app.dispatch.route import ACTIVE
@@ -73,6 +74,17 @@ async def load_order_state(redis: Redis, order_id: object) -> dict[str, Any] | N
     return json.loads(raw) if raw else None
 
 
+async def current_order_state(redis: Redis, order_id: uuid.UUID) -> dict[str, Any] | None:
+    """The cached state, or the database's if the cache no longer has it (which then goes back into the cache)."""
+    state = await load_order_state(redis, order_id)
+    if state is None:
+        async with read_session_factory()() as session:
+            order = await session.get(Order, order_id)
+        if order is not None:
+            state = await save_order_state(redis, order)
+    return state
+
+
 async def load_order_states(redis: Redis, order_ids: list[str]) -> list[dict[str, Any] | None]:
     if not order_ids:
         return []
@@ -90,6 +102,7 @@ def _rider_from_hash(rider_id: str, data: dict[str, str], seen: float | None, no
         "lat": float(data["lat"]),
         "lng": float(data["lng"]),
         "speed_kmh": round(float(data.get("speed_kmh") or 0), 1),
+        "ride_kmh": float(data["ride_kmh"]) if data.get("ride_kmh") else None,  # while riding: for the ETA
         "heading": float(data["heading"]) if data.get("heading") else None,
         "updated_at": iso(ts) if ts else None,
         "seconds_since_ping": round(now - ts, 1) if ts else None,

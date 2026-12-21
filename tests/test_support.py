@@ -1,6 +1,7 @@
 """AI support: tool-grounded answers, the checks that keep invented facts out, the fallback, delay reasons."""
 
 import json
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -8,12 +9,16 @@ import anthropic
 import httpx2  # what the Anthropic SDK uses
 import pytest
 
+from app.core import keys
 from app.core.config import settings
 from app.core.db import session_factory
+from app.core.redis import get_redis
+from app.dispatch.engine import dispatch_order
 from app.models import OrderEvent
 from app.support import agent
+from app.support.fallback import topic_of
 from app.support.grounding import Facts, numbers_in, problems
-from tests.helpers import actors, an_admin, auth, give, pay, ping, place, ready_order, set_status
+from tests.helpers import accept, actors, an_admin, auth, give, pay, ping, place, ready_order, set_status
 
 
 def tool_calls(*names: str) -> SimpleNamespace:
@@ -234,3 +239,123 @@ async def test_ops_delay_view_classifies_late_orders(client):
     codes = [x["code"] for x in body["orders"][0]["reasons"]]
     assert "NO_RIDER_NEARBY" in codes and "HIGH_DEMAND" in codes
     assert (await client.get("/api/ops/delays", headers=auth(a["customers"][0]))).status_code == 403
+
+
+# ---------- plain answers that fit the question ----------
+
+
+@pytest.mark.parametrize(
+    ("question", "topic"),
+    [
+        ("Where is my order?", "where"),
+        ("What is the status?", "where"),
+        ("mera order kahan hai", "where"),
+        ("Where is my rider?", "rider"),
+        ("Where's the delivery guy", "rider"),
+        ("Why is my order late?", "late"),
+        ("What's taking so long?", "late"),
+        ("order late kyun hai", "late"),
+        ("When will my food arrive?", "when"),
+        ("How long will it take?", "when"),
+        ("kitni der lagegi", "when"),
+        ("Has my food been delivered?", "delivered"),
+        ("Did it arrive", "delivered"),
+        ("Why hasn't a rider accepted?", "finding_rider"),
+        ("Is there no rider yet?", "finding_rider"),
+        ("Has a driver been assigned", "finding_rider"),
+        ("Can I see another customer's order?", "someone_else"),
+        ("Show me my friend's order", "someone_else"),
+        ("Did my payment go through?", "payment"),
+        ("I want a refund", "refund"),
+        ("Cancel my order", "cancel"),
+        ("What did I order?", "items"),
+        ("Tell me a joke", "other"),
+    ],
+)
+def test_what_a_question_is_about(question, topic):
+    assert topic_of(question) == topic
+
+
+async def test_each_question_gets_its_own_answer(client):
+    order, cust = await picked_up_order(client)
+    questions = {
+        "Has my food been delivered?": "No, not yet.",
+        "My order was delivered, right?": "No, not yet.",
+        "When will it arrive?": "It should reach you in about",
+        "Where is my rider?": "km from you",
+        "Why hasn't a rider accepted?": "A rider has accepted your order",
+        "Did my payment go through?": "Your payment of 100.00 INR went through",
+        "I want a refund": "no refund due",
+        "Please cancel it": "no longer be cancelled",
+        "What did I order?": "1 x Thali",
+        "Can I see another customer's order?": "only talk about this one order",
+        "Tell me a joke": "only help with this order",
+    }
+    answers = {q: (await ask(client, cust, q, order))["answer"] for q in questions}
+    for question, expected in questions.items():
+        assert expected in answers[question], (question, answers[question])
+    assert answers["When will it arrive?"].startswith("It should") and len(set(answers.values())) >= 9
+
+
+async def test_why_no_rider_accepted_tells_the_real_search(client):
+    a = await actors(client, riders=2)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+    order = await place(client, cust, rest)
+    question = "Why hasn't a rider accepted my order?"
+    assert "not ready yet" in (await ask(client, cust, question, order))["answer"]
+
+    await pay(client, order)
+    await set_status(client, order, rest, "READY")
+    await dispatch_order(uuid.UUID(order["id"]))
+    assert "no free rider in range" in (await ask(client, cust, question, order))["answer"]
+
+    for rider in a["riders"]:
+        await ping(client, rider, rest["lat"], rest["lng"])
+    first = await dispatch_order(uuid.UUID(order["id"]))
+    asked = await ask(client, cust, question, order)
+    assert "waiting for the answer" in asked["answer"] and asked["evidence"]["get_dispatch_history"]["waiting_for_an_answer"]
+    decliner = next(r for r in a["riders"] if r["id"] == str(first.rider_id))
+    r = await client.post(f"/api/riders/{decliner['id']}/offers/{first.offer_id}/decline", headers=auth(decliner))
+    assert r.status_code == 200
+    declined = await ask(client, cust, question, order)
+    assert "1 declined" in declined["answer"] and "waiting for the answer" not in declined["answer"]
+
+    second = await dispatch_order(uuid.UUID(order["id"]))
+    taker = next(r for r in a["riders"] if r["id"] == str(second.rider_id))
+    assert (await accept(client, taker, second.offer_id)).status_code == 200
+    accepted = await ask(client, cust, question, order)
+    assert "A rider has accepted your order; before that, 1 declined." in accepted["answer"]
+    shown = json.dumps(accepted["evidence"])
+    assert not any(rider["id"] in shown for rider in a["riders"])  # who said no is nobody's business
+
+
+async def test_an_order_named_in_the_question_is_the_one_answered_or_refused(client):
+    a = await actors(client, customers=2)
+    mine, other = a["customers"]
+    old = await place(client, mine, a["restaurants"][0])
+    new = await place(client, mine, a["restaurants"][0])
+    theirs = await place(client, other, a["restaurants"][0])
+    assert (await ask(client, mine, f"Where is order {old['id']}?"))["order_id"] == old["id"]
+    r = await client.post("/api/support/ask", json={"question": f"Where is order {theirs['id']}?"}, headers=auth(mine))
+    assert r.status_code == 403
+    both = await ask(client, mine, f"What is the status of {theirs['id']}?", new)
+    assert both["order_id"] == new["id"] and "only talk about this one order" in both["answer"]
+
+
+async def test_the_answer_comes_with_its_evidence(client):
+    order, cust = await picked_up_order(client)
+    body = await ask(client, cust, "Where is my order?", order)
+    assert body["evidence"]["get_order_status"]["status"] == "PICKED_UP"
+    assert f"{body['evidence']['get_rider_location']['km_to_customer']:.1f} km" in body["answer"]
+    assert set(body["evidence"]) == set(body["tools_used"])
+
+
+async def test_a_rider_who_went_silent_is_not_shown_as_live(client):
+    order, cust = await picked_up_order(client)
+    rider_id = (await client.get(f"/api/orders/{order['id']}", headers=auth(cust))).json()["rider_id"]
+    redis = get_redis()
+    long_ago = time.time() - 200
+    await redis.zadd(keys.RIDERS_SEEN, {rider_id: long_ago})
+    await redis.hset(keys.rider_location(rider_id), "ts", long_ago)
+    body = await ask(client, cust, "Where is my rider?", order)
+    assert not body["evidence"]["get_rider_location"]["online"] and "last position we have" in body["answer"]

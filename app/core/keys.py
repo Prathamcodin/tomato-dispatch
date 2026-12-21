@@ -3,6 +3,8 @@
 # Rider locations: a GEO set of online riders, and when each online rider last pinged.
 RIDERS_GEO = "riders:geo"
 RIDERS_SEEN = "riders:seen"
+# Riders of the test hook who are where they were created and have not pinged yet (test mode only).
+RIDERS_AT_START = "riders:at_start"
 
 
 def rider_location(rider_id: object) -> str:
@@ -23,6 +25,7 @@ def order_track(order_id: object) -> str:
 DISPATCH_STREAM = "dispatch:jobs"
 DISPATCH_GROUP = "dispatchers"
 DISPATCH_DELAYED = "dispatch:delayed"
+DISPATCH_TIMINGS = "dispatch:timings"  # how long each stage of the last first offers took
 
 
 def turn(task: str) -> str:

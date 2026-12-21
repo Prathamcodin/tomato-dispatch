@@ -1,10 +1,11 @@
 import logging
+import uuid
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import get_session
+from app.core.db import get_read_session
 from app.core.errors import BadRequest, NotFound
 from app.core.ratelimit import rate_limit
 from app.core.security import Principal, require_roles
@@ -12,7 +13,7 @@ from app.models import Order
 from app.orders.service import get_order_for
 from app.schemas import ErrorResponse, SupportAnswer, SupportAsk
 from app.support import agent, fallback
-from app.support.tools import SupportTools, load_context
+from app.support.tools import SupportTools, load_context, order_ids_in
 
 router = APIRouter(prefix="/api/support", tags=["AI support"])
 log = logging.getLogger("tomato.support")
@@ -27,15 +28,18 @@ log = logging.getLogger("tomato.support")
 async def ask(
     body: SupportAsk,
     principal: Principal = Depends(require_roles("customer", "admin", "restaurant")),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
     _: None = Depends(rate_limit("support", capacity=10, per_minute=20)),
 ) -> dict:
     """Claude answers through tool calls over this order's real data (status, rider position, ETA, delay analysis),
-    and every fact and number in its reply is checked against the database before you see it. `source` says who
-    wrote the answer: `claude`, or `fallback` (a plain one built from the same data). Without an order_id, a
+    and every fact and number in its reply is checked against the database before you see it. `evidence` holds what
+    the tools returned, so you can check the answer yourself. `source` says who wrote it: `claude`, or `fallback` (a
+    plain one built from the same data). Without an order_id, an order id inside the question counts, and otherwise a
     customer's most recent order is used."""
-    if body.order_id:
-        order = await get_order_for(session, principal, body.order_id)
+    named = order_ids_in(body.question)
+    order_id = body.order_id or (uuid.UUID(named[0]) if named else None)
+    if order_id:
+        order = await get_order_for(session, principal, order_id)
     elif principal.role == "customer":
         order = await session.scalar(
             select(Order).where(Order.customer_id == principal.id).order_by(Order.created_at.desc()).limit(1)
@@ -66,6 +70,7 @@ async def ask(
         "eta_minutes": delay["eta_minutes"],
         "delay": {k: delay[k] for k in ("is_late", "at_risk", "minutes_late", "promised_at", "primary", "reasons")},
         "tools_used": list(dict.fromkeys(tools.used)),
+        "evidence": tools.results,
         "source": source,
         "model": model,
     }

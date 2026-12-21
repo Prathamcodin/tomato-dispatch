@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import json
 import time
 import uuid
@@ -8,10 +7,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
-from app.core.db import get_session
+from app.core.db import get_read_session, get_session
 from app.core.errors import Unprocessable
 from app.core.ratelimit import rate_limit
 from app.core.redis import get_redis
@@ -20,7 +20,7 @@ from app.models import ORDER_STATUSES
 from app.orders import service
 from app.schemas import ErrorResponse, OrderCreate, OrderList, OrderOut, StatusChange, TimelineOut, normalize_status
 from app.tracking.hub import CLOSED, hub, sse_event
-from app.tracking.state import followed_rider, load_order_state, order_state, tracking_payload
+from app.tracking.state import current_order_state, followed_rider, load_order_state, order_state, tracking_payload
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
 
@@ -66,7 +66,7 @@ async def list_orders(
     refund_due: bool = Query(default=False, description="Only orders with money to give back"),
     limit: int = Query(default=50, ge=1, le=500),
     principal: Principal = Depends(current_principal),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     try:
         wanted = normalize_status(status) if status else None
@@ -80,7 +80,7 @@ async def list_orders(
 async def get_order(
     order_id: uuid.UUID,
     principal: Principal = Depends(current_principal),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     """For the order's customer, restaurant and current rider, and for admins. The rider's position is shown while they
     are working on the order. A rider with an open offer sees the job, but not whose order it is, and one who has
@@ -111,7 +111,7 @@ async def change_status(
 async def order_timeline(
     order_id: uuid.UUID,
     principal: Principal = Depends(current_principal),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     await service.get_order_for(session, principal, order_id)
     events = await service.timeline(session, order_id)
@@ -146,8 +146,8 @@ def event_id() -> str:
     responses={
         200: {
             "content": {"text/event-stream": {}},
-            "description": "Each event is `data: {json}` with type snapshot | status | location | assigned | dispatch | closed, "
-            "the order status, the rider's position and the ETA.",
+            "description": "Each event is `data: {json}` with type snapshot | status | assigned | location | eta | "
+            "rider_offline | dispatch | closed, the order status, the rider's position and the ETA.",
         },
         **ERRORS,
     },
@@ -156,12 +156,14 @@ async def track_order(
     order_id: uuid.UUID,
     request: Request,
     principal: Principal = Depends(current_principal_stream),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
     _: None = Depends(rate_limit("streams", capacity=300, per_minute=600)),
 ) -> StreamingResponse:
     """Open with `Authorization: Bearer <token>` or `?token=<token>` (for browser EventSource).
     The first event is a full snapshot; then a `location` event arrives with every rider ping (about every 5 s),
-    each carrying a fresh ETA, plus `status` events on every change. The stream ends after DELIVERED or CANCELLED.
+    each carrying a fresh ETA, plus `status` events on every change. When nothing else happens, for example while the
+    food is cooking, an `eta` event comes every 15 s. `rider_offline` says that the rider's phone has been silent for a
+    minute; the next `location` event means it is back. The stream ends after DELIVERED or CANCELLED.
     One person can follow the same order on five screens: a sixth closes the oldest, whose last event is `closed`."""
     order = await service.get_order_for(session, principal, order_id)
     state = order_state(order)
@@ -196,13 +198,17 @@ async def track_order(
                     try:
                         data = await asyncio.wait_for(queue.get(), timeout=HEARTBEAT_SECONDS)
                     except TimeoutError:
-                        # Quiet for a while. Pub/sub promises nothing, so check that no change went past us.
-                        with contextlib.suppress(RedisError, OSError):
-                            latest = await load_order_state(redis, order_id)
+                        # Quiet for a while. Pub/sub promises nothing, so check that no change went past us: a newer
+                        # version starts over with a snapshot (which ends the stream if the order is finished). If
+                        # nothing changed, the time has: send a fresh ETA, so that it also counts down while cooking.
+                        try:
+                            latest = await current_order_state(redis, order_id)
                             if latest and latest["v"] > seen:
                                 state = latest
-                                continue
-                        yield ": keep-alive\n\n"
+                            elif latest:
+                                yield sse_event(tracking_payload("eta", latest, await followed_rider(redis, latest)), event_id=event_id())
+                        except (RedisError, SQLAlchemyError, OSError):
+                            yield ": keep-alive\n\n"
                         continue
                     if data is None:
                         yield CLOSED

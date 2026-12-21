@@ -59,7 +59,7 @@ def _parse_amount(raw: object) -> Decimal:
 def _parse_event(raw_body: bytes) -> tuple[str, str, dict]:
     try:
         event = json.loads(raw_body, parse_float=Decimal)  # a float would already have rounded the amount
-    except (ValueError, InvalidOperation) as exc:
+    except (ValueError, InvalidOperation, RecursionError) as exc:  # the last one: thousands of nested brackets
         raise _invalid("Body is not valid JSON") from exc
     if not isinstance(event, dict):
         raise _invalid("Body must be a JSON object")

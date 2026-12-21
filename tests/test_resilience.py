@@ -114,7 +114,7 @@ async def test_the_app_starts_while_redis_is_away_and_dispatches_once_it_is_back
 
 
 async def test_when_every_database_connection_is_busy_the_answer_is_a_503(client, monkeypatch):
-    for name, value in {"db_pool_size": 1, "db_max_overflow": 0, "db_pool_timeout_seconds": 0.2}.items():
+    for name, value in {"db_pool_size": 1, "db_pool_timeout_seconds": 0.2}.items():
         monkeypatch.setattr(settings, name, value)
     a = await actors(client, riders=1)
     await close_db()
@@ -178,6 +178,33 @@ async def test_a_stream_that_missed_an_event_catches_up_by_itself(client, monkey
     await set_status(client, order, a["restaurants"][0], "CANCELLED")
     text_seen = (await asyncio.wait_for(stream, timeout=5)).text
     assert '"status":"CANCELLED"' in text_seen
+
+
+async def test_a_stream_ends_even_if_the_message_and_the_cached_order_are_both_gone(client, monkeypatch):
+    """Pub/sub lost the delivery and the cache lost the order: only the database still knows. Such a stream once sent
+    heartbeats for ever, while a new connection got the right answer."""
+    monkeypatch.setattr("app.orders.router.HEARTBEAT_SECONDS", 0.2)
+    a = await actors(client, riders=1)
+    rest, cust, rider = a["restaurants"][0], a["customers"][0], a["riders"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    order = await ready_order(client, cust, rest)
+    await give(client, order, rider)
+    await set_status(client, order, rider, "PICKED_UP")
+    watching = [asyncio.create_task(client.get(f"/api/orders/{order['id']}/track", headers=auth(who))) for who in (cust, rider)]
+    await asyncio.sleep(0.3)
+
+    async def lost(*_: object) -> None:
+        return None
+
+    with monkeypatch.context() as outage:
+        outage.setattr(service, "run_after_commit", lost)
+        assert (await set_status(client, order, rider, "DELIVERED")).status_code == 200
+        await get_redis().delete(f"order:{order['id']}:track")
+        await reconcile_once()
+    for stream in watching:
+        last = [line for line in (await asyncio.wait_for(stream, timeout=3)).text.splitlines() if line.startswith("data: ")][-1]
+        event = json.loads(last[6:])
+        assert event["type"] == "snapshot" and event["status"] == "DELIVERED" and event["rider"] is None
 
 
 async def test_oversized_bodies_are_refused(client):

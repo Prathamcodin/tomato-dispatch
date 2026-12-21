@@ -1,8 +1,8 @@
 """ETA model.
 
 Travel time = straight-line distance x road factor (1.3) / speed. The speed is the rider's
-own recent average from their pings (smoothed, clamped to 8-45 km/h), or 20 km/h when we
-have no data. The ETA is recomputed on every location ping, so it moves as the rider moves.
+own average while riding, from their pings (smoothed, clamped to 8-45 km/h), and 20 km/h until
+we know it. The ETA is recomputed on every location ping, so it moves as the rider moves.
 
 A rider with two orders follows one plan (app/dispatch/route.py), and each customer's ETA counts every stop
 that comes before their own door. Reading an order and following it live use the same calculation.
@@ -50,6 +50,8 @@ def travel_seconds(distance_km: float, speed_kmh: float) -> float:
 
 
 def rider_speed(rider: dict | None) -> float:
+    if rider and rider.get("ride_kmh"):
+        return min(max(rider["ride_kmh"], MIN_SPEED_KMH), MAX_SPEED_KMH)
     if rider:
         try:
             speed = float(rider.get("speed_kmh") or 0)

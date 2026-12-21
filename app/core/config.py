@@ -33,9 +33,9 @@ class Settings(BaseSettings):
     # Storage
     # Defaults match docker-compose's host ports, for running the app or tests outside Docker.
     database_url: str = "postgresql+asyncpg://tomato:tomato@localhost:5433/tomato"
-    # Per process. Postgres allows 100 connections by default: 2 API processes and 3 workers fit.
-    db_pool_size: int = 8
-    db_max_overflow: int = 10
+    # Per process, and never more (app/core/db.py). Postgres allows 100 connections by default: five processes fit.
+    db_pool_size: int = 10
+    db_worker_pool_size: int = 8  # reserved for dispatch
     db_pool_timeout_seconds: float = 10.0  # every connection busy: wait this long, then answer 503
     redis_url: str = "redis://localhost:6380/0"
     redis_max_connections: int = 60
@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     # A rider who let an order go is not asked about the same order again for this long.
     rider_reoffer_cooldown_seconds: int = 60
     worker_mode: Literal["embedded", "separate", "off"] = "embedded"
-    worker_concurrency: int = 8
+    worker_concurrency: int = 6  # dispatches at a time; leaves two of the worker's connections for its other loops
 
     # ETA model
     default_speed_kmh: float = 20.0

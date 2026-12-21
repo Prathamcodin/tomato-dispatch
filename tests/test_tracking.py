@@ -6,13 +6,19 @@ import time
 import uuid
 from types import SimpleNamespace
 
+import pytest
+
 from app.core.db import session_factory
+from app.core.redis import get_redis
 from app.core.security import decode_token
 from app.dispatch.engine import dispatch_order
+from app.dispatch.worker import presence_once
 from app.orders import service
+from app.riders import locations
 from app.tracking.eta import compute_eta
 from app.tracking.hub import RealtimeHub, hub
-from tests.helpers import actors, auth, give, ping, place, put_restaurant_at, ready_order, set_status
+from app.tracking.state import get_rider_location
+from tests.helpers import actors, auth, give, pay, ping, place, put_restaurant_at, ready_order, set_status
 
 
 def events_of(body: str) -> list[dict]:
@@ -206,3 +212,66 @@ def test_the_total_number_of_streams_per_person_is_limited_too():
         gateway.unsubscribe(f"rt:order:{i}", queue, "asha")
     gateway.unsubscribe("rt:order:0", other, "ravi")
     assert gateway.connections == 0 and not gateway._queues and not gateway._open  # and nothing is left in memory
+
+
+@pytest.mark.parametrize("kmh", [18, 25, 35])
+async def test_the_eta_does_not_jump_when_a_rider_sets_off(client, monkeypatch, kmh):
+    """They wait at the restaurant, then ride 3 km at a steady speed, pinging every 5 s. The ETA once went from 12 to 25
+    minutes in that moment, because the waiting counted as very slow riding."""
+    clock = [time.time()]
+    monkeypatch.setattr(locations, "time", SimpleNamespace(time=lambda: clock[0]))
+    rider, km = uuid.uuid4(), 1 / 111.195
+    state = {"id": "o1", "status": "PICKED_UP", "rider_id": str(rider), "prep_minutes": 15,
+             "pickup_lat": 12.97, "pickup_lng": 77.59, "dropoff_lat": 12.97 + 3 * km, "dropoff_lng": 77.59}  # fmt: skip
+
+    async def eta_after(ridden_km: float) -> int:
+        clock[0] += 5
+        await locations.record_ping(get_redis(), rider, 12.97 + ridden_km * km, 77.59)
+        return compute_eta(state, await get_rider_location(get_redis(), rider), clock[0]).seconds
+
+    waiting = [await eta_after(0) for _ in range(8)][-1]
+    shown = [await eta_after(kmh * 5 * i / 3600) for i in range(1, 21)]
+    assert max(shown) <= waiting * 1.05, [round(s / 60, 1) for s in shown]
+    ridden = kmh * 5 * 20 / 3600
+    assert shown[-1] == pytest.approx((3 - ridden) * 1.3 / kmh * 3600, rel=0.1)  # and it has learned their real speed
+    at_a_red_light = [await eta_after(ridden) for _ in range(6)]
+    assert max(at_a_red_light) - shown[-1] <= 2
+
+
+async def test_the_eta_keeps_updating_while_nothing_happens(client, monkeypatch):
+    """The food is cooking and nobody moves: the customer still sees the time go down."""
+    monkeypatch.setattr("app.orders.router.HEARTBEAT_SECONDS", 0.6)
+    a = await actors(client)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+    order = await place(client, cust, rest)
+    await pay(client, order)
+    stream = asyncio.create_task(client.get(f"/api/orders/{order['id']}/track", headers=auth(cust)))
+    await asyncio.sleep(2.8)
+    await set_status(client, order, cust, "CANCELLED")
+    events = events_of((await asyncio.wait_for(stream, timeout=5)).text)
+    quiet = [e for e in events if e["type"] == "eta"]
+    assert len(quiet) >= 3 and all(e["status"] == "ACCEPTED" and e["eta"]["stage"] == "preparing" for e in quiet)
+    assert quiet[-1]["eta_seconds"] < events[0]["eta_seconds"]
+
+
+async def test_the_customer_is_told_when_the_riders_phone_goes_silent(client):
+    a = await actors(client, riders=1, customers=2)
+    (cust, other), rest, rider = a["customers"], a["restaurants"][0], a["riders"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    order = await ready_order(client, cust, rest)
+    await give(client, order, rider)
+    await set_status(client, order, rider, "PICKED_UP")
+    done = await ready_order(client, other, rest)  # one they already delivered: nobody is waiting for that any more
+    await give(client, done, rider)
+    for status in ("PICKED_UP", "DELIVERED"):
+        await set_status(client, done, rider, status)
+    stream = asyncio.create_task(client.get(f"/api/orders/{order['id']}/track", headers=auth(cust)))
+    await until(lambda: hub.connections == 1)
+    await asyncio.sleep(0.2)
+    await get_redis().zadd("riders:seen", {rider["id"]: time.time() - 61})
+    assert await presence_once() == [rider["id"]]
+    await ping(client, rider, rest["lat"] + 0.001, rest["lng"])  # and back again
+    await set_status(client, order, rider, "DELIVERED")
+    events = events_of((await asyncio.wait_for(stream, timeout=5)).text)
+    assert [(e["type"], e["rider"] and e["rider"]["online"]) for e in events] == [
+        ("snapshot", True), ("rider_offline", False), ("location", True), ("status", None)]  # fmt: skip

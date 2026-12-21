@@ -14,13 +14,13 @@ accept fails even if the expiry sweeper has not run yet.
 """
 
 import uuid
-from datetime import datetime
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
 from app.core.after import run_after_commit
+from app.core.db import fetch
 from app.core.errors import Conflict, NotFound
 from app.core.redis import get_redis
 from app.core.time import utcnow
@@ -28,32 +28,33 @@ from app.dispatch import queue
 from app.models import Offer, Order, OrderEvent, Rider
 from app.tracking.state import order_state, publish_order_event, publish_rider_event, save_order_state
 
-
-def offer_view(offer: Offer, order: Order, now: datetime | None = None) -> dict:
-    now = now or utcnow()
-    return {
-        "offer_id": str(offer.id),
-        "order_id": str(offer.order_id),
-        "status": offer.status,
-        "expires_at": offer.expires_at,
-        "expires_in_seconds": max(0, round((offer.expires_at - now).total_seconds(), 1)),
-        "pickup": {"lat": order.pickup_lat, "lng": order.pickup_lng},
-        "dropoff": {"lat": order.dropoff_lat, "lng": order.dropoff_lng},
-        "distance_km": offer.distance_km,
-        "batched": offer.batched,
-        "total": float(order.total),
-    }
+# Every rider asks this about once a second, and nearly always the answer is "nothing". It is the most frequent request
+# by far, so it skips the ORM (db.fetch): one indexed statement, on the partial index of open offers per rider.
+OPEN_OFFERS = """
+    SELECT f.id, f.order_id, f.status, f.expires_at, f.distance_km, f.batched, o.total,
+           o.pickup_lat, o.pickup_lng, o.dropoff_lat, o.dropoff_lng, clock_timestamp() AS now
+    FROM offers f JOIN orders o ON o.id = f.order_id
+    WHERE f.rider_id = $1 AND f.status = 'PENDING' AND f.expires_at > clock_timestamp()
+    ORDER BY f.created_at
+"""
 
 
-async def list_offers(session: AsyncSession, rider_id: uuid.UUID) -> list[dict]:
-    """One indexed query (partial index on open offers per rider); riders poll this often."""
-    rows = await session.execute(
-        select(Offer, Order, func.clock_timestamp())
-        .join(Order, Order.id == Offer.order_id)
-        .where(Offer.rider_id == rider_id, Offer.status == "PENDING", Offer.expires_at > func.clock_timestamp())
-        .order_by(Offer.created_at)
-    )
-    return [offer_view(offer, order, db_now) for offer, order, db_now in rows.all()]
+async def list_offers(rider_id: uuid.UUID) -> list[dict]:
+    return [
+        {
+            "offer_id": str(row["id"]),
+            "order_id": str(row["order_id"]),
+            "status": row["status"],
+            "expires_at": row["expires_at"],
+            "expires_in_seconds": max(0, round((row["expires_at"] - row["now"]).total_seconds(), 1)),
+            "pickup": {"lat": row["pickup_lat"], "lng": row["pickup_lng"]},
+            "dropoff": {"lat": row["dropoff_lat"], "lng": row["dropoff_lng"]},
+            "distance_km": row["distance_km"],
+            "batched": row["batched"],
+            "total": float(row["total"]),
+        }
+        for row in await fetch(OPEN_OFFERS, rider_id)
+    ]
 
 
 async def _close_offer(session: AsyncSession, offer_id: uuid.UUID, status: str, reason: str) -> bool:

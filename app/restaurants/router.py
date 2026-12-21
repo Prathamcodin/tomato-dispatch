@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import get_session
+from app.core.db import get_read_session, get_session
 from app.core.errors import Forbidden, NotFound
 from app.core.security import Principal, current_principal, require_roles
 from app.models import Restaurant
@@ -26,7 +26,7 @@ async def _restaurant(session: AsyncSession, restaurant_id: uuid.UUID) -> Restau
 async def get_menu(
     restaurant_id: uuid.UUID,
     _: Principal = Depends(current_principal),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     restaurant = await _restaurant(session, restaurant_id)
     return {"restaurant_id": str(restaurant.id), "items": restaurant.menu or []}

@@ -1,8 +1,8 @@
 """Request and response models (these also drive the OpenAPI docs at /docs).
 
-Request models are deliberately forgiving about field names (lat/latitude, qty/quantity,
-restaurantId/restaurant_id, ...) and ignore unknown fields, because the brief does not define the order
-body and clients may use a slightly different shape. Values are strictly validated.
+Request models are deliberately forgiving about names (qty/quantity, dropLocation/delivery, ...; see
+app/core/forgiving.py) and ignore fields they do not know, because the brief does not define the order body and
+clients may use a different shape. Values are strictly validated.
 """
 
 import uuid
@@ -12,7 +12,6 @@ from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
-    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -21,6 +20,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.core.forgiving import LAT, LNG, find_point, find_text, plain, rename
 from app.models import ORDER_STATUSES
 
 STATUS_ALIASES = {
@@ -57,10 +57,15 @@ def normalize_status(value: str) -> str:
 
 
 class Point(BaseModel):
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore")
 
-    lat: float = Field(ge=-85.05, le=85.05, validation_alias=AliasChoices("lat", "latitude"))
-    lng: float = Field(ge=-180, le=180, validation_alias=AliasChoices("lng", "lon", "long", "longitude"))
+    lat: float = Field(ge=-85.05, le=85.05)
+    lng: float = Field(ge=-180, le=180)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _however_it_is_written(cls, data: Any) -> Any:
+        return find_point(data) or data
 
 
 class ErrorDetail(BaseModel):
@@ -120,7 +125,8 @@ class ActorsIn(BaseModel):
     customers: int = Field(default=0, ge=0, le=5000)
     near: Point = Field(default_factory=lambda: Point(lat=12.9716, lng=77.5946))
     rider_capacity: int = Field(default=2, ge=1, le=10)
-    radius_km: float = Field(default=3.0, gt=0, le=50)
+    radius_km: float | None = Field(default=None, gt=0, le=50, description="Not in the contract: scatter everybody this far around `near`")
+    online: bool = Field(default=True, description="Not in the contract: false leaves the riders offline until their first ping")
 
 
 class RiderActor(BaseModel):
@@ -149,18 +155,24 @@ class ActorsOut(BaseModel):
 
 
 class OrderItemIn(BaseModel):
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore")
 
-    name: Text = Field(
-        default="Item", min_length=1, max_length=200, validation_alias=AliasChoices("name", "title", "item", "dish")
-    )
-    price: Decimal | None = Field(
-        default=None, ge=0, le=100_000, validation_alias=AliasChoices("price", "unit_price", "unitPrice", "amount", "cost")
-    )
-    quantity: int = Field(default=1, ge=1, le=100, validation_alias=AliasChoices("quantity", "qty", "count"))
-    menu_item_id: Text | None = Field(
-        default=None, max_length=100, validation_alias=AliasChoices("menu_item_id", "menuItemId", "item_id", "id", "sku")
-    )
+    name: Text = Field(default="Item", min_length=1, max_length=200)
+    price: Decimal | None = Field(default=None, ge=0, le=100_000)
+    quantity: int = Field(default=1, ge=1, le=100)
+    menu_item_id: Text | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _other_words(cls, data: Any) -> Any:
+        if isinstance(data, str):  # just the name of a dish
+            return {"name": data}
+        return rename(data, {
+            "name": ("title", "item", "dish", "itemname", "product", "productname"),
+            "price": ("unitprice", "amount", "cost", "rate", "itemprice", "priceinr", "unitcost"),
+            "quantity": ("qty", "count", "units"),
+            "menu_item_id": ("itemid", "id", "sku", "productid", "dishid"),
+        })  # fmt: skip
 
     @field_validator("menu_item_id", mode="before")
     @classmethod
@@ -168,38 +180,82 @@ class OrderItemIn(BaseModel):
         return None if v is None else str(v)
 
 
+# Words in front of a "lat" and a "lng" that mean the customer's door, and the ones that certainly do not.
+AT_THE_DOOR = ("", "delivery", "dropoff", "drop", "destination", "dest", "customer", "user", "to", "deliverto", "address", "location")
+SOMEWHERE_ELSE = ("pickup", "restaurant", "kitchen", "store", "vendor", "source", "from", "origin", "rider", "driver", "item")
+
+
 class OrderCreate(BaseModel):
     model_config = ConfigDict(
         extra="ignore",
-        populate_by_name=True,
         json_schema_extra={
             "example": {
                 "restaurant_id": "3f0e4c7e-8a4b-4f43-9a7e-2a1f6b0c9d11",
                 "items": [{"name": "Masala Dosa", "price": 120, "quantity": 2}],
                 "delivery": {"lat": 12.9352, "lng": 77.6245},
+                "address": "12 MG Road, second floor",
                 "notes": "Ring the bell",
             }
         },
     )
 
-    restaurant_id: uuid.UUID = Field(validation_alias=AliasChoices("restaurant_id", "restaurantId", "restaurant"))
+    restaurant_id: uuid.UUID
     items: list[OrderItemIn] = Field(default_factory=list, max_length=100)
-    delivery: Point | None = Field(
-        default=None,
-        validation_alias=AliasChoices("delivery", "dropoff", "delivery_location", "drop", "address", "location"),
-        description="Where to deliver. Defaults to the customer's saved location.",
-    )
-    delivery_lat: float | None = Field(default=None, ge=-85.05, le=85.05, validation_alias=AliasChoices("delivery_lat", "dropoff_lat", "lat"))
-    delivery_lng: float | None = Field(default=None, ge=-180, le=180, validation_alias=AliasChoices("delivery_lng", "dropoff_lng", "lng", "lon"))
+    delivery: Point | None = Field(default=None, description="Where to deliver. Defaults to the customer's saved location.")
+    address: Text | None = Field(default=None, max_length=300, description="The same in words, for the rider")
     total: Decimal | None = Field(
         default=None,
         ge=0,
         le=1_000_000,
-        validation_alias=AliasChoices("total", "amount", "total_amount"),
         description="Test mode only, and only when no item has a price. Otherwise the server computes the total.",
     )
     notes: Text | None = Field(default=None, max_length=500)
     customer_id: uuid.UUID | None = Field(default=None, description="Admins only: place the order for this customer")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _other_words(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = rename(data, {
+            "restaurant_id": ("restaurant", "kitchenid", "kitchen", "storeid", "store", "vendorid", "merchantid"),
+            "items": ("orderitems", "lineitems", "cart", "cartitems", "basket", "products", "dishes", "menuitems"),
+            "delivery": (
+                "deliverylocation", "dropoff", "dropofflocation", "drop", "droplocation", "destination", "deliverypoint", "dropoffpoint",
+                "droppoint", "deliverto", "customerlocation", "deliveryaddress", "dropoffaddress", "dropaddress", "customeraddress", "to",
+            ),
+            "total": ("totalamount", "ordertotal", "totalprice", "grandtotal", "amount", "price"),
+            "notes": ("note", "instructions", "deliveryinstructions", "specialinstructions", "comment", "comments"),
+            "customer_id": ("customer", "userid"),
+        })  # fmt: skip
+        if isinstance(data.get("restaurant_id"), dict):
+            data["restaurant_id"] = data["restaurant_id"].get("id")
+        if isinstance(data.get("customer_id"), dict):
+            data["customer_id"] = data["customer_id"].get("id")
+        return cls._where_to(data)
+
+    @classmethod
+    def _where_to(cls, data: dict) -> dict:
+        """Find the customer's door. A place that was given is used or refused, but never ignored: without an error the
+        food would go to the saved address, and nobody would know why."""
+        given, spoken = data.pop("delivery", None), data.pop("address", None)
+        names = {plain(key): key for key in data}
+        pairs = [(key[: -len(word)], key) for key in names for word in LAT if key.endswith(word) and key[: -len(word)] in AT_THE_DOOR]
+        point = find_point(given) or find_point(spoken)
+        for before, lat_name in pairs:
+            lng_name = next((before + word for word in LNG if before + word in names), None)
+            point = point or {"lat": data[names[lat_name]], "lng": data[names[lng_name]] if lng_name else None}
+        if point is None:  # under a name we have never heard of?
+            strange = [key for key in data if key not in cls.model_fields and not plain(key).startswith(SOMEWHERE_ELSE)]
+            point = next((found for key in strange if isinstance(data[key], (dict, list)) and (found := find_point(data[key]))), None)
+        words = [text for text in (find_text(spoken), find_text(given)) if text and find_point(text) is None]
+        if point is not None:
+            data["delivery"] = point
+        elif given is not None and not words:
+            data["delivery"] = given  # let the validation say what is wrong with it
+        if words:
+            data["address"] = ", ".join(dict.fromkeys(words))
+        return data
 
     @model_validator(mode="after")
     def _something_was_ordered(self) -> "OrderCreate":
@@ -207,23 +263,20 @@ class OrderCreate(BaseModel):
             raise ValueError("Add at least one item")
         return self
 
-    @field_validator("items", mode="before")
-    @classmethod
-    def _plain_strings_are_items(cls, v: Any) -> Any:
-        if isinstance(v, list):
-            return [{"name": item} if isinstance(item, str) else item for item in v]
-        return v
-
 
 class StatusChange(BaseModel):
     model_config = ConfigDict(
         extra="ignore",
-        populate_by_name=True,
         json_schema_extra={"example": {"status": "ACCEPTED"}},
     )
 
-    status: str = Field(validation_alias=AliasChoices("status", "state", "to", "new_status"))
+    status: str
     reason: Text | None = Field(default=None, max_length=255)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _other_words(cls, data: Any) -> Any:
+        return rename(data, {"status": ("state", "to", "newstatus", "nextstatus", "orderstatus", "targetstatus"), "reason": ("note",)})
 
     @field_validator("status")
     @classmethod
@@ -306,14 +359,20 @@ class TimelineOut(BaseModel):
 class LocationPing(BaseModel):
     model_config = ConfigDict(
         extra="ignore",
-        populate_by_name=True,
         json_schema_extra={"example": {"lat": 12.9716, "lng": 77.5946, "speed_kmh": 18.5, "heading": 90}},
     )
 
-    lat: float = Field(ge=-85.05, le=85.05, validation_alias=AliasChoices("lat", "latitude"))
-    lng: float = Field(ge=-180, le=180, validation_alias=AliasChoices("lng", "lon", "long", "longitude"))
-    speed_kmh: float | None = Field(default=None, ge=0, le=200, validation_alias=AliasChoices("speed_kmh", "speed"))
-    heading: float | None = Field(default=None, ge=0, le=360, validation_alias=AliasChoices("heading", "bearing"))
+    lat: float = Field(ge=-85.05, le=85.05)
+    lng: float = Field(ge=-180, le=180)
+    speed_kmh: float | None = Field(default=None, ge=0, le=200)
+    heading: float | None = Field(default=None, ge=0, le=360)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _other_words(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        return {**rename(data, {"speed_kmh": ("speed",), "heading": ("bearing", "course")}), **(find_point(data) or {})}
 
 
 class PingOut(BaseModel):
@@ -441,14 +500,17 @@ class MockPayIn(BaseModel):
 class SupportAsk(BaseModel):
     model_config = ConfigDict(
         extra="ignore",
-        populate_by_name=True,
         json_schema_extra={"example": {"order_id": "3f0e4c7e-8a4b-4f43-9a7e-2a1f6b0c9d11", "question": "Where is my order?"}},
     )
 
-    question: Text = Field(
-        min_length=1, max_length=1000, validation_alias=AliasChoices("question", "message", "query", "text", "q")
-    )
-    order_id: uuid.UUID | None = Field(default=None, validation_alias=AliasChoices("order_id", "orderId", "order"))
+    question: Text = Field(min_length=1, max_length=1000)
+    order_id: uuid.UUID | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _other_words(cls, data: Any) -> Any:
+        words = ("message", "query", "text", "q", "prompt", "input", "content", "usermessage")
+        return rename(data, {"question": words, "order_id": ("order",)})
 
 
 class DelayReason(BaseModel):
@@ -474,5 +536,6 @@ class SupportAnswer(BaseModel):
     eta_minutes: int | None = None
     delay: DelayReport | None = None
     tools_used: list[str]
+    evidence: dict[str, dict[str, Any]] = Field(default={}, description="What each tool returned: every fact in the answer comes from here")
     source: Literal["claude", "fallback"]
     model: str | None = None

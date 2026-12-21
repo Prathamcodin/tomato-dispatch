@@ -36,15 +36,19 @@ local rider = ARGV[1]
 local lng = tonumber(ARGV[2])
 local lat = tonumber(ARGV[3])
 local now = tonumber(ARGV[4])
-local prev = redis.call('HMGET', KEYS[3], 'lat', 'lng', 'ts', 'speed_kmh', 'moved_at')
+local prev = redis.call('HMGET', KEYS[3], 'lat', 'lng', 'ts', 'speed_kmh', 'moved_at', 'ride_kmh')
 local speed = tonumber(prev[4]) or 0
 local moved_at = tonumber(prev[5]) or now
+-- Their speed while riding, learned from the usual one. Waiting at a restaurant or a red light does not count: it says
+-- nothing about the ride ahead, and an average that includes it makes the ETA jump up whenever a rider sets off.
+local ride = tonumber(prev[6]) or tonumber(ARGV[7])
 if prev[1] and prev[3] then
   local dt = now - tonumber(prev[3])
   local dist = hav(tonumber(prev[1]), tonumber(prev[2]), lat, lng)
   if dt >= 1 and dt <= 120 then
     local observed = dist / dt * 3600
     if observed <= 150 then speed = 0.3 * observed + 0.7 * speed end
+    if observed >= 5 and observed <= 150 then ride = 0.3 * observed + 0.7 * ride end
   end
   if dist >= 0.03 then moved_at = now end
 else
@@ -53,16 +57,18 @@ end
 if ARGV[5] ~= '' then
   local reported = tonumber(ARGV[5])
   if reported and reported >= 0 and reported <= 150 then speed = 0.5 * reported + 0.5 * speed end
+  if reported and reported >= 5 and reported <= 150 then ride = 0.5 * reported + 0.5 * ride end
 end
 local was_online = redis.call('ZSCORE', KEYS[2], rider)
+if redis.call('SREM', KEYS[5], rider) == 1 then was_online = false end -- only placed there by the test hook
 redis.call('GEOADD', KEYS[1], lng, lat, rider)
 redis.call('ZADD', KEYS[2], now, rider)
 redis.call('HSET', KEYS[3], 'lat', ARGV[3], 'lng', ARGV[2], 'ts', ARGV[4], 'speed_kmh', tostring(speed),
-  'heading', ARGV[6], 'moved_at', tostring(moved_at))
+  'heading', ARGV[6], 'moved_at', tostring(moved_at), 'ride_kmh', tostring(ride))
 redis.call('EXPIRE', KEYS[3], 86400)
 local came_online = 1
 if was_online then came_online = 0 end
-return {tostring(speed), tostring(moved_at), came_online, redis.call('SMEMBERS', KEYS[4])}
+return {tostring(speed), tostring(moved_at), came_online, redis.call('SMEMBERS', KEYS[4]), tostring(ride)}
 """)
 
 # Riders whose last ping is older than the cutoff leave the GEO set (so dispatch cannot pick
@@ -72,6 +78,7 @@ local stale = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', ARGV[1], 'LIMIT', 0, 
 if #stale > 0 then
   redis.call('ZREM', KEYS[2], unpack(stale))
   redis.call('ZREM', KEYS[1], unpack(stale))
+  redis.call('SREM', KEYS[3], unpack(stale))
 end
 return stale
 """)
@@ -98,9 +105,9 @@ async def record_ping(
 ) -> PingResult:
     now = time.time()
     rid = str(rider_id)
-    speed_raw, moved_raw, came_online, orders = await _PING(
+    speed_raw, moved_raw, came_online, orders, ride_raw = await _PING(
         redis,
-        [keys.RIDERS_GEO, keys.RIDERS_SEEN, keys.rider_location(rid), keys.rider_orders(rid)],
+        [keys.RIDERS_GEO, keys.RIDERS_SEEN, keys.rider_location(rid), keys.rider_orders(rid), keys.RIDERS_AT_START],
         [
             rid,
             repr(float(lng)),
@@ -108,6 +115,7 @@ async def record_ping(
             repr(now),
             "" if speed_kmh is None else repr(float(speed_kmh)),
             "" if heading is None else repr(float(heading)),
+            repr(settings.default_speed_kmh),
         ],
     )
     result = PingResult(rid, lat, lng, now, float(speed_raw), bool(int(came_online)), list(orders or []))
@@ -116,6 +124,7 @@ async def record_ping(
         "lat": lat,
         "lng": lng,
         "speed_kmh": round(result.speed_kmh, 1),
+        "ride_kmh": float(ride_raw),
         "heading": heading,
         "updated_at": None,
         "online": True,
@@ -145,8 +154,23 @@ async def _fan_out(redis: Redis, rider: dict, order_ids: list[str], now: float) 
 
 async def sweep_offline(redis: Redis, now: float | None = None) -> list[str]:
     cutoff = (now or time.time()) - settings.rider_offline_after_seconds
-    stale = await _SWEEP_OFFLINE(redis, [keys.RIDERS_GEO, keys.RIDERS_SEEN], [repr(cutoff)])
+    stale = await _SWEEP_OFFLINE(redis, [keys.RIDERS_GEO, keys.RIDERS_SEEN, keys.RIDERS_AT_START], [repr(cutoff)])
     return list(stale or [])
+
+
+async def place_at_start(redis: Redis, riders: list[tuple[uuid.UUID, float, float]]) -> None:
+    """The test hook creates riders "near" a point. They are there and can be asked at once, so a test does not have to
+    ping first; like everybody else they are offline after 60 s of silence. Riders who did ping are preferred."""
+    now = time.time()
+    async with redis.pipeline(transaction=False) as pipe:
+        for rider_id, lat, lng in riders:
+            rid = str(rider_id)
+            pipe.geoadd(keys.RIDERS_GEO, (lng, lat, rid))
+            pipe.zadd(keys.RIDERS_SEEN, {rid: now})
+            pipe.hset(keys.rider_location(rid), mapping={"lat": repr(lat), "lng": repr(lng), "ts": repr(now), "moved_at": repr(now)})
+            pipe.expire(keys.rider_location(rid), 86400)
+            pipe.sadd(keys.RIDERS_AT_START, rid)
+        await pipe.execute()
 
 
 @dataclass(frozen=True)
@@ -155,6 +179,7 @@ class NearbyRider:
     distance_km: float
     lat: float
     lng: float
+    at_start: bool = False  # placed there by the test hook, and silent so far
 
 
 async def nearby_online_riders(redis: Redis, lat: float, lng: float, radius_km: float) -> list[NearbyRider]:
@@ -172,12 +197,14 @@ async def nearby_online_riders(redis: Redis, lat: float, lng: float, radius_km: 
     )
     if not found:
         return []
-    seen_at = await redis.zmscore(keys.RIDERS_SEEN, [member for member, _, _ in found])
+    members = [member for member, _, _ in found]
+    seen_at = await redis.zmscore(keys.RIDERS_SEEN, members)
+    at_start = await redis.smismember(keys.RIDERS_AT_START, members) if settings.eval_mode else [0] * len(members)
     cutoff = time.time() - settings.rider_offline_after_seconds
     # Double-check freshness: the sweeper may not have run since a rider went quiet.
     return [
-        NearbyRider(uuid.UUID(member), float(distance), float(point[1]), float(point[0]))
-        for (member, distance, point), seen in zip(found, seen_at, strict=True)
+        NearbyRider(uuid.UUID(member), float(distance), float(point[1]), float(point[0]), bool(start))
+        for (member, distance, point), seen, start in zip(found, seen_at, at_start, strict=True)
         if seen is not None and seen >= cutoff
     ]
 

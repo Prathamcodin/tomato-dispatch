@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import keys
 from app.core.after import Step, run_after_commit
 from app.core.config import settings
-from app.core.db import session_factory
+from app.core.db import worker_session_factory
 from app.core.errors import BadRequest, Conflict, Forbidden, NotFound, Unprocessable
 from app.core.geo import haversine_km
 from app.core.redis import get_redis
@@ -144,7 +144,10 @@ async def get_order_for(
 
 
 def _request_hash(payload: OrderCreate) -> str:
-    canonical = json.dumps(payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    def text(value: object) -> str:
+        return f"{value.normalize():f}" if isinstance(value, Decimal) else str(value)  # 90, 90.0 and "90.00" are the same price
+
+    canonical = json.dumps(payload.model_dump(), sort_keys=True, separators=(",", ":"), default=text)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
@@ -238,8 +241,10 @@ async def create_order(
 
             if payload.delivery is not None:
                 drop_lat, drop_lng = payload.delivery.lat, payload.delivery.lng
-            elif payload.delivery_lat is not None and payload.delivery_lng is not None:
-                drop_lat, drop_lng = payload.delivery_lat, payload.delivery_lng
+            elif payload.address and not settings.eval_mode:
+                # We cannot look up addresses. Going to the saved location instead would be a guess about somebody's dinner.
+                raise Unprocessable("Send the coordinates of that address as well: delivery.lat and delivery.lng",
+                                    code="COORDINATES_REQUIRED")
             elif customer.lat is not None and customer.lng is not None:
                 drop_lat, drop_lng = customer.lat, customer.lng
             else:
@@ -270,7 +275,7 @@ async def create_order(
                 dropoff_lat=drop_lat,
                 dropoff_lng=drop_lng,
                 prep_minutes=restaurant.prep_minutes,
-                notes=payload.notes,
+                notes="\n".join(text for text in (payload.address and f"Address: {payload.address}", payload.notes) if text) or None,
                 fleet=restaurant.fleet,
                 created_at=now,
                 updated_at=now,
@@ -360,8 +365,8 @@ async def apply_transition(
         await publish_order_event(redis, order.id, "status", state=order_state(order), extra={"previous_status": previous})
 
     after: list[Step] = [broadcast]
-    if target == "READY":
-        after.append(lambda: queue.enqueue(redis, order.id, "ready"))
+    if target == "READY":  # finding a rider comes first, telling everybody second
+        after.insert(0, lambda: queue.enqueue(redis, order.id, "ready"))
 
     if target in state_machine.TERMINAL and rider_id is not None:
         await session.execute(
@@ -426,7 +431,7 @@ async def cancel_unpaid() -> int:
     a part that already did) is marked REFUND_DUE."""
     minutes = settings.unpaid_order_timeout_minutes
     after: list[Step] = []
-    async with session_factory()() as session, session.begin():
+    async with worker_session_factory()() as session, session.begin():
         unpaid = await session.scalars(
             select(Order)
             .where(

@@ -1,11 +1,47 @@
 #!/bin/sh
-# Container entry point for single-service hosting (Railway, Render, Fly).
+# Container entry point for single-service hosting (Railway, Render, Fly): migrate, then run the API and the dispatch worker.
 # Migrations take a Postgres advisory lock, so several replicas starting together is safe.
+#
+# The worker is a process of its own. Inside the API's process it would wait in line behind every request, so a busy API
+# would mean late offers; this way the operating system gives it its share of the CPU whatever the API is doing.
+# WORKER_MODE=embedded puts it back inside the API (one process less, about 100 MB), "off" or "separate" leaves it out.
 set -e
 alembic upgrade head
-exec uvicorn app.main:app \
+
+if [ -z "$WEB_CONCURRENCY" ]; then # one API process per CPU we may use, at most two
+  read -r quota period < /sys/fs/cgroup/cpu.max 2> /dev/null || quota=max
+  if [ "$quota" = max ]; then cpus=$(nproc); else cpus=$(((quota + period / 2) / period)); fi
+  if [ "$cpus" -ge 2 ]; then WEB_CONCURRENCY=2; else WEB_CONCURRENCY=1; fi
+fi
+
+worker=
+if [ -z "$WORKER_MODE" ]; then
+  export WORKER_MODE=separate
+  # Should it ever die, it is back a second later. Jobs it was working on are taken over (see app/dispatch/worker.py).
+  (
+    trap 'kill -TERM "$child" 2> /dev/null; wait "$child"; exit 0' TERM
+    while :; do
+      python -m app.worker &
+      child=$!
+      wait "$child" || true
+      sleep 1
+    done
+  ) &
+  worker=$!
+fi
+
+uvicorn app.main:app \
   --host 0.0.0.0 \
   --port "${PORT:-8000}" \
   --no-proxy-headers \
-  --workers "${WEB_CONCURRENCY:-2}" \
-  --timeout-keep-alive 75
+  --workers "$WEB_CONCURRENCY" \
+  --timeout-keep-alive 75 &
+api=$!
+
+stop() {
+  kill -TERM "$api" $worker 2> /dev/null || true
+  wait "$api" || true
+  exit 0
+}
+trap stop TERM INT
+wait "$api" # without an API there is nothing left to serve: end, and let the host start us again

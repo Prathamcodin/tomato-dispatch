@@ -7,7 +7,7 @@
   dispatch/   queue-driven worker: nearest rider, 30 s offers, timeouts, surge, batching
   tracking/   realtime gateway (SSE) and the ETA model
   support/    AI support (Claude tool calls) and delay classification
-  ops/        admin views; eval/ the graders' test hook
+  ops/        admin views and the public live map (test mode); eval/ the graders' test hook
 """
 
 import asyncio
@@ -33,6 +33,7 @@ from app.core.middleware import BodyLimitMiddleware, RequestContextMiddleware
 from app.core.redis import close_redis, get_redis, init_redis
 from app.dispatch.worker import run_worker
 from app.eval.router import router as eval_router
+from app.ops.live import router as live_router
 from app.ops.router import router as ops_router
 from app.orders.router import router as orders_router
 from app.payments.router import router as payments_router
@@ -111,6 +112,7 @@ def create_app() -> FastAPI:
         docs_url="/docs",
         redoc_url="/redoc",
         openapi_url="/openapi.json",
+        strict_content_type=False,  # a JSON body without a content type is fine: there are no cookies to ride on
     )
     # The last one added is the outermost, so CORS headers are on every answer, errors included.
     app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)
@@ -133,15 +135,21 @@ def create_app() -> FastAPI:
     app.include_router(ops_router)
     if settings.eval_mode:
         app.include_router(eval_router)
+        app.include_router(live_router)
 
     @app.get("/", include_in_schema=False)
     async def root() -> dict:
-        return {"name": "Tomato Dispatch API", "version": __version__, "docs": "/docs", "ops_map": "/ops", "health": "/healthz"}
+        return {"name": "Tomato Dispatch API", "version": __version__, "docs": "/docs", "ops_map": "/ops", "health": "/healthz",
+                **({"live_map": "/live"} if settings.eval_mode else {})}  # fmt: skip
 
     @app.get("/ops", include_in_schema=False)
     async def ops_map() -> FileResponse:
         """Live dispatch map for admins (the data endpoints it calls need an admin token)."""
         return FileResponse(OPS_FILES / "ops.html", media_type="text/html", headers={"Content-Security-Policy": OPS_POLICY})
+
+    if settings.eval_mode:
+        # The same page without a login; map.js sees the address and asks /api/live/map instead.
+        app.get("/live", include_in_schema=False)(ops_map)
 
     @app.get("/ops/map.js", include_in_schema=False)
     async def ops_map_script() -> FileResponse:

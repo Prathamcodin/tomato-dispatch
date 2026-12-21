@@ -1,6 +1,8 @@
 // The live dispatch map. Everything shown here comes from the API and some of it was typed by strangers (riders
 // choose their own names), and this page holds an admin's token. So data is only ever put on the page as text:
 // no innerHTML, and tooltips are elements, never strings (the map library would read a string as HTML).
+//
+// /live is the same page for everybody: no login, only test riders and orders, no names (app/ops/live.py).
 
 const $ = (id) => document.getElementById(id);
 
@@ -12,14 +14,16 @@ function label(...lines) {
 
 // ---------- signing in ----------
 
-let token = sessionStorage.getItem("tomato_ops_token") || "";
+const isPublic = location.pathname.startsWith("/live");
+if (isPublic) $("sub").textContent = "Refreshes every 2 seconds. Test riders and orders only.";
+let token = isPublic ? "" : sessionStorage.getItem("tomato_ops_token") || "";
 const loginForm = $("login");
 const showError = (text) => { $("err").textContent = text; };
 
 function signedIn(newToken) {
   token = newToken;
-  sessionStorage.setItem("tomato_ops_token", token);
-  loginForm.style.display = token ? "none" : "block";
+  if (!isPublic) sessionStorage.setItem("tomato_ops_token", token);
+  loginForm.style.display = token || isPublic ? "none" : "block";
 }
 signedIn(token);
 
@@ -35,7 +39,7 @@ loginForm.onsubmit = async (event) => {
 };
 
 async function api(path) {
-  const r = await fetch(path, { headers: { Authorization: "Bearer " + token } });
+  const r = await fetch(path, isPublic ? {} : { headers: { Authorization: "Bearer " + token } });
   if (r.status === 401) signedIn("");
   if (!r.ok) throw new Error((await r.json()).error?.message || r.statusText);
   return r.json();
@@ -98,16 +102,22 @@ function showOrders(orders, riders) {
   }
 }
 
+async function load() {
+  if (isPublic) return api("/api/live/map");
+  const [numbers, { riders }, { orders }] = await Promise.all([api("/api/ops/overview"), api("/api/ops/riders"), api("/api/ops/orders")]);
+  return { numbers, riders, orders };
+}
+
 async function tick() {
-  if (!token) return;
+  if (!token && !isPublic) return;
   try {
-    const [ov, rd, od] = await Promise.all([api("/api/ops/overview"), api("/api/ops/riders"), api("/api/ops/orders")]);
-    showError("");
-    showNumbers(ov);
-    showRiders(rd.riders);
-    showOrders(od.orders, rd.riders);
-    if (!centered && rd.riders.length) {
-      map.fitBounds(L.latLngBounds(rd.riders.map((r) => [r.lat, r.lng])).pad(0.2));
+    const { numbers, riders, orders } = await load();
+    showError(isPublic && !riders.length ? "Nobody is riding right now. Run scripts/simulate.py to see it live." : "");
+    showNumbers(numbers);
+    showRiders(riders);
+    showOrders(orders, riders);
+    if (!centered && riders.length) {
+      map.fitBounds(L.latLngBounds(riders.map((r) => [r.lat, r.lng])).pad(0.2));
       centered = true;
     }
   } catch (e) {

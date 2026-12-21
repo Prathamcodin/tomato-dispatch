@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.db import get_session, session_factory
+from app.core.db import get_read_session, get_session, session_factory
 from app.core.errors import BadRequest, Conflict, NotFound, Unauthorized
 from app.core.ratelimit import rate_limit, take_token
 from app.core.security import Principal, create_token, current_principal, hash_password, verify_password
@@ -58,7 +58,7 @@ async def register(
 )
 async def login(
     body: LoginIn,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
     _: None = Depends(rate_limit("login", capacity=20, per_minute=20, by="ip")),
 ) -> dict:
     # Per account as well, so guessing one password from many addresses does not help.
@@ -71,7 +71,7 @@ async def login(
 
 
 @router.get("/me", response_model=MeOut, summary="Who am I")
-async def me(principal: Principal = Depends(current_principal), session: AsyncSession = Depends(get_session)) -> dict:
+async def me(principal: Principal = Depends(current_principal), session: AsyncSession = Depends(get_read_session)) -> dict:
     user = await session.get(User, principal.id)
     if user is None:
         raise NotFound("User not found", code="USER_NOT_FOUND")

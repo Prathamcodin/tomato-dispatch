@@ -11,12 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
 from app.core.config import settings
-from app.core.db import get_session
+from app.core.db import get_read_session, get_session
 from app.core.redis import get_redis
 from app.core.security import Principal, require_roles
 from app.core.time import utcnow
-from app.dispatch import queue, scoring
-from app.dispatch.engine import free_riders, orders_waiting_near
+from app.dispatch import queue, scoring, timing
+from app.dispatch.engine import free_riders, orders_waiting_near, reach_km
 from app.dispatch.route import ACTIVE
 from app.models import Offer, Order, OrderEvent, Rider
 from app.orders import service as orders
@@ -31,7 +31,7 @@ admin_only = require_roles("admin")
 
 
 @router.get("/overview", summary="Live numbers for the last 24 hours: orders, offers, riders, dispatch queue")
-async def overview(_: Principal = Depends(admin_only), session: AsyncSession = Depends(get_session)) -> dict:
+async def overview(_: Principal = Depends(admin_only), session: AsyncSession = Depends(get_read_session)) -> dict:
     redis = get_redis()
     since = utcnow() - timedelta(hours=24)  # so this stays quick however long the history gets
     recent_orders, recent_offers = Order.created_at > since, Offer.created_at > since
@@ -100,7 +100,7 @@ async def delays(
     delivered_hours: int = Query(default=24, ge=0, le=168, description="How far back to look for late deliveries"),
     limit: int = Query(default=200, ge=1, le=1000, description="The most orders to look at, open and delivered each"),
     _: Principal = Depends(admin_only),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     """`orders` are the open ones, to act on. The one promised earliest comes first, and orders still waiting for their
     payment come last: nobody is cooking those. `delivered_late` holds the late deliveries of the last hours, newest
@@ -121,8 +121,16 @@ async def delays(
     }
 
 
+@router.get("/dispatch", summary="How fast is dispatch? READY to first offer, stage by stage")
+async def dispatch_speed(_: Principal = Depends(admin_only)) -> dict:
+    """Milliseconds over the last thousand orders that found somebody free at once. The stages are explained in
+    app/dispatch/timing.py; the one with the largest p95 is where to look first."""
+    redis = get_redis()
+    return {**await timing.summary(redis), "queue": await queue.stats(redis)}
+
+
 @router.get("/riders", summary="Online riders with position and load (for a live map)")
-async def riders(_: Principal = Depends(admin_only), session: AsyncSession = Depends(get_session)) -> dict:
+async def riders(_: Principal = Depends(admin_only), session: AsyncSession = Depends(get_read_session)) -> dict:
     redis = get_redis()
     cutoff = time.time() - settings.rider_offline_after_seconds
     online_ids = await redis.zrangebyscore(keys.RIDERS_SEEN, cutoff, "+inf")
@@ -147,7 +155,7 @@ async def riders(_: Principal = Depends(admin_only), session: AsyncSession = Dep
 async def active_orders(
     limit: int = Query(default=500, ge=1, le=2000),
     _: Principal = Depends(admin_only),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     rows = await session.scalars(
         select(Order).where(Order.status.in_(("PLACED", "ACCEPTED", "READY", "PICKED_UP"))).order_by(Order.created_at.desc()).limit(limit)
@@ -161,6 +169,7 @@ async def active_orders(
                 "rider_id": str(o.rider_id) if o.rider_id else None,
                 "ready_at": o.ready_at,
                 "has_open_offer": o.id in offered,
+                "reach_km": o.reach_km or reach_km("normal"),  # riders up to here can get it
                 "fleet": o.fleet,
                 "pickup": {"lat": o.pickup_lat, "lng": o.pickup_lng},
                 "dropoff": {"lat": o.dropoff_lat, "lng": o.dropoff_lng},
@@ -175,7 +184,7 @@ async def surge(
     lat: float = Query(ge=-85, le=85),
     lng: float = Query(ge=-180, le=180),
     _: Principal = Depends(admin_only),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     """Counted exactly as the dispatcher counts it, for riders and orders of every fleet."""
     nearby = await nearby_online_riders(get_redis(), lat, lng, scoring.SURGE_AREA_KM)

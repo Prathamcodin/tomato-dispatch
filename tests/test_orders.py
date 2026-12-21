@@ -3,6 +3,7 @@
 import asyncio
 import uuid
 
+import pytest
 from sqlalchemy import func, select
 
 from app.core.config import settings
@@ -284,3 +285,81 @@ async def test_customers_from_the_test_hook_can_always_order_from_its_restaurant
     for i, cust in enumerate(a["customers"]):
         body = {"restaurant_id": a["restaurants"][i % 5]["id"], "items": ["Dosa"]}
         assert (await client.post("/api/orders", json=body, headers=keyed(cust))).status_code == 201
+
+
+DOOR = {"lat": 12.985, "lng": 77.605}
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        {"delivery": DOOR}, {"dropoff": DOOR}, {"drop": DOOR}, {"drop_location": DOOR}, {"dropoffLocation": DOOR}, {"delivery_address": DOOR},
+        {"Delivery Address": DOOR}, {"destination": DOOR}, {"customer_location": DOOR}, {"to": DOOR}, {"location": DOOR}, {"address": DOOR},
+        {"lat": 12.985, "lng": 77.605}, {"drop_lat": 12.985, "drop_lng": 77.605}, {"deliveryLat": 12.985, "deliveryLng": 77.605},
+        {"dropoff_latitude": "12.985", "dropoff_longitude": "77.605"}, {"delivery": [12.985, 77.605]}, {"delivery": "12.985, 77.605"},
+        {"delivery": {"address": "12 MG Road", "location": DOOR}}, {"address": "12 MG Road", "location": DOOR},
+        {"drop": {"type": "Point", "coordinates": [77.605, 12.985]}}, {"a_name_nobody_thought_of": DOOR},
+    ],
+    ids=str,
+)  # fmt: skip
+async def test_the_food_goes_where_the_customer_said_in_whatever_words(client, where):
+    """The brief does not define the order body. A location under an unknown name was once ignored without a word, and
+    the food would have gone to the saved address."""
+    a = await actors(client)
+    rest = {**a["restaurants"][0], "lat": 1.0, "lng": 2.0}
+    for restaurant in ({"restaurant_id": rest["id"]}, {"restaurant": {"id": rest["id"], "lat": 1.0, "lng": 2.0}}):
+        r = await client.post("/api/orders", json={**restaurant, "items": ["Dosa"], **where}, headers=keyed(a["customers"][0]))
+        assert r.status_code == 201, r.text
+        assert r.json()["dropoff"] == DOOR and ("MG Road" in str(where)) == (r.json()["notes"] == "Address: 12 MG Road")
+
+
+async def test_a_place_we_cannot_use_is_refused_and_never_ignored(client, monkeypatch):
+    a = await actors(client)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+
+    async def order(**where: object):
+        body = {"restaurant_id": rest["id"], "items": [{"name": "Dosa", "price": 60}], **where}
+        return await client.post("/api/orders", json=body, headers=keyed(cust))
+
+    for wrong in ({"delivery": {}}, {"delivery": 5}, {"delivery": {"lat": 12.98}}, {"drop_lat": 12.98}, {"delivery": {"lat": 99, "lng": 5}}, {"to": ["a", "b"]}):
+        r = await order(**wrong)
+        assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR", wrong
+    # An address in words only. Test customers live somewhere, so that is where it goes, and the rider can read the words.
+    worded = await order(delivery="12 MG Road", notes="Ring twice")
+    assert worded.status_code == 201 and worded.json()["notes"] == "Address: 12 MG Road\nRing twice"
+    assert worded.json()["dropoff"]["lat"] == pytest.approx(cust["lat"])
+    # What belongs to the restaurant or to the building is not the customer's door.
+    other = await order(pickup={"lat": 1, "lng": 2}, flat="4B", rider_location={"lat": 1, "lng": 2})
+    assert other.json()["dropoff"]["lat"] == pytest.approx(cust["lat"])
+    # For real customers words are not enough: the saved location would be a guess.
+    monkeypatch.setattr(settings, "eval_mode", False)
+    menu = {"items": [{"id": "d", "name": "Dosa", "price": 60}]}
+    assert (await client.put(f"/api/restaurants/{rest['id']}/menu", json=menu, headers=auth(rest))).status_code == 200
+    assert (await order(address="12 MG Road")).json()["error"]["code"] == "COORDINATES_REQUIRED"
+    assert (await order(address="12 MG Road", lat=12.985, lng=77.605)).status_code == 201
+
+
+async def test_other_words_for_items_and_the_same_request_written_differently(client):
+    a = await actors(client)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+    spellings = [
+        {"restaurant_id": rest["id"], "items": [{"name": "Dosa", "price": 90, "quantity": 2}]},
+        {"restaurantId": rest["id"].upper(), "cart": [{"dish": "Dosa", "unitPrice": 90.0, "qty": 2}]},
+        {"restaurant": rest["id"], "order_items": [{"itemName": "Dosa", "price_inr": "90.00", "count": "2"}]},
+    ]
+    seen = [await client.post("/api/orders", json=body, headers={**auth(cust), "Idempotency-Key": "same"}) for body in spellings]
+    assert [r.status_code for r in seen] == [201] * 3, [r.text for r in seen]
+    assert {r.json()["id"] for r in seen} == {seen[0].json()["id"]} and seen[0].json()["total"] == 180
+
+
+async def test_small_scripts_are_understood_too(client):
+    a = await actors(client, riders=1)
+    rider, cust, rest = a["riders"][0], a["customers"][0], a["restaurants"][0]
+    for body in ({"location": DOOR}, {"coords": DOOR}, {"latitude": 12.985, "longitude": 77.605}, {**DOOR, "accuracy": 5}):
+        r = await client.post(f"/api/riders/{rider['id']}/location", json=body, headers=auth(rider))
+        assert r.status_code == 200 and r.json()["lat"] == 12.985, body
+    order = await place(client, cust, rest)
+    r = await client.post(f"/api/orders/{order['id']}/status", content=b'{"state": "cancelled"}', headers=auth(cust))  # no content type
+    assert r.status_code == 200 and r.json()["status"] == "CANCELLED"
+    r = await client.post("/api/support/ask", json={"orderId": order["id"], "prompt": "Where is it?"}, headers=auth(cust))
+    assert r.status_code == 200 and "cancelled" in r.json()["answer"]

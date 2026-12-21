@@ -142,7 +142,9 @@ class Order(Base):
 
     dispatch_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     last_dispatch_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    batched_with: Mapped[uuid.UUID | None] = mapped_column()
+    # How far from the restaurant the last search for a rider went (further in a surge). Everybody who matches riders
+    # and waiting orders goes by this, so they cannot disagree about who is in range (engine.in_reach).
+    reach_km: Mapped[float | None] = mapped_column(Float)
 
     @hybrid_property
     def refund_due(self) -> Decimal:

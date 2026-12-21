@@ -34,11 +34,12 @@ def an_admin() -> dict:
     return {"token": create_token(uuid.uuid4(), "admin")}
 
 
-async def actors(c: httpx.AsyncClient, riders: int = 0, restaurants: int = 1, customers: int = 1, capacity: int = 2) -> dict:
-    r = await c.post(
-        "/api/eval/actors",
-        json={"riders": riders, "restaurants": restaurants, "customers": customers, "near": NEAR, "rider_capacity": capacity},
-    )
+async def actors(
+    c: httpx.AsyncClient, riders: int = 0, restaurants: int = 1, customers: int = 1, capacity: int = 2, online: bool = False
+) -> dict:
+    """Unlike the hook by itself, riders are offline until the test pings for them: each test says who is around."""
+    body = {"riders": riders, "restaurants": restaurants, "customers": customers, "near": NEAR, "rider_capacity": capacity, "online": online}
+    r = await c.post("/api/eval/actors", json=body)
     assert r.status_code == 200, r.text
     return r.json()
 

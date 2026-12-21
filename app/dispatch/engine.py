@@ -33,19 +33,21 @@ from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.db import session_factory
+from app.core.db import worker_session_factory
 from app.core.geo import haversine_km
 from app.core.redis import get_redis
 from app.core.time import iso, to_epoch, utcnow
-from app.dispatch import scoring
+from app.dispatch import scoring, timing
 from app.dispatch.route import ACTIVE
+from app.dispatch.timing import Stopwatch
 from app.models import TAKEN_BACK, Offer, Order, OrderEvent, Rider
 from app.riders.locations import NearbyRider, nearby_online_riders
-from app.tracking.state import get_rider_location, publish_order_event, publish_rider_event
+from app.tracking.state import get_rider_location, order_state, publish_order_event, publish_rider_event
 
 log = logging.getLogger("tomato.dispatch")
 
 STEP_BACK_SECONDS = 0.25
+SLOW_FIRST_OFFER_MS = 1000
 MAX_ORDERS_PER_WAKE = 10
 
 
@@ -59,6 +61,8 @@ class DispatchResult:
     surge: dict | None = None
     attempt: int = 0
     offer: dict = field(default_factory=dict)
+    state: dict | None = None  # the order's, for the people who follow it
+    ready_at: float | None = None
 
 
 def _state(order: Order) -> dict:
@@ -90,6 +94,16 @@ def _waiting_near(lat: float, lng: float, km: float, fleet: str | None) -> tuple
         Order.pickup_lng.between(lng - dlng, lng + dlng),
         _fits(Order.fleet, fleet),
     )
+
+
+def reach_km(surge_level: str) -> float:
+    """How far from the restaurant a rider may be for an order: 8 km, and half as much again in a surge."""
+    return settings.dispatch_radius_km * (scoring.SURGE_RADIUS_FACTOR if surge_level == "surge" else 1.0)
+
+
+def in_reach(order: Order, distance_km: float) -> bool:
+    """May this waiting order have a rider who is that far away? By the same radius as its own last search."""
+    return distance_km <= (order.reach_km or reach_km("normal"))
 
 
 def _has_open_offer():
@@ -200,17 +214,17 @@ class Choice:
 
 
 async def _choose_rider(
-    session: AsyncSession, order: Order, nearby: list[NearbyRider], searched_km: float, everyone: bool
+    session: AsyncSession, order: Order, nearby: list[NearbyRider], searched_km: float, everyone: bool, watch: Stopwatch
 ) -> Choice | None:
     """The best rider among `nearby`, locked. None means: look further out before deciding."""
     free = await free_riders(session, [r.id for r in nearby], order.fleet) if nearby else {}
     demand = await orders_waiting_near(session, order.pickup_lat, order.pickup_lng, scoring.SURGE_AREA_KM, order.fleet)
     supply = sum(r.id in free and r.distance_km <= scoring.SURGE_AREA_KM for r in nearby)
     surge = scoring.surge_level(demand, supply)
-    radius = settings.dispatch_radius_km * (scoring.SURGE_RADIUS_FACTOR if surge.level == "surge" else 1.0)
+    order.reach_km = reach_km(surge.level)
 
     asked = set(await session.scalars(select(Offer.rider_id).where(Offer.order_id == order.id, _let_go())))
-    usable = [r for r in nearby if r.id in free and r.id not in asked and r.distance_km <= radius]
+    usable = [r for r in nearby if r.id in free and r.id not in asked and in_reach(order, r.distance_km)]
     carried = await _carried(session, [r.id for r in usable if free[r.id].busy])
     view = _state(order)
     ranked = sorted(
@@ -218,14 +232,16 @@ async def _choose_rider(
             (scoring.score_candidate(str(r.id), (r.lat, r.lng), r.distance_km, carried.get(r.id, []), view, surge), r)
             for r in usable
         ),
-        key=lambda pair: pair[0].score,
+        key=lambda pair: (pair[1].at_start, pair[0].score),  # test riders who never pinged only if nobody else can
     )
+    watch.lap("scoring")
     # A rider we have not looked at is at least `searched_km` away, so cannot score below this.
     horizon = math.inf if everyone else searched_km - scoring.BATCH_BONUS_KM[surge.level]
     for candidate, rider in ranked:
-        if candidate.score > horizon:
+        if candidate.score > horizon or (rider.at_start and not everyone):
             return None
         if await _lock_if_free(session, rider.id):
+            watch.lap("reservation")
             return Choice(candidate, rider, carried.get(rider.id, []), surge, free[rider.id].fleet)
     return Choice(None, None, [], surge) if everyone else None
 
@@ -243,7 +259,7 @@ async def _needier_order(session: AsyncSession, order: Order, choice: Choice) ->
     rider, now = choice.rider, time.time()
     rows = await session.scalars(
         select(Order)
-        .where(*_waiting_near(rider.lat, rider.lng, settings.dispatch_radius_km, choice.fleet), Order.id != order.id)
+        .where(*_waiting_near(rider.lat, rider.lng, reach_km("surge"), choice.fleet), Order.id != order.id)
         .where(Order.dispatch_attempts > 0, ~_has_open_offer(), ~_asked_lately(rider.id))
         .order_by(Order.ready_at)
         .limit(100)
@@ -251,7 +267,7 @@ async def _needier_order(session: AsyncSession, order: Order, choice: Choice) ->
     best: tuple[float, Order, scoring.Candidate] | None = None
     for other in rows:
         distance = haversine_km(rider.lat, rider.lng, other.pickup_lat, other.pickup_lng)
-        if distance > settings.dispatch_radius_km:
+        if not in_reach(other, distance):
             continue
         candidate = scoring.score_candidate(
             str(rider.id), (rider.lat, rider.lng), distance, choice.carried, _state(other), choice.surge
@@ -278,16 +294,16 @@ async def work_for(rider_id: uuid.UUID) -> tuple[int, list[uuid.UUID]]:
     if location is None or not location["online"]:
         return 0, []
     lat, lng, now = location["lat"], location["lng"], time.time()
-    async with session_factory()() as session:
+    async with worker_session_factory()() as session:
         fleet = await session.scalar(select(Rider.fleet).where(Rider.id == rider_id))
         waiting = await session.scalars(
             select(Order)
-            .where(*_waiting_near(lat, lng, settings.dispatch_radius_km, fleet), ~_has_open_offer(), ~_asked_lately(rider_id))
+            .where(*_waiting_near(lat, lng, reach_km("surge"), fleet), ~_has_open_offer(), ~_asked_lately(rider_id))
             .order_by(Order.ready_at)
             .limit(100)
         )
         distances = {o: haversine_km(lat, lng, o.pickup_lat, o.pickup_lng) for o in waiting}
-        reachable = [o for o, distance in distances.items() if distance <= settings.dispatch_radius_km]
+        reachable = [o for o, distance in distances.items() if in_reach(o, distance)]
         if not reachable:  # nearly always
             return 0, []
         free = await free_riders(session, [rider_id], fleet)
@@ -299,29 +315,37 @@ async def work_for(rider_id: uuid.UUID) -> tuple[int, list[uuid.UUID]]:
 # ---------- one dispatch ----------
 
 
-async def dispatch_order(order_id: uuid.UUID) -> DispatchResult:
-    async with session_factory()() as session:
+async def dispatch_order(order_id: uuid.UUID, watch: Stopwatch | None = None) -> DispatchResult:
+    watch = watch or Stopwatch()
+    async with worker_session_factory()() as session:
         where = (await session.execute(select(Order.pickup_lat, Order.pickup_lng).where(Order.id == order_id))).one_or_none()
     if where is None:
         return DispatchResult("missing")
+    watch.lap("order_lookup")
 
     # Redis is asked before any lock is taken: no network call happens while rows are locked.
     redis = get_redis()
-    widest = settings.dispatch_radius_km * scoring.SURGE_RADIUS_FACTOR
+    widest = reach_km("surge")
     result: DispatchResult | None = None
     for radius in sorted({min(scoring.SURGE_AREA_KM, widest), widest}):
         nearby = await nearby_online_riders(redis, where.pickup_lat, where.pickup_lng, radius)
-        result = await _decide(order_id, nearby, radius, everyone=radius == widest)
+        watch.lap("riders_nearby")
+        result = await _decide(order_id, nearby, radius, everyone=radius == widest, watch=watch)
+        watch.lap("commit")
         if result is not None:
             break
     assert result is not None
-    await _announce(result, order_id)
+    await _announce(result, order_id, watch)
     return result
 
 
-async def _decide(order_id: uuid.UUID, nearby: list[NearbyRider], searched_km: float, *, everyone: bool) -> DispatchResult | None:
+async def _decide(
+    order_id: uuid.UUID, nearby: list[NearbyRider], searched_km: float, *, everyone: bool, watch: Stopwatch
+) -> DispatchResult | None:
     """One transaction: lock the order, choose, save the offer. None means: look further out."""
-    async with session_factory()() as session, session.begin():
+    async with worker_session_factory()() as session, session.begin():
+        await session.connection()
+        watch.lap("db_connection")
         order = await session.scalar(
             select(Order).where(Order.id == order_id).with_for_update(skip_locked=True, key_share=True)
         )
@@ -333,7 +357,7 @@ async def _decide(order_id: uuid.UUID, nearby: list[NearbyRider], searched_km: f
         if await session.scalar(select(Offer.id).where(Offer.order_id == order.id, Offer.status == "PENDING").limit(1)):
             return DispatchResult("already_offered")
 
-        choice = await _choose_rider(session, order, nearby, searched_km, everyone)
+        choice = await _choose_rider(session, order, nearby, searched_km, everyone, watch)
         if choice is None:
             return None
         surge = choice.surge.as_dict()
@@ -344,7 +368,7 @@ async def _decide(order_id: uuid.UUID, nearby: list[NearbyRider], searched_km: f
             delay = retry_delay(attempt, _waited(order, time.time()))
             if attempt & (attempt - 1) == 0:  # searches 1, 2, 4, 8, ...: enough history without flooding the table
                 session.add(OrderEvent(order_id=order.id, type="no_rider_available", data={"attempt": attempt, "surge": surge}))
-            return DispatchResult("no_rider", retry_in=delay, surge=surge, attempt=attempt)
+            return DispatchResult("no_rider", retry_in=delay, surge=surge, attempt=attempt, state=order_state(order))
 
         target, candidate = order, choice.candidate
         needier, other, other_candidate = await _needier_order(session, order, choice)
@@ -353,6 +377,8 @@ async def _decide(order_id: uuid.UUID, nearby: list[NearbyRider], searched_km: f
         order.dispatch_attempts, order.last_dispatch_at = attempt, utcnow()
         if other is not None and other_candidate is not None:
             target, candidate = other, other_candidate
+            if (other.reach_km or 0) > reach_km("normal"):  # it waits in an area of its own, and there it is a surge
+                surge = {"level": "surge"}
             target.dispatch_attempts += 1
             target.last_dispatch_at = utcnow()
 
@@ -368,7 +394,7 @@ async def _decide(order_id: uuid.UUID, nearby: list[NearbyRider], searched_km: f
                     distance_km=round(candidate.distance_km, 3),
                     score=round(candidate.score, 3),
                     batched=candidate.batched,
-                    surge_level=choice.surge.level,
+                    surge_level=surge["level"],
                     attempt=target.dispatch_attempts,
                 )
                 .returning(Offer.id, Offer.expires_at)
@@ -397,6 +423,8 @@ async def _decide(order_id: uuid.UUID, nearby: list[NearbyRider], searched_km: f
             retry_in=0.0 if needier else None,
             surge=surge,
             attempt=target.dispatch_attempts,
+            state=order_state(target),
+            ready_at=to_epoch(target.ready_at),
             offer={
                 "type": "offer",
                 "offer_id": str(row.id),
@@ -411,16 +439,23 @@ async def _decide(order_id: uuid.UUID, nearby: list[NearbyRider], searched_km: f
         )
 
 
-async def _announce(result: DispatchResult, order_id: uuid.UUID) -> None:
-    """After commit: tell the rider and the customer. Best effort, the state is already saved."""
+async def _announce(result: DispatchResult, order_id: uuid.UUID, watch: Stopwatch) -> None:
+    """After commit: tell the rider and the customer, and note how long it took. Best effort, the state is already saved."""
     redis = get_redis()
     try:
         if result.offer_id is not None and result.rider_id is not None:
+            first = result.outcome == "offered" and result.attempt == 1 and result.ready_at is not None
+            total_ms = watch.since_ready(result.ready_at) if first else 0.0
             await publish_rider_event(redis, result.rider_id, result.offer)
             if result.attempt == 1:
-                await publish_order_event(redis, result.order_id, "dispatch", extra={"dispatch": "offered_to_rider"})
+                await publish_order_event(redis, result.order_id, "dispatch", state=result.state, extra={"dispatch": "offered_to_rider"})
+            if first:
+                await timing.keep(redis, watch, total_ms)
+                if total_ms > SLOW_FIRST_OFFER_MS:
+                    slow = {"order_id": str(order_id), "total_ms": round(total_ms), "stages_ms": watch.rounded()}
+                    log.warning("slow first offer", extra={"data": slow})
         elif result.outcome == "no_rider" and result.attempt in (1, 4, 16):
-            await publish_order_event(redis, order_id, "dispatch", extra={"dispatch": "waiting_for_rider"})
+            await publish_order_event(redis, order_id, "dispatch", state=result.state, extra={"dispatch": "waiting_for_rider"})
     except Exception:
         log.warning("dispatch notification failed", exc_info=True)
     if result.outcome in ("offered", "no_rider", "gave_way"):
@@ -432,6 +467,7 @@ async def _announce(result: DispatchResult, order_id: uuid.UUID) -> None:
                     "outcome": result.outcome,
                     "rider_id": str(result.rider_id) if result.rider_id else None,
                     "attempt": result.attempt,
+                    "ms": watch.rounded(),
                 }
             },
         )

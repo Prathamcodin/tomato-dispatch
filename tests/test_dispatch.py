@@ -5,12 +5,14 @@ import random
 import time
 import uuid
 
+import pytest
 from sqlalchemy import delete, func, select, text, update
 
 from app.core import keys
 from app.core.db import session_factory
 from app.core.redis import get_redis
 from app.dispatch.engine import dispatch_order, retry_delay, work_for
+from app.dispatch.timing import STAGES
 from app.dispatch.worker import expire_offers, reconcile_once, run_job, run_worker
 from app.models import Offer, Order, OrderEvent, Rider
 from app.riders.locations import sweep_offline
@@ -478,3 +480,134 @@ async def test_an_order_that_waits_for_hours_does_not_keep_the_worker_busy(clien
     assert [(j.get("rider_id"), j["reason"]) for j in jobs] == [(rider["id"], "came_online")]
     await run_job(jobs[0])
     assert [o["order_id"] for o in await open_offers(client, rider)] == [order["id"]]
+
+
+async def test_a_grader_who_only_knows_the_given_point_gets_the_nearest_rider(client):
+    """The contract does not say where a restaurant is. It once was up to 2 km from the point that was asked for, and the
+    rider right there was passed over for one a kilometre away in half of the tries."""
+    near, km = {"lat": 28.6139, "lng": 77.2090}, 1 / 111.195
+    for _ in range(6):
+        a = (await client.post("/api/eval/actors", json={"riders": 2, "restaurants": 3, "customers": 1, "near": near, "rider_capacity": 2})).json()
+        here, further = a["riders"]
+        await ping(client, here, near["lat"] + 0.1 * km, near["lng"])
+        await ping(client, further, near["lat"] - 1.0 * km, near["lng"])
+        order = await ready_order(client, a["customers"][0], a["restaurants"][-1])
+        assert str((await dispatch_order(uuid.UUID(order["id"]))).rider_id) == here["id"]
+
+
+# ---------- who is in range: one answer for everybody
+
+KITCHEN, KM = (12.97, 77.59), 1 / 111.195
+
+
+async def orders_at_the_kitchen(client, a: dict, surge: bool) -> list[dict]:
+    """One order is calm; three that nobody is asked about, with no rider near, are a surge."""
+    await put_restaurant_at(a["restaurants"][0], *KITCHEN)
+    return [await ready_order(client, a["customers"][0], a["restaurants"][0], drop=KITCHEN) for _ in range(3 if surge else 1)]
+
+
+@pytest.mark.parametrize("surge", [False, True], ids=["normal", "surge"])
+@pytest.mark.parametrize("km", [7.9, 8.1, 11.9, 12.1])
+async def test_every_way_to_find_a_match_uses_the_same_radius(client, km, surge):
+    """8 km, and 12 in a surge. A rider at 9 km was once good enough for a search, but overlooked when they came online."""
+    a = await actors(client, riders=2, capacity=1)
+    searcher, sleeper = a["riders"]
+    orders = await orders_at_the_kitchen(client, a, surge)
+    expected = km < (12 if surge else 8)
+
+    # The rider is there already, and an order looks for one.
+    await ping(client, searcher, KITCHEN[0] + km * KM, KITCHEN[1])
+    result = await dispatch_order(uuid.UUID(orders[0]["id"]))
+    assert result.surge["level"] == ("surge" if surge else "normal")
+    assert bool(await open_offers(client, searcher)) == expected
+    # What the monitoring says agrees.
+    seen = (await client.get("/api/ops/orders", headers=auth(an_admin()))).json()["orders"]
+    assert (km <= next(o["reach_km"] for o in seen if o["id"] == orders[0]["id"])) == expected
+
+    # The orders looked in vain, and then a rider comes online there.
+    await sql("DELETE FROM offers")
+    await get_redis().flushdb()
+    for order in orders:
+        assert (await dispatch_order(uuid.UUID(order["id"]))).outcome == "no_rider"
+    await get_redis().delete(keys.DISPATCH_STREAM)
+    await ping(client, sleeper, KITCHEN[0] + km * KM, KITCHEN[1])
+    for _, job in await get_redis().xrange(keys.DISPATCH_STREAM):
+        await run_job(job)
+    assert bool(await open_offers(client, sleeper)) == expected
+
+
+@pytest.mark.parametrize("km", [11.9, 12.1])
+async def test_an_order_that_waited_in_a_surge_area_is_not_forgotten_for_a_new_one_next_door(client, km):
+    a = await actors(client, riders=1, restaurants=2, capacity=1)
+    cust, quiet, rider = a["customers"][0], a["restaurants"][1], a["riders"][0]
+    waiting = await orders_at_the_kitchen(client, a, surge=True)
+    await dispatch_order(uuid.UUID(waiting[0]["id"]))
+    await sql("UPDATE orders SET ready_at = now() - interval '3 minutes'")
+    there = (KITCHEN[0] + km * KM, KITCHEN[1])
+    await put_restaurant_at(quiet, *there)
+    await ping(client, rider, *there)
+    new = await ready_order(client, cust, quiet, drop=there)
+    result = await dispatch_order(uuid.UUID(new["id"]))
+    (offer,) = await open_offers(client, rider)
+    assert offer["order_id"] == (waiting[0]["id"] if km < 12 else new["id"])
+    assert result.surge["level"] == ("surge" if km < 12 else "normal")  # of the order that got the rider
+
+
+# ---------- how long does it take?
+
+
+async def test_every_stage_of_a_first_offer_is_measured(client, caplog):
+    a = await actors(client, riders=2)
+    rest, cust = a["restaurants"][0], a["customers"][0]
+    for rider in a["riders"]:
+        await ping(client, rider, rest["lat"], rest["lng"])
+    await get_redis().delete(keys.DISPATCH_STREAM)
+    for _ in range(3):
+        await ready_order(client, cust, rest)
+    jobs = [job for _, job in await get_redis().xrange(keys.DISPATCH_STREAM)]
+    jobs[2]["at"] = str(float(jobs[2]["at"]) - 5)  # this one lay on the queue for 5 s, and was READY before that
+    await sql("UPDATE orders SET ready_at = ready_at - interval '6 seconds' WHERE id = :id", id=uuid.UUID(jobs[2]["order_id"]))
+    for job in jobs:
+        await run_job(job)
+    speed = (await client.get("/api/ops/dispatch", headers=auth(an_admin()))).json()
+    assert speed["first_offers"] == 3 and speed["queue"]["stream_length"] >= 0
+    assert set(speed["stages_ms"]) == set(STAGES) and all(speed["stages_ms"].values())
+    slowest = {stage: values["max"] for stage, values in speed["stages_ms"].items()}
+    assert slowest["in_queue"] >= 5000 and 900 < slowest["enqueue"] < 2000 and slowest["scoring"] < 1000
+    assert speed["ready_to_first_offer_ms"]["p50"] < 1000 < speed["ready_to_first_offer_ms"]["max"]
+    (slow,) = [r for r in caplog.records if r.getMessage() == "slow first offer"]  # and the log says where the time went
+    assert slow.data["order_id"] == jobs[2]["order_id"] and slow.data["stages_ms"]["in_queue"] >= 5000
+    assert (await client.get("/api/ops/dispatch", headers=auth(cust))).status_code == 403
+
+
+# ---------- riders of the test hook
+
+
+async def test_riders_from_the_hook_can_be_asked_before_their_first_ping(client):
+    """They are created "near" a point. A test that relies on that gets an offer, and one that pings gets the rider it expects."""
+    a = await actors(client, riders=3, online=True)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+    status = (await client.get(f"/api/riders/{a['riders'][0]['id']}", headers=auth(a["riders"][0]))).json()
+    assert status["status"] == "online" and status["location"]["lat"] == pytest.approx(a["riders"][0]["lat"])
+    first = await ready_order(client, cust, rest)
+    result = await dispatch_order(uuid.UUID(first["id"]))
+    assert result.outcome == "offered"
+
+    # Whoever pings goes before those who never did, even from further away (and beyond the first circle we search).
+    pinged = next(r for r in a["riders"] if r["id"] != str(result.rider_id))
+    await ping(client, pinged, rest["lat"] + 6 * KM, rest["lng"])
+    await give(client, await ready_order(client, cust, rest), pinged)
+
+    # Silent for a minute: offline, like everybody else.
+    silent = [r["id"] for r in a["riders"] if r is not pinged]
+    await get_redis().zadd(keys.RIDERS_SEEN, {rider_id: time.time() - 61 for rider_id in silent})
+    assert sorted(await sweep_offline(get_redis())) == sorted(silent)
+    assert await get_redis().scard(keys.RIDERS_AT_START) == 0
+
+
+async def test_the_first_ping_of_a_rider_from_the_hook_counts_as_coming_online(client):
+    a = await actors(client, riders=1, online=True)
+    await get_redis().delete(keys.DISPATCH_STREAM)
+    for expected in (["came_online"], ["came_online"]):  # the second ping changes nothing
+        await ping(client, a["riders"][0], 12.97, 77.59)
+        assert [job["reason"] for _, job in await get_redis().xrange(keys.DISPATCH_STREAM)] == expected

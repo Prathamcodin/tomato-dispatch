@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
-from app.core.db import get_session, session_factory
+from app.core.db import get_read_session, get_session
 from app.core.errors import Forbidden, NotFound
 from app.core.ratelimit import rate_limit
 from app.core.redis import get_redis
@@ -50,7 +50,7 @@ def ensure_self(principal: Principal, rider_id: uuid.UUID) -> None:
 async def rider_status(
     rider_id: uuid.UUID,
     principal: Principal = Depends(current_principal),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     ensure_self(principal, rider_id)
     rider = await session.get(Rider, rider_id)
@@ -103,13 +103,9 @@ async def post_location(
 
 
 @router.get("/{rider_id}/offers", response_model=OffersOut, summary="Open offers for this rider", responses=ERRORS)
-async def list_offers(
-    rider_id: uuid.UUID,
-    principal: Principal = Depends(current_principal),
-    session: AsyncSession = Depends(get_session),
-) -> dict:
+async def list_offers(rider_id: uuid.UUID, principal: Principal = Depends(current_principal)) -> dict:
     ensure_self(principal, rider_id)
-    return {"offers": await offers.list_offers(session, rider_id)}
+    return {"offers": await offers.list_offers(rider_id)}
 
 
 @router.post(
@@ -163,7 +159,7 @@ async def rider_stream(
     rider_id: uuid.UUID,
     request: Request,
     principal: Principal = Depends(current_principal_stream),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
     _: None = Depends(rate_limit("streams", capacity=300, per_minute=600)),
 ) -> StreamingResponse:
     """Starts with the offers open right now, then everything that happens to this rider (`type`: offer |
@@ -179,8 +175,7 @@ async def rider_stream(
     async def stream():
         queue = hub.subscribe(channel, principal.id)  # first listen, then read what is open, so no offer falls in between
         try:
-            async with session_factory()() as fresh:
-                open_now = await offers.list_offers(fresh, rider_id)
+            open_now = await offers.list_offers(rider_id)
             yield "retry: 3000\n\n"
             yield sse_event({"type": "connected", "rider_id": str(rider_id), "offers": open_now})
             while not await request.is_disconnected():

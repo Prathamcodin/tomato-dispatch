@@ -101,9 +101,9 @@ async def test_manual_accept_restaurant_accepts_only_after_payment(client):
 async def test_unknown_order_and_bad_json(client):
     raw = webhook_body("00000000-0000-0000-0000-000000000000", 10)
     assert (await send_webhook(client, raw)).status_code == 404
-    junk = b"{not json"
-    r = await send_webhook(client, junk)
-    assert r.status_code == 400 and r.json()["error"]["code"] == "INVALID_PAYLOAD"
+    for junk in (b"{not json", b"[" * 100_000, b'{"id":' * 40_000 + b"1" + b"}" * 40_000, b'"text"', b"null"):
+        r = await send_webhook(client, junk)
+        assert r.status_code == 400 and r.json()["error"]["code"] == "INVALID_PAYLOAD", junk[:20]
 
 
 async def test_nonsense_never_crashes_the_webhook_and_never_pays(client):

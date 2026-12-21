@@ -1,5 +1,6 @@
 """What admins see: the live map, and which orders are late and why, before and after they are delivered."""
 
+import asyncio
 import random
 import re
 import uuid
@@ -8,7 +9,10 @@ from decimal import Decimal
 
 import pytest
 
+from app.core.config import settings
+from app.main import create_app
 from app.models import Order, OrderEvent
+from app.ops import live
 from app.support.delays import LABELS, classify
 from app.tracking.eta import promised_seconds
 from tests.helpers import actors, an_admin, auth, give, ping, place, ready_order, set_status, sql
@@ -197,3 +201,52 @@ def test_an_open_order_remembers_the_parts_that_are_over():
     report = classify(order, [], None, now=order.promised_at.timestamp() + 60)
     assert report["is_late"] and [(r["code"], r["severity"]) for r in report["reasons"]] == [("PAYMENT_PENDING", 2)]
     assert "25 min" in report["primary"]["detail"]
+
+
+# ---------- the public live map ----------
+
+
+async def test_anybody_can_watch_the_test_riders_but_learns_nothing_about_real_people(client):
+    live.latest.made_at = 0.0
+    a = await actors(client, riders=2)
+    rest, cust, rider = a["restaurants"][0], a["customers"][0], a["riders"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    order = await ready_order(client, cust, rest)
+    await give(client, order, rider)
+    await ready_order(client, cust, rest)
+
+    signup = {"email": "real@example.com", "password": "a-long-password-1", "name": "Real Person", "role": "rider"}
+    real = (await client.post("/api/auth/register", json=signup)).json()
+    me = (await client.get("/api/auth/me", headers={"Authorization": f"Bearer {real['access_token']}"})).json()
+    await ping(client, {"id": me["id"], "token": real["access_token"]}, 28.6, 77.2)
+
+    r = await client.get("/api/live/map")  # no login
+    body = r.json()
+    assert r.status_code == 200 and [x["active_orders"] for x in body["riders"]] == [1]
+    assert body["numbers"]["riders_online"] == 2 and len(body["orders"]) == 2
+    carried = next(o for o in body["orders"] if o["has_rider"])
+    assert carried["rider_id"] == body["riders"][0]["id"] == 1
+    secret = [order["id"], rider["id"], cust["id"], rest["id"], me["id"], "Real Person", "28.6", "refund"]
+    assert not [s for s in secret if s in r.text]
+
+    page = await client.get("/live")
+    assert page.status_code == 200 and "Content-Security-Policy" in page.headers
+    assert (await client.get("/api/ops/riders")).status_code == 401
+
+
+async def test_many_viewers_cost_one_look(client, monkeypatch):
+    live.latest.made_at, looks = 0.0, []
+
+    async def look(session):
+        looks.append(1)
+        return {"numbers": {}, "riders": [], "orders": []}
+
+    monkeypatch.setattr(live, "_look", look)
+    answers = await asyncio.gather(*(client.get("/api/live/map") for _ in range(20)))
+    assert {r.status_code for r in answers} == {200} and len(looks) == 1
+
+
+def test_no_live_map_outside_test_mode(monkeypatch):
+    monkeypatch.setattr(settings, "eval_mode", False)
+    paths = {route.path for route in create_app().routes if hasattr(route, "path")}
+    assert "/ops" in paths and not {"/live", "/api/live/map", "/api/eval/actors"} & paths

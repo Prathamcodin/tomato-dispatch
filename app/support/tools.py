@@ -3,6 +3,7 @@ to see: the model cannot name another order, so a prompt like "show me order X" 
 someone else's data. Every answer the model gives is built from these results."""
 
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.geo import haversine_km
 from app.core.redis import get_redis
 from app.core.time import iso, to_epoch
@@ -59,7 +61,21 @@ TOOL_DEFINITIONS = [
         "input_schema": EMPTY_SCHEMA,
         "strict": True,
     },
+    {
+        "name": "get_dispatch_history",
+        "description": "How the search for a rider went or is going: how many riders were asked, how many did not "
+        "answer in time or declined, whether one is deciding right now, and how long the food has been ready. "
+        "Use this for questions like 'why has no rider accepted?'.",
+        "input_schema": EMPTY_SCHEMA,
+        "strict": True,
+    },
 ]
+
+ORDER_ID = re.compile(r"\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b", re.I)
+
+
+def order_ids_in(question: str) -> list[str]:
+    return [found.lower() for found in ORDER_ID.findall(question)]
 
 
 @dataclass
@@ -99,6 +115,9 @@ class SupportTools:
         self.results[name] = handler()
         return self.results[name]
 
+    def names_another_order(self, question: str) -> bool:
+        return any(found != str(self.ctx.order.id) for found in order_ids_in(question))
+
     def facts(self) -> Facts:
         """What is really true about this order, to check an answer against."""
         order = self.ctx.order
@@ -128,6 +147,7 @@ class SupportTools:
             "items": [f"{i.get('quantity', 1)} x {i.get('name', 'item')}" for i in (o.items or [])],
             "total": float(o.total),
             "currency": o.currency,
+            "refund_due": float(o.refund_due),
             "times": {
                 "placed": iso(o.created_at),
                 "paid": iso(o.paid_at),
@@ -191,4 +211,36 @@ class SupportTools:
                 for r in report["reasons"]
             ],
             "note": None if report["reasons"] else "No delay causes found.",
+        }
+
+    def _get_dispatch_history(self) -> dict:
+        o, now = self.ctx.order, self.ctx.now
+        events: dict[str, list[OrderEvent]] = {}
+        for event in self.ctx.events:
+            events.setdefault(event.type, []).append(event)
+
+        def offers(*types: str) -> set[str]:
+            return {str(e.data.get("offer_id")) for t in types for e in events.get(t, []) if (e.data or {}).get("offer_id")}
+
+        def count(event_type: str) -> int:
+            return len(events.get(event_type, []))
+
+        made, answered = events.get("offer_created", []), offers("offer_expired", "offer_declined", "rider_assigned")
+        still_open = [
+            e for e in made
+            if str((e.data or {}).get("offer_id")) not in answered and now - to_epoch(e.created_at) < settings.offer_timeout_seconds
+        ]  # fmt: skip
+        ready, assigned = to_epoch(o.ready_at), to_epoch(o.assigned_at)
+        return {
+            "status": o.status,
+            "rider_assigned": o.rider_id is not None,
+            "offers_made": len(made),
+            "offers_timed_out": count("offer_expired"),
+            "offers_declined": count("offer_declined"),
+            "seconds_a_rider_has_to_answer": settings.offer_timeout_seconds,
+            "waiting_for_an_answer": o.status == "READY" and o.rider_id is None and bool(still_open),
+            "found_nobody_free_in_range": count("no_rider_available") > 0,  # only some of the searches are noted, so not a number
+            "taken_back_from_a_rider": count("rider_released"),
+            "minutes_since_ready": int((now - ready) // 60) if ready and o.status == "READY" else None,
+            "minutes_from_ready_to_assigned": int((assigned - ready) // 60) if ready and assigned else None,
         }

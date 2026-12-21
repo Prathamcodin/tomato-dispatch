@@ -29,11 +29,12 @@ from sqlalchemy import Row, or_, select, text
 
 from app.core import keys
 from app.core.config import settings
-from app.core.db import session_factory
+from app.core.db import worker_session_factory
 from app.core.redis import get_redis
 from app.dispatch import queue
 from app.dispatch.engine import DispatchResult, dispatch_order, work_for
 from app.dispatch.route import ACTIVE
+from app.dispatch.timing import Stopwatch
 from app.models import Order, OrderEvent
 from app.orders.service import cancel_unpaid
 from app.riders.locations import sweep_offline
@@ -67,10 +68,10 @@ def consumer_name() -> str:
     return f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
 
 
-async def _dispatch_and_follow_up(order_id: uuid.UUID) -> DispatchResult:
+async def _dispatch_and_follow_up(order_id: uuid.UUID, watch: Stopwatch | None = None) -> DispatchResult:
     redis = get_redis()
     try:
-        result = await dispatch_order(order_id)
+        result = await dispatch_order(order_id, watch)
     except Exception:
         log.exception("dispatch failed for %s; retrying shortly", order_id)
         result = DispatchResult("failed", retry_in=settings.dispatch_retry_seconds)
@@ -83,7 +84,7 @@ async def _dispatch_and_follow_up(order_id: uuid.UUID) -> DispatchResult:
 
 async def run_job(fields: dict) -> None:
     if "order_id" in fields:
-        await _dispatch_and_follow_up(uuid.UUID(fields["order_id"]))
+        await _dispatch_and_follow_up(uuid.UUID(fields["order_id"]), Stopwatch(float(fields["at"])))
         return
     rider_id = uuid.UUID(fields["rider_id"])
     slots, waiting = await work_for(rider_id)
@@ -153,7 +154,7 @@ async def delayed_loop(stop: asyncio.Event) -> None:
 async def expire_offers(condition: str, reason: str, params: dict | None = None) -> list:
     """Expire matching PENDING offers and send their orders back to dispatch. Returns the rows."""
     sql = text(EXPIRE_SQL.text.format(condition=condition))
-    async with session_factory()() as session:
+    async with worker_session_factory()() as session:
         async with session.begin():
             rows = (await session.execute(sql, {"reason": reason, **(params or {})})).all()
             for row in rows:
@@ -185,16 +186,26 @@ async def expiry_loop(stop: asyncio.Event) -> None:
         await _sleep(stop, 0.5)
 
 
-async def presence_loop(stop: asyncio.Event) -> None:
+async def presence_once() -> list[str]:
+    """Riders silent for 60 s: they get no more offers, the ones they have move on, and whoever is waiting for the food
+    they carry is told that we lost sight of them."""
     redis = get_redis()
+    gone = await sweep_offline(redis)
+    if gone:
+        await expire_offers("rider_id = ANY(:rider_ids)", "rider_offline", {"rider_ids": [uuid.UUID(r) for r in gone]})
+    for rider_id in gone:
+        await publish_ops_event(redis, {"type": "rider_offline", "rider_id": rider_id})
+        carried = await load_order_states(redis, sorted(await redis.smembers(keys.rider_orders(rider_id))))
+        for state in carried:
+            if state and state["rider_id"] == rider_id and state["status"] in ACTIVE:
+                await publish_order_event(redis, state["id"], "rider_offline", state=state)
+    return gone
+
+
+async def presence_loop(stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
-            gone = await sweep_offline(redis)
-            if gone:
-                ids = [uuid.UUID(r) for r in gone]
-                await expire_offers("rider_id = ANY(:rider_ids)", "rider_offline", {"rider_ids": ids})
-                for rider_id in gone:
-                    await publish_ops_event(redis, {"type": "rider_offline", "rider_id": rider_id})
+            await presence_once()
         except Exception as exc:
             await _trouble(stop, "presence sweep failed", exc)
         await _sleep(stop, 2)
@@ -224,7 +235,7 @@ async def reconcile_once() -> int:
     # Everything that changed since the last good run, finished orders included, however long Redis was away.
     # A minute of overlap covers changes that were being committed at the time.
     since = datetime.fromtimestamp(float(await redis.get(RECONCILED_AT) or started - 600) - 60, UTC)
-    async with session_factory()() as session:
+    async with worker_session_factory()() as session:
         forgotten = (await session.scalars(FORGOTTEN, {"quiet": settings.dispatch_retry_max_seconds + 5})).all()
         current = (
             await session.execute(
@@ -250,7 +261,7 @@ async def _repair_caches(current: Sequence[Row]) -> None:
     lost = {row.id for row, state in zip(current, cached, strict=True) if state is None and row.status not in TERMINAL}
     stale = {row.id for row, state in zip(current, cached, strict=True) if state and state["v"] < row.version}
     if lost or stale:
-        async with session_factory()() as session:
+        async with worker_session_factory()() as session:
             orders = (await session.scalars(select(Order).where(Order.id.in_(lost | stale)))).all()
         for order in orders:
             state = await save_order_state(redis, order)
