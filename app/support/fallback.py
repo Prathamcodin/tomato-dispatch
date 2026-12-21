@@ -16,17 +16,19 @@ TOPICS: list[tuple[str, re.Pattern[str]]] = [
     (topic, re.compile(pattern, re.I))
     for topic, pattern in (
         ("someone_else", r"\b(some(one|body) else|(an)?other (customer|person|user|people)|other (customers|people|users)|every(one|body)|"
-                         r"(friend|neighbou?r|brother|sister|roommate|colleague)'?s|all (the )?orders)\b"),
+                         r"(friend|neighbou?r|brother|sister|roommate|colleague)'?s|all (the )?orders|other orders)\b"),
         ("refund", r"\b(refund\w*|money back|paisa wapas)\b"),
         ("cancel", r"\bcancel\w*\b"),
-        ("payment", r"\b(pay|paid|payment|charged?|bill|total|cost|price|amount|how much)\b"),
+        ("payment", r"\b(pay|paid|payment|charged?|bill|total|cost|price|amount|how much(?! (longer|more|time)))\b"),
         ("finding_rider", rf"\b(no|any|find\w*|found|assign\w*|accept\w*|declin\w*|reject\w*|get|got)\b.*\b{RIDER}\b|"
-                          rf"\b{RIDER}\b.*\b(accept\w*|assign\w*|found|declin\w*|reject\w*|yet)\b"),
+                          rf"\b{RIDER}\b.*\b(accept\w*|assign\w*|found|declin\w*|reject\w*|yet)\b|"
+                          r"\b(any ?one|no ?one|nobody|some ?one)\b.*\b(accept\w*|pick\w* (it )?up|tak(e|ing) (it|my order))"),
         ("late", r"\b(late|delay\w*|slow|why|stuck|overdue|taking (so|too|very|this) long|so long|too long|kyu|kyun|kyon|der)\b"),
-        ("when", r"\b(when|how (long|soon|much longer|many (more )?min\w*)|eta|what time|minutes?|kab|kitni der)\b"),
+        ("when", r"\b(when|how (long|soon|much (longer|more|time)|many (more )?min\w*)|eta|what time|time left|minutes?|kab|kitni der)\b"),
         ("delivered", r"\b(delivered|arrived?|received?|here yet|reached|mila|pahunch\w*)\b"),
-        ("rider", rf"\b{RIDER}\b"),
+        ("rider", rf"\b{RIDER}\b|\bwho\b.*\bdeliver"),
         ("items", r"\b(items?|what did i order|what('s| is) in|which (food|dish\w*)|contents)\b"),
+        ("thanks", r"^\W*(thanks?( you)?|thank u|ty|ok(ay)?|great|cool|hi|hello|hey|namaste)\W*$"),
         ("where", r"\b(where\w*|status|track\w*|update|happening|going on|order|food|delivery|parcel|meal|kahan|kaha|kidhar|khana)\b"),
     )
 ]  # fmt: skip
@@ -165,7 +167,7 @@ def _payment(tools: SupportTools) -> str:
         "PAID": f"Your payment of {total} went through.",
         "UNDERPAID": f"Your payment did not cover the total of {total}.",
         "FAILED": f"Your payment of {total} did not go through.",
-        "REFUND_DUE": "Your payment went through, and we owe you money back.",
+        "REFUND_DUE": "Your payment went through.",
     }.get(order["payment_status"], f"The total is {total}, and we have not received the payment yet.")
 
 
@@ -188,12 +190,15 @@ def answer(question: str, tools: SupportTools) -> str:
 
     if topic == "someone_else":
         return _join("I can only talk about this one order, not about anybody else's.", where, _when(tools))
+    if topic == "thanks":
+        return _join("Happy to help!", where, _when(tools))
     if topic == "other":
         return _join("I can only help with this order's status and delivery.", where, _when(tools))
     if topic == "refund":
         return _join(_refund(tools), where)
     if topic == "payment":
-        return _join(_payment(tools), "" if status == "PLACED" else where)
+        owed = _refund(tools) if tools.run("get_order_status")["refund_due"] else ""
+        return _join(_payment(tools), owed, "" if status == "PLACED" else where)
     if topic == "cancel":
         if status in ("CANCELLED", "DELIVERED"):
             return where

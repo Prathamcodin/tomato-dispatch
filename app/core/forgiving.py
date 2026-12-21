@@ -5,13 +5,17 @@ The brief does not define the body of an order, so whoever calls us may write dr
 words that mean the same, and a latitude with a longitude is found however it is wrapped. Values are not forgiven:
 they are validated as strictly as ever.
 
-Above all, a place to deliver to is never ignored without a word: the food would go somewhere else.
+Above all, a place to deliver to is never ignored without a word: the food would go somewhere else. And nothing else is
+ever taken for one: two numbers are a place only under a name that says so. {"delivery_window": [12, 14]} is a time, and
+{"metadata": {"range": [12.98, 77.62]}} could be anything.
 """
 
 import re
 from typing import Any
 
 LAT, LNG = ("lat", "latitude", "y"), ("lng", "lon", "long", "longitude", "x")
+# Inside an object that is a place, these hold its coordinates: {"address": "...", "location": {"lat", "lng"}}.
+POINT_KEYS = ("location", "coords", "coordinates", "coordinate", "point", "position", "geo", "geometry", "latlng", "gps", "loc")
 
 
 def plain(name: object) -> str:
@@ -47,8 +51,10 @@ def _is_number(value: object) -> bool:
 
 
 def find_point(value: Any, depth: int = 3) -> dict[str, Any] | None:
-    """{"lat", "lng"} from whatever holds them: {"latitude", "longitude"}, {"address", "location": {...}}, [lat, lng],
-    "12.97, 77.59", GeoJSON (which has the longitude first). None if there is no such pair."""
+    """{"lat", "lng"} from a value that is a place: {"latitude", "longitude"}, {"address", "location": {...}}, [lat, lng],
+    "12.97, 77.59", GeoJSON (which has the longitude first). None if there is no such pair.
+
+    Only the value itself, and what it holds under POINT_KEYS, is looked at: never any other field inside it."""
     if isinstance(value, str):
         parts = value.split(",")
         return find_point(parts, 0) if len(parts) == 2 and all(_is_number(p) for p in parts) else None
@@ -67,8 +73,8 @@ def find_point(value: Any, depth: int = 3) -> dict[str, Any] | None:
     if lat is not None and lng is not None:
         return {"lat": lat, "lng": lng}
     if depth:
-        for item in value.values():
-            if isinstance(item, (dict, list)) and (point := find_point(item, depth - 1)):
+        for key, item in fields.items():
+            if key in POINT_KEYS and (point := find_point(item, depth - 1)):
                 return point
     return None
 
@@ -78,7 +84,7 @@ def find_text(value: Any) -> str | None:
     if isinstance(value, str):
         return value.strip() or None
     if isinstance(value, dict):
-        told = [item for key, item in value.items() if isinstance(item, str) and plain(key) != "type"]
-        lines = [item.strip() for item in told if item.strip() and not _is_number(item)]
+        told = [item for key, item in value.items() if isinstance(item, str) and plain(key) not in ("type", *POINT_KEYS)]
+        lines = [item.strip() for item in told if item.strip() and not _is_number(item) and find_point(item) is None]
         return ", ".join(lines) or None
     return None

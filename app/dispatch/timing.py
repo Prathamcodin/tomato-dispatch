@@ -4,7 +4,8 @@ Every dispatch carries a stopwatch. The results of the last thousand are kept in
 whichever process is asked for them (GET /api/ops/dispatch, and the simulator's report), and a first offer that took
 longer than a second is logged with its stages.
 
-  enqueue         the order was marked READY -> its job is on the queue
+  enqueue         the order was marked READY -> its job is on the queue     (only when that job found somebody)
+  waited          the order was marked READY -> the job that found somebody was queued   (all other first offers)
   in_queue        ... -> a worker starts on it
   order_lookup    ... -> the worker knows where the restaurant is
   riders_nearby   ... -> Redis has told us who is around
@@ -21,14 +22,28 @@ from redis.asyncio import Redis
 
 from app.core import keys
 
-STAGES = ("enqueue", "in_queue", "order_lookup", "riders_nearby", "db_connection", "scoring", "reservation", "commit")
+STAGES = ("enqueue", "waited", "in_queue", "order_lookup", "riders_nearby", "db_connection", "scoring", "reservation", "commit")
 KEPT = 1000
 
 
+# Why the search that made an offer ran. Only "ready" is the server's own speed: the order had just become READY. The
+# others say what the order had been waiting for: a rider to free up, an offer to run out or be declined, a retry.
+TRIGGERS = ("ready", "rider_free", "offer_expired", "offer_declined", "retry", "recovery", "other")
+QUEUE_REASONS = {
+    "ready": "ready", "retry": "retry", "offer_expired": "offer_expired", "offer_declined": "offer_declined",
+    "offer_closed": "offer_expired", "reclaimed": "recovery", "reconcile": "recovery", "taken_back": "recovery",
+}  # fmt: skip
+
+
+def trigger_of(reason: str | None, *, rider_job: bool = False) -> str:
+    return "rider_free" if rider_job else QUEUE_REASONS.get(reason or "", "other")
+
+
 class Stopwatch:
-    def __init__(self, queued_at: float | None = None) -> None:
+    def __init__(self, queued_at: float | None = None, trigger: str = "other") -> None:
         self.ms: dict[str, float] = {}
         self.queued_at = queued_at
+        self.trigger = trigger
         if queued_at is not None:
             self.ms["in_queue"] = max(0.0, time.time() - queued_at) * 1000
         self._last = time.perf_counter()
@@ -42,7 +57,7 @@ class Stopwatch:
     def since_ready(self, ready_at: float) -> float:
         """Milliseconds from READY until now."""
         if self.queued_at is not None:
-            self.ms["enqueue"] = max(0.0, self.queued_at - ready_at) * 1000
+            self.ms["enqueue" if self.trigger == "ready" else "waited"] = max(0.0, self.queued_at - ready_at) * 1000
         return max(0.0, time.time() - ready_at) * 1000
 
     def rounded(self) -> dict[str, float]:
@@ -51,7 +66,7 @@ class Stopwatch:
 
 async def keep(redis: Redis, watch: Stopwatch, total_ms: float) -> None:
     async with redis.pipeline(transaction=False) as pipe:
-        pipe.lpush(keys.DISPATCH_TIMINGS, json.dumps({"total": round(total_ms, 1), **watch.rounded()}))
+        pipe.lpush(keys.DISPATCH_TIMINGS, json.dumps({"total": round(total_ms, 1), "trigger": watch.trigger, **watch.rounded()}))
         pipe.ltrim(keys.DISPATCH_TIMINGS, 0, KEPT - 1)
         pipe.expire(keys.DISPATCH_TIMINGS, 24 * 3600)
         await pipe.execute()
@@ -65,10 +80,19 @@ def spread(values: list[float]) -> dict[str, float] | None:
 
 
 async def summary(redis: Redis) -> dict:
-    """Only orders for which somebody was free: the others waited for a rider, not for us."""
+    """The first offers of the last thousand orders. Those found by the search that started when the order became READY
+    measure us; the others also contain the wait for a rider, and are counted apart, by what ended the wait."""
     rows = [json.loads(row) for row in await redis.lrange(keys.DISPATCH_TIMINGS, 0, KEPT - 1)]
+    at_once = [row for row in rows if row.get("trigger", "ready") == "ready"]
+    later = [row for row in rows if row.get("trigger", "ready") != "ready"]
     return {
         "first_offers": len(rows),
-        "ready_to_first_offer_ms": spread([row["total"] for row in rows]),
-        "stages_ms": {stage: spread([row[stage] for row in rows if stage in row]) for stage in STAGES},
-    }
+        "found_at_once": len(at_once),
+        "ready_to_first_offer_ms": spread([row["total"] for row in at_once]),
+        "stages_ms": {stage: spread([row[stage] for row in at_once if stage in row]) for stage in STAGES if stage != "waited"},
+        "found_after_waiting": {
+            trigger: {"orders": len(found), "waited_ms": spread([row.get("waited", 0.0) for row in found]),
+                      "search_ms": spread([row["total"] - row.get("waited", 0.0) for row in found])}
+            for trigger in TRIGGERS if (found := [row for row in later if row.get("trigger") == trigger])
+        },
+    }  # fmt: skip

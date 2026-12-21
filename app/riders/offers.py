@@ -57,10 +57,11 @@ async def list_offers(rider_id: uuid.UUID) -> list[dict]:
     ]
 
 
-async def _close_offer(session: AsyncSession, offer_id: uuid.UUID, status: str, reason: str) -> bool:
+async def _close_offer(session: AsyncSession, offer_id: uuid.UUID, status: str, reason: str, *, in_time: bool = False) -> bool:
+    """in_time: only if its deadline has not passed (a rider's answer); the sweeper and cancellations close it anyway."""
     result = await session.execute(
         update(Offer)
-        .where(Offer.id == offer_id, Offer.status == "PENDING")
+        .where(Offer.id == offer_id, Offer.status == "PENDING", *([Offer.expires_at > func.clock_timestamp()] if in_time else []))
         .values(status=status, responded_at=func.clock_timestamp(), close_reason=reason)
         .returning(Offer.id)
     )
@@ -188,25 +189,33 @@ async def accept_offer(session: AsyncSession, rider_id: uuid.UUID, offer_id: uui
 
 
 async def decline_offer(session: AsyncSession, rider_id: uuid.UUID, offer_id: uuid.UUID) -> dict:
+    """Like the accept, a decline counts only inside the 30 s. Afterwards the offer has expired, whatever the rider says,
+    and the answer is the same 409 OFFER_EXPIRED an accept would get."""
     redis = get_redis()
+    late: Conflict | None = None
     async with session.begin():
-        offer = await session.get(Offer, offer_id)
+        offer = await session.get(Offer, offer_id, with_for_update={"key_share": True})
         if offer is None or offer.rider_id != rider_id:
             raise NotFound("No such offer for this rider", code="OFFER_NOT_FOUND")
-        if not await _close_offer(session, offer_id, "DECLINED", "declined_by_rider"):
-            raise Conflict(f"This offer is already {offer.status.lower()}", code="OFFER_NOT_AVAILABLE")
-        session.add(
-            OrderEvent(
-                order_id=offer.order_id,
-                type="offer_declined",
-                actor_role="rider",
-                actor_id=rider_id,
-                data={"offer_id": str(offer_id)},
-            )
-        )
         order_id = offer.order_id
+        if await _close_offer(session, offer_id, "DECLINED", "declined_by_rider", in_time=True):
+            event, reason = "offer_declined", "offer_declined"
+        elif offer.status == "PENDING":  # past its deadline, and the sweeper has not got to it yet: it expired now
+            await _close_offer(session, offer_id, "EXPIRED", "answered_after_deadline")
+            event, reason = "offer_expired", "offer_expired"
+            late = Conflict("This offer expired before it was declined", code="OFFER_EXPIRED",
+                            details={"offer_id": str(offer_id), "expired_at": offer.expires_at.isoformat()})  # fmt: skip
+        elif offer.status == "EXPIRED":
+            raise Conflict("This offer expired before it was declined", code="OFFER_EXPIRED",
+                           details={"offer_id": str(offer_id), "expired_at": offer.expires_at.isoformat()})  # fmt: skip
+        else:
+            raise Conflict(f"This offer is already {offer.status.lower()}", code="OFFER_NOT_AVAILABLE",
+                           details={"offer_id": str(offer_id), "offer_status": offer.status})  # fmt: skip
+        data = {"offer_id": str(offer_id)} | ({"reason": "answered_after_deadline"} if late else {})
+        session.add(OrderEvent(order_id=order_id, type=event, actor_role="rider", actor_id=rider_id, data=data))
     await run_after_commit(
-        "decline",
-        [lambda: queue.enqueue(redis, order_id, "offer_declined"), lambda: queue.wake_rider(redis, rider_id, "offer_declined")],
+        "decline", [lambda: queue.enqueue(redis, order_id, reason), lambda: queue.wake_rider(redis, rider_id, reason)]
     )
+    if late is not None:
+        raise late
     return {"offer_id": str(offer_id), "order_id": str(order_id), "status": "DECLINED"}

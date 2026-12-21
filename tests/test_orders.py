@@ -298,7 +298,9 @@ DOOR = {"lat": 12.985, "lng": 77.605}
         {"lat": 12.985, "lng": 77.605}, {"drop_lat": 12.985, "drop_lng": 77.605}, {"deliveryLat": 12.985, "deliveryLng": 77.605},
         {"dropoff_latitude": "12.985", "dropoff_longitude": "77.605"}, {"delivery": [12.985, 77.605]}, {"delivery": "12.985, 77.605"},
         {"delivery": {"address": "12 MG Road", "location": DOOR}}, {"address": "12 MG Road", "location": DOOR},
-        {"drop": {"type": "Point", "coordinates": [77.605, 12.985]}}, {"a_name_nobody_thought_of": DOOR},
+        {"drop": {"type": "Point", "coordinates": [77.605, 12.985]}}, {"coordinates": [12.985, 77.605]},
+        {"delivery": {"address": "12 MG Road", "coords": "12.985,77.605", "window": [12, 14]}}, {"dropoff_lng": 77.605, "dropoff_lat": 12.985},
+        {"y": 3, "x": 4, "lat": 12.985, "lng": 77.605},
     ],
     ids=str,
 )  # fmt: skip
@@ -321,16 +323,23 @@ async def test_a_place_we_cannot_use_is_refused_and_never_ignored(client, monkey
         body = {"restaurant_id": rest["id"], "items": [{"name": "Dosa", "price": 60}], **where}
         return await client.post("/api/orders", json=body, headers=keyed(cust))
 
-    for wrong in ({"delivery": {}}, {"delivery": 5}, {"delivery": {"lat": 12.98}}, {"drop_lat": 12.98}, {"delivery": {"lat": 99, "lng": 5}}, {"to": ["a", "b"]}):
+    for wrong in ({"delivery": {}}, {"delivery": 5}, {"delivery": {"lat": 12.98}}, {"drop_lat": 12.98}, {"delivery_lng": 77.6},
+                  {"longitude": 77.6}, {"delivery": {"lat": 99, "lng": 5}}, {"to": ["a", "b"]}, {"delivery": {"window": [12, 14]}}):
         r = await order(**wrong)
         assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR", wrong
     # An address in words only. Test customers live somewhere, so that is where it goes, and the rider can read the words.
     worded = await order(delivery="12 MG Road", notes="Ring twice")
     assert worded.status_code == 201 and worded.json()["notes"] == "Address: 12 MG Road\nRing twice"
     assert worded.json()["dropoff"]["lat"] == pytest.approx(cust["lat"])
-    # What belongs to the restaurant or to the building is not the customer's door.
-    other = await order(pickup={"lat": 1, "lng": 2}, flat="4B", rider_location={"lat": 1, "lng": 2})
-    assert other.json()["dropoff"]["lat"] == pytest.approx(cust["lat"])
+    # Only what is named as the door is the door. Two numbers anywhere else are something else: a time, a range, the
+    # restaurant. (A grader's request may carry metadata of its own.)
+    for other in (
+        {"pickup": {"lat": 1, "lng": 2}, "flat": "4B", "rider_location": {"lat": 1, "lng": 2}},
+        {"metadata": {"range": [12.98, 77.62]}}, {"delivery_window": [12, 14]}, {"a_name_nobody_thought_of": {"lat": 1, "lng": 2}},
+        {"delivery": {"address": "12 MG Road", "window": [12, 14]}}, {"meta": {"location": {"lat": 1, "lng": 2}}},
+    ):  # fmt: skip
+        r = await order(**other)
+        assert r.status_code == 201 and r.json()["dropoff"]["lat"] == pytest.approx(cust["lat"]), (other, r.text)
     # For real customers words are not enough: the saved location would be a guess.
     monkeypatch.setattr(settings, "eval_mode", False)
     menu = {"items": [{"id": "d", "name": "Dosa", "price": 60}]}

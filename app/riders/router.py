@@ -15,7 +15,7 @@ from app.core.redis import get_redis
 from app.core.security import Principal, current_principal, current_principal_stream
 from app.core.time import iso
 from app.dispatch.route import plan_route
-from app.models import Offer, Rider
+from app.models import Offer, Rider, still_open
 from app.orders.service import order_view
 from app.riders import locations, offers
 from app.schemas import (
@@ -57,7 +57,7 @@ async def rider_status(
     if rider is None:
         raise NotFound("Rider not found", code="RIDER_NOT_FOUND")
     open_offers = await session.scalar(
-        select(func.count()).select_from(Offer).where(Offer.rider_id == rider_id, Offer.status == "PENDING")
+        select(func.count()).select_from(Offer).where(Offer.rider_id == rider_id, still_open())
     )
     location = await get_rider_location(get_redis(), rider_id)
     stops = plan_route((location["lat"], location["lng"]), location["orders"]) if location else []

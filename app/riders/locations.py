@@ -36,7 +36,7 @@ local rider = ARGV[1]
 local lng = tonumber(ARGV[2])
 local lat = tonumber(ARGV[3])
 local now = tonumber(ARGV[4])
-local prev = redis.call('HMGET', KEYS[3], 'lat', 'lng', 'ts', 'speed_kmh', 'moved_at', 'ride_kmh')
+local prev = redis.call('HMGET', KEYS[3], 'lat', 'lng', 'ts', 'speed_kmh', 'moved_at', 'ride_kmh', 'anchor_lat', 'anchor_lng')
 local speed = tonumber(prev[4]) or 0
 local moved_at = tonumber(prev[5]) or now
 -- Their speed while riding, learned from the usual one. Waiting at a restaurant or a red light does not count: it says
@@ -50,9 +50,14 @@ if prev[1] and prev[3] then
     if observed <= 150 then speed = 0.3 * observed + 0.7 * speed end
     if observed >= 5 and observed <= 150 then ride = 0.3 * observed + 0.7 * ride end
   end
-  if dist >= 0.03 then moved_at = now end
-else
+end
+-- Has the rider moved? Measured from where they last stood, not from the last ping: at 14 km/h a ping every 5 s is only
+-- 20 m further on, and comparing each with the one before, a rider riding through town looked as if they stood still.
+-- GPS jitter, on the other hand, never adds up: it stays within a few metres of the anchor.
+local anchor_lat, anchor_lng = tonumber(prev[7]), tonumber(prev[8])
+if not anchor_lat or not anchor_lng or hav(anchor_lat, anchor_lng, lat, lng) >= 0.03 then
   moved_at = now
+  anchor_lat, anchor_lng = lat, lng
 end
 if ARGV[5] ~= '' then
   local reported = tonumber(ARGV[5])
@@ -64,7 +69,8 @@ if redis.call('SREM', KEYS[5], rider) == 1 then was_online = false end -- only p
 redis.call('GEOADD', KEYS[1], lng, lat, rider)
 redis.call('ZADD', KEYS[2], now, rider)
 redis.call('HSET', KEYS[3], 'lat', ARGV[3], 'lng', ARGV[2], 'ts', ARGV[4], 'speed_kmh', tostring(speed),
-  'heading', ARGV[6], 'moved_at', tostring(moved_at), 'ride_kmh', tostring(ride))
+  'heading', ARGV[6], 'moved_at', tostring(moved_at), 'ride_kmh', tostring(ride),
+  'anchor_lat', tostring(anchor_lat), 'anchor_lng', tostring(anchor_lng))
 redis.call('EXPIRE', KEYS[3], 86400)
 local came_online = 1
 if was_online then came_online = 0 end

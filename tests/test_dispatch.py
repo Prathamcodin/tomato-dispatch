@@ -1,12 +1,13 @@
 """Dispatch under concurrency (G1): the safety guarantees, tested with real races."""
 
 import asyncio
+import logging
 import random
 import time
 import uuid
 
 import pytest
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, false, func, select, text, update
 
 from app.core import keys
 from app.core.db import session_factory
@@ -571,13 +572,37 @@ async def test_every_stage_of_a_first_offer_is_measured(client, caplog):
         await run_job(job)
     speed = (await client.get("/api/ops/dispatch", headers=auth(an_admin()))).json()
     assert speed["first_offers"] == 3 and speed["queue"]["stream_length"] >= 0
-    assert set(speed["stages_ms"]) == set(STAGES) and all(speed["stages_ms"].values())
+    assert set(speed["stages_ms"]) == set(STAGES) - {"waited"} and all(speed["stages_ms"].values())
     slowest = {stage: values["max"] for stage, values in speed["stages_ms"].items()}
     assert slowest["in_queue"] >= 5000 and 900 < slowest["enqueue"] < 2000 and slowest["scoring"] < 1000
     assert speed["ready_to_first_offer_ms"]["p50"] < 1000 < speed["ready_to_first_offer_ms"]["max"]
     (slow,) = [r for r in caplog.records if r.getMessage() == "slow first offer"]  # and the log says where the time went
     assert slow.data["order_id"] == jobs[2]["order_id"] and slow.data["stages_ms"]["in_queue"] >= 5000
     assert (await client.get("/api/ops/dispatch", headers=auth(cust))).status_code == 403
+
+
+async def test_a_first_offer_after_waiting_for_a_rider_says_what_it_waited_for(client, caplog):
+    """A review found most "slow first offers" without a queue time: their offer came from a rider who freed up, and the
+    wait for that rider looked like time lost by the server. Now each first offer says what started its search."""
+    caplog.set_level(logging.INFO, logger="tomato.dispatch")
+    a = await actors(client, riders=1)
+    rest, cust, rider = a["restaurants"][0], a["customers"][0], a["riders"][0]
+    await get_redis().delete(keys.DISPATCH_STREAM)
+    order = await ready_order(client, cust, rest)
+    ((_, job),) = await get_redis().xrange(keys.DISPATCH_STREAM)
+    await run_job(job)  # nobody is around
+    await sql("UPDATE orders SET ready_at = ready_at - interval '20 seconds' WHERE id = :id", id=uuid.UUID(order["id"]))
+    await ping(client, rider, rest["lat"], rest["lng"])  # comes online: "this rider is free" goes on the queue
+    (wake,) = [job for _, job in await get_redis().xrange(keys.DISPATCH_STREAM) if "rider_id" in job]
+    await run_job(wake)
+    assert [o["order_id"] for o in await open_offers(client, rider)] == [order["id"]]
+    speed = (await client.get("/api/ops/dispatch", headers=auth(an_admin()))).json()
+    assert speed["first_offers"] == 1 and speed["found_at_once"] == 0 and speed["ready_to_first_offer_ms"] is None
+    waited = speed["found_after_waiting"]["rider_free"]
+    assert waited["orders"] == 1 and waited["waited_ms"]["max"] > 19_000 and waited["search_ms"]["max"] < 1000
+    assert not [r for r in caplog.records if r.getMessage() == "slow first offer"]  # the server was not slow
+    (logged,) = [r for r in caplog.records if r.getMessage() == "dispatch" and r.data["outcome"] == "offered"]
+    assert logged.data["trigger"] == "rider_free" and logged.data["ms"]["waited"] > 19_000
 
 
 # ---------- riders of the test hook
@@ -611,3 +636,69 @@ async def test_the_first_ping_of_a_rider_from_the_hook_counts_as_coming_online(c
     for expected in (["came_online"], ["came_online"]):  # the second ping changes nothing
         await ping(client, a["riders"][0], 12.97, 77.59)
         assert [job["reason"] for _, job in await get_redis().xrange(keys.DISPATCH_STREAM)] == expected
+
+
+# ---------- an expired offer is expired everywhere
+
+
+async def test_an_offer_past_its_deadline_is_gone_for_every_question_and_every_answer(client):
+    """The sweeper closes expired offers twice a second. Until it does, the list, the rider's profile, ops, a decline and
+    an accept must already agree that the offer is gone. A review found the profile counting it and a decline accepted."""
+    a = await actors(client, riders=1)
+    rider, rest = a["riders"][0], a["restaurants"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    order = await ready_order(client, a["customers"][0], rest)
+    offer = await dispatch_order(uuid.UUID(order["id"]))
+    await sql("UPDATE offers SET expires_at = now() - interval '1 second' WHERE id = :id", id=offer.offer_id)
+    assert await open_offers(client, rider) == []
+    assert (await client.get(f"/api/riders/{rider['id']}", headers=auth(rider))).json()["open_offers"] == 0
+    assert (await client.get("/api/ops/overview", headers=auth(an_admin()))).json()["open_offers"] == 0
+    seen = (await client.get("/api/ops/orders", headers=auth(an_admin()))).json()["orders"]
+    assert [o["has_open_offer"] for o in seen] == [False]
+
+    await get_redis().delete(keys.DISPATCH_STREAM)
+    r = await client.post(f"/api/riders/{rider['id']}/offers/{offer.offer_id}/decline", headers=auth(rider))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "OFFER_EXPIRED"
+    async with session_factory()() as s:
+        assert await s.scalar(select(Offer.status).where(Offer.id == offer.offer_id)) == "EXPIRED"
+        assert await s.scalar(select(func.count()).select_from(OrderEvent).where(OrderEvent.type == "offer_declined")) == 0
+    queued = [job for _, job in await get_redis().xrange(keys.DISPATCH_STREAM)]
+    assert {"order_id": order["id"], "reason": "offer_expired"}.items() <= queued[0].items()  # and the order moves on
+    again = await client.post(f"/api/riders/{rider['id']}/offers/{offer.offer_id}/decline", headers=auth(rider))
+    assert again.json()["error"]["code"] == "OFFER_EXPIRED"
+    assert (await accept(client, rider, offer.offer_id)).json()["error"]["code"] == "OFFER_EXPIRED"
+
+
+async def test_a_decline_in_time_still_counts(client):
+    a = await actors(client, riders=1)
+    rider, rest = a["riders"][0], a["restaurants"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    offer = await dispatch_order(uuid.UUID((await ready_order(client, a["customers"][0], rest))["id"]))
+    r = await client.post(f"/api/riders/{rider['id']}/offers/{offer.offer_id}/decline", headers=auth(rider))
+    assert r.status_code == 200 and r.json()["status"] == "DECLINED"
+    again = await client.post(f"/api/riders/{rider['id']}/offers/{offer.offer_id}/decline", headers=auth(rider))
+    assert again.status_code == 409 and again.json()["error"]["code"] == "OFFER_NOT_AVAILABLE"
+
+
+async def test_an_order_offered_a_moment_ago_by_another_worker_is_not_offered_again(client, monkeypatch):
+    """Found by a load run: the check for an open offer inside the statement that locks a waiting order sees the database
+    as it was when that statement began, and can miss an offer that another worker saved a moment later. The unique
+    index refused the second offer (nothing unsafe happened), but the dispatch failed with an error. Here the check is
+    blind on purpose, the way it is in that moment: the order must still get no second offer."""
+    a = await actors(client, riders=2, capacity=1)
+    (asked, free), rest, cust = a["riders"], a["restaurants"][0], a["customers"][0]
+    await ping(client, asked, rest["lat"], rest["lng"])
+    waiting = await ready_order(client, cust, rest)
+    assert (await dispatch_order(uuid.UUID(waiting["id"]))).rider_id == uuid.UUID(asked["id"])
+    await sql("UPDATE orders SET ready_at = now() - interval '3 minutes' WHERE id = :id", id=uuid.UUID(waiting["id"]))
+    await ping(client, free, rest["lat"], rest["lng"])
+    new = await ready_order(client, cust, rest)
+
+    from app.dispatch import engine
+
+    monkeypatch.setattr(engine, "_has_open_offer", lambda: false())  # blind, as in that moment
+    result = await dispatch_order(uuid.UUID(new["id"]))
+    assert result.outcome == "offered" and result.order_id == uuid.UUID(new["id"]) and result.rider_id == uuid.UUID(free["id"])
+    async with session_factory()() as s:
+        pending = (await s.execute(select(Offer.order_id).where(Offer.status == "PENDING"))).scalars().all()
+    assert sorted(map(str, pending)) == sorted([waiting["id"], new["id"]])

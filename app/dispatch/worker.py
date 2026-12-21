@@ -34,7 +34,7 @@ from app.core.redis import get_redis
 from app.dispatch import queue
 from app.dispatch.engine import DispatchResult, dispatch_order, work_for
 from app.dispatch.route import ACTIVE
-from app.dispatch.timing import Stopwatch
+from app.dispatch.timing import Stopwatch, trigger_of
 from app.models import Order, OrderEvent
 from app.orders.service import cancel_unpaid
 from app.riders.locations import sweep_offline
@@ -84,14 +84,15 @@ async def _dispatch_and_follow_up(order_id: uuid.UUID, watch: Stopwatch | None =
 
 async def run_job(fields: dict) -> None:
     if "order_id" in fields:
-        await _dispatch_and_follow_up(uuid.UUID(fields["order_id"]), Stopwatch(float(fields["at"])))
+        watch = Stopwatch(float(fields["at"]), trigger_of(fields.get("reason")))
+        await _dispatch_and_follow_up(uuid.UUID(fields["order_id"]), watch)
         return
     rider_id = uuid.UUID(fields["rider_id"])
     slots, waiting = await work_for(rider_id)
     for order_id in waiting:
         if slots <= 0:
             break
-        result = await _dispatch_and_follow_up(order_id)
+        result = await _dispatch_and_follow_up(order_id, Stopwatch(float(fields["at"]), trigger_of(None, rider_job=True)))
         slots -= result.rider_id == rider_id
 
 

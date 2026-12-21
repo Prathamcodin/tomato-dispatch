@@ -24,6 +24,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    and_,
     case,
     func,
     text,
@@ -247,3 +248,10 @@ class PaymentEvent(Base):
     signed_at: Mapped[int] = mapped_column(BigInteger)
     outcome: Mapped[str] = mapped_column(String(32), default="received")
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, server_default=func.now())
+
+
+def still_open() -> ColumnElement[bool]:
+    """An offer a rider can still answer: PENDING and inside its 30 s by the database's clock. Every reader and every
+    answer goes by this, so a rider never sees an offer as open in one place and as gone in another. (Dispatch itself
+    counts a PENDING offer as taken until the sweeper has closed it, which errs on the safe side for capacity.)"""
+    return and_(Offer.status == "PENDING", Offer.expires_at > func.clock_timestamp())

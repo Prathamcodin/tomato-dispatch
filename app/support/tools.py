@@ -16,7 +16,7 @@ from app.core.geo import haversine_km
 from app.core.redis import get_redis
 from app.core.time import iso, to_epoch
 from app.models import Order, OrderEvent, Restaurant
-from app.support.delays import classify
+from app.support.delays import classify, search_state
 from app.support.grounding import Facts, numbers_in
 from app.tracking.eta import compute_eta
 from app.tracking.state import followed_rider, order_state
@@ -219,17 +219,10 @@ class SupportTools:
         for event in self.ctx.events:
             events.setdefault(event.type, []).append(event)
 
-        def offers(*types: str) -> set[str]:
-            return {str(e.data.get("offer_id")) for t in types for e in events.get(t, []) if (e.data or {}).get("offer_id")}
-
         def count(event_type: str) -> int:
             return len(events.get(event_type, []))
 
-        made, answered = events.get("offer_created", []), offers("offer_expired", "offer_declined", "rider_assigned")
-        still_open = [
-            e for e in made
-            if str((e.data or {}).get("offer_id")) not in answered and now - to_epoch(e.created_at) < settings.offer_timeout_seconds
-        ]  # fmt: skip
+        made = events.get("offer_created", [])
         ready, assigned = to_epoch(o.ready_at), to_epoch(o.assigned_at)
         return {
             "status": o.status,
@@ -238,7 +231,7 @@ class SupportTools:
             "offers_timed_out": count("offer_expired"),
             "offers_declined": count("offer_declined"),
             "seconds_a_rider_has_to_answer": settings.offer_timeout_seconds,
-            "waiting_for_an_answer": o.status == "READY" and o.rider_id is None and bool(still_open),
+            "waiting_for_an_answer": o.status == "READY" and o.rider_id is None and search_state(self.ctx.events, now) == "asking",
             "found_nobody_free_in_range": count("no_rider_available") > 0,  # only some of the searches are noted, so not a number
             "taken_back_from_a_rider": count("rider_released"),
             "minutes_since_ready": int((now - ready) // 60) if ready and o.status == "READY" else None,

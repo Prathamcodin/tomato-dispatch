@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.core import keys
 from app.core.db import session_factory
 from app.core.redis import get_redis
 from app.core.security import decode_token
@@ -275,3 +276,22 @@ async def test_the_customer_is_told_when_the_riders_phone_goes_silent(client):
     events = events_of((await asyncio.wait_for(stream, timeout=5)).text)
     assert [(e["type"], e["rider"] and e["rider"]["online"]) for e in events] == [
         ("snapshot", True), ("rider_offline", False), ("location", True), ("status", None)]  # fmt: skip
+
+
+# ---------- a rider who rides slowly is riding
+
+
+async def test_a_rider_riding_slowly_through_town_is_not_standing_still(client, monkeypatch):
+    """At 14.4 km/h a ping every 5 s is 20 m on. Measured ping to ping, that stayed under the 30 m that count as moving,
+    and for three minutes the delay analysis told customers that their rider had not moved."""
+    clock = [time.time() - 600]
+    monkeypatch.setattr(locations.time, "time", lambda: clock[0])
+    redis, riding, standing = get_redis(), uuid.uuid4(), uuid.uuid4()
+    for i in range(37):
+        clock[0] += 5
+        await locations.record_ping(redis, riding, 12.97 + i * 0.020 / 111.2, 77.59)
+        jitter = 0.008 / 111.2 * (1 if i % 2 else -1)  # GPS noise of 8 m around one spot never adds up to moving
+        await locations.record_ping(redis, standing, 12.97 + jitter, 77.59 + jitter)
+    moved = {rider: float(await redis.hget(keys.rider_location(rider), "moved_at")) for rider in (riding, standing)}
+    assert clock[0] - moved[riding] < 10
+    assert clock[0] - moved[standing] > 170

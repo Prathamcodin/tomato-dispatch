@@ -18,7 +18,7 @@ from app.core.time import utcnow
 from app.dispatch import queue, scoring, timing
 from app.dispatch.engine import free_riders, orders_waiting_near, reach_km
 from app.dispatch.route import ACTIVE
-from app.models import Offer, Order, OrderEvent, Rider
+from app.models import Offer, Order, OrderEvent, Rider, still_open
 from app.orders import service as orders
 from app.riders.locations import nearby_online_riders, online_rider_count
 from app.schemas import ErrorResponse, OrderOut, TakeBackIn
@@ -36,7 +36,7 @@ async def overview(_: Principal = Depends(admin_only), session: AsyncSession = D
     since = utcnow() - timedelta(hours=24)  # so this stays quick however long the history gets
     recent_orders, recent_offers = Order.created_at > since, Offer.created_at > since
     by_status = dict((await session.execute(select(Order.status, func.count()).where(recent_orders).group_by(Order.status))).all())
-    open_offers = await session.scalar(select(func.count()).select_from(Offer).where(Offer.status == "PENDING"))
+    open_offers = await session.scalar(select(func.count()).select_from(Offer).where(still_open()))
     offer_outcomes = dict((await session.execute(select(Offer.status, func.count()).where(recent_offers).group_by(Offer.status))).all())
     avg_assign = await session.scalar(
         select(func.avg(func.extract("epoch", Order.assigned_at - Order.ready_at))).where(recent_orders, Order.assigned_at.is_not(None))
@@ -138,7 +138,7 @@ async def riders(_: Principal = Depends(admin_only), session: AsyncSession = Dep
     if online_ids:
         rows = await session.execute(select(Rider).where(Rider.id.in_([uuid.UUID(r) for r in online_ids])))
         loads = {str(r.id): r for r in rows.scalars()}
-    offers = await session.execute(select(Offer.rider_id, func.count()).where(Offer.status == "PENDING").group_by(Offer.rider_id))
+    offers = await session.execute(select(Offer.rider_id, func.count()).where(still_open()).group_by(Offer.rider_id))
     open_offers = {str(rider_id): count for rider_id, count in offers}
     locations = await load_riders(redis, online_ids)
     out = []
@@ -160,7 +160,7 @@ async def active_orders(
     rows = await session.scalars(
         select(Order).where(Order.status.in_(("PLACED", "ACCEPTED", "READY", "PICKED_UP"))).order_by(Order.created_at.desc()).limit(limit)
     )
-    offered = set(await session.scalars(select(Offer.order_id).where(Offer.status == "PENDING")))
+    offered = set(await session.scalars(select(Offer.order_id).where(still_open())))
     return {
         "orders": [
             {

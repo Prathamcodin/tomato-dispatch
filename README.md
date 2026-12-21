@@ -104,8 +104,9 @@ limit buckets. If Redis loses data, the worker's reconcile loop rebuilds what ma
 
 ## API
 
-Auth is `Authorization: Bearer <JWT>` with one of four roles: customer, restaurant, rider, admin. Every error
-has the same shape:
+Auth is `Authorization: Bearer <JWT>` with one of four roles: customer, restaurant, rider, admin. Every error, validation
+included, has the same shape, and `/docs` says so for every endpoint (`tests/test_contract.py` sends real requests and
+checks each answer against the documented status and schema):
 
 ```json
 {"error": {"code": "INVALID_TRANSITION", "message": "Cannot move an order from PLACED to READY",
@@ -124,7 +125,7 @@ has the same shape:
 | `POST /api/riders/{id}/location` | that rider | Ping `{"lat", "lng"}` (optional `speed_kmh`, `heading`) |
 | `GET /api/riders/{id}/offers` | that rider | `{"offers": [{"offer_id", "order_id", "expires_at", ...}]}` |
 | `POST /api/riders/{id}/offers/{offerId}/accept` | that rider | Accept within 30 s |
-| `POST /api/riders/{id}/offers/{offerId}/decline` | that rider | Decline; the order moves on at once |
+| `POST /api/riders/{id}/offers/{offerId}/decline` | that rider | Decline within 30 s; the order moves on at once. Later, the offer has expired: `409 OFFER_EXPIRED`, as for an accept |
 | `GET /api/riders/{id}/stream` | that rider | SSE feed of new offers |
 | `POST /api/payments/webhook` | payment provider | Signed `payment.succeeded` / `payment.failed` events |
 | `POST /api/support/ask` | customer, restaurant, admin | `{"order_id", "question"}` |
@@ -148,6 +149,11 @@ Values are strictly validated; names are forgiving (`lat`/`latitude`, `qty`/`qua
 ignored. **A place to deliver to is never one of those:** it is used, or the order is refused. An address in words
 only is kept as a note for the rider in test mode (the food goes to the customer's saved location) and refused with
 `422 COORDINATES_REQUIRED` otherwise.
+
+The door is read only from names that say it is one: `delivery` and its other words (`dropoff`, `destination`,
+`location`, `delivery_address`, ...), as `{"lat", "lng"}`, `[lat, lng]`, `"lat, lng"` or GeoJSON, or as a pair like
+`delivery_lat` + `delivery_lng`. Half a pair is refused with `422`. Numbers anywhere else are never taken for a place:
+`{"delivery_window": [12, 14]}` is a time, and metadata is metadata.
 
 **Prices.** The server works out the total. If the restaurant has published a menu, only the menu's prices count:
 a price sent by the customer is ignored, and an item that is not on the menu is refused. A restaurant
@@ -410,7 +416,7 @@ See all three in 15 seconds, on any server in test mode: `python scripts/demo_bo
 
 ```bash
 docker compose up -d postgres redis
-pytest -q          # 235 tests, nearly all against real Postgres and Redis
+pytest -q          # 260 tests, nearly all against real Postgres and Redis
 ```
 
 | File | Covers |
@@ -422,6 +428,7 @@ pytest -q          # 235 tests, nearly all against real Postgres and Redis
 | `tests/test_tracking.py` | SSE end to end, falling ETA, also while cooking, a rider who goes silent, lost messages, two orders on one rider, no change missed while connecting, too many streams |
 | `tests/test_privacy.py` | who may see an order, and when the rider's position and the customer's address stop being shown |
 | `tests/test_ops.py` | the ops page runs nothing a user typed, the public map shows no real people, late orders in the right order, a true reason for every late delivery |
+| `tests/test_contract.py` | the API docs: every status an endpoint really answers with is documented, in the documented shape |
 | `tests/test_simulator.py` | the simulator fails a run that is incomplete, late, broken or unverified |
 | `tests/test_support.py` | each check on Claude's answers, the exact request through the real SDK, the right plain answer for each question, delay reasons |
 | `tests/test_security.py`, `test_ratelimit.py` | no admin from outside, published secrets refused, forged and expired tokens, limits that made-up addresses cannot escape |
@@ -440,22 +447,29 @@ every tracking stream showing a moving rider with an ETA, and a known reason for
 also says how busy the simulator itself was, so that a slow test machine is not mistaken for a slow server.
 
 `python scripts/simulate.py --orders 300 --riders 100 --duration 120 --strict` against the single container a host would
-start (production mode, 2 CPUs), **passed**. The raw report is in `reports/strict-300-orders.json`.
+start (production mode, 2 CPUs), **passed**, once with riders polling `GET /api/riders/{id}/offers` (the brief's way) and
+once with riders following their live feed (`--listen`). The raw reports are in `reports/`.
 
-| Check | Result |
-|---|---|
-| Orders created and paid within 120 s / assigned by the end | 300 / 300 |
-| **Orders accepted by two riders** | **0** |
-| **Riders over capacity** (client and server view) | **0** |
-| **Orders that waited while a free rider was in range** | **0** |
-| Second copies of an accept, all refused | 300 |
-| Food ready to first offer | median 38 ms, p95 78 ms, slowest 503 ms |
-| Food ready to rider assigned, first offer accepted | median 0.6 s, p95 0.9 s (246 orders) |
-| Food ready to rider assigned, all orders | median 0.7 s, p95 31 s |
-| Unexpected errors, server warnings | 0 |
+| Check | Riders poll | Riders listen |
+|---|---|---|
+| Orders created and paid within 120 s / assigned by the end | 300 / 300 | 300 / 300 |
+| **Orders accepted by two riders** | **0** | **0** |
+| **Riders over capacity** (client and server view) | **0** | **0** |
+| **Orders that waited while a free rider was in range** | **0** | **0** |
+| Food ready to first offer | median 40 ms, p95 84 ms | median 40 ms, p95 79 ms |
+| Food ready to rider assigned, first offer accepted | median 0.55 s, p95 0.90 s | median 0.06 s, p95 0.13 s |
+| Food ready to rider assigned, all orders | median 0.6 s, p95 31 s | median 0.07 s, p95 31 s |
+| Requests slower than 1 s (offer polls and pings included) | 0 | 0 |
+| Unexpected errors, server warnings | 0 | 0 |
 
-The first offer is the server's work. The two rows below it also contain the simulated riders, who look for offers every
-0.75 s. The 31 s are the orders whose first rider ignored the offer on purpose or had gone silent: 30 s of waiting for an
+The first offer is the server's work, and the same either way. What the feed changes is how soon a rider learns about
+it: polling riders look every 0.75 s, listening riders hear at once, so the median order is accepted about 8 times
+sooner (and the simulator needed half the CPU). The polling endpoint the brief requires is one indexed query and stays
+fast under this load. (Live streams are left out of the slow-request row: they stay open for minutes by design.)
+
+Every first offer also records what started its search (`GET /api/ops/dispatch`): 297 and 298 of the 300 were found by
+the search that began when the food was ready; the others by a rider freeing up, or a retry, less than half a second
+later. The 31 s are the orders whose first rider ignored the offer on purpose or had gone silent: 30 s of waiting for an
 answer, then the next rider. When every rider is full, orders wait for one to free up; the check above makes sure that is
 the only reason.
 
@@ -465,7 +479,7 @@ no first offer took longer than 0.1 s.
 Orders that never find a rider do not slow down the others: 130 of them, waiting for hours, cost the container 1% of a
 CPU core (it was 16% before retries slowed down with the waiting time).
 
-Measured on a laptop with everything, including the simulator, on the same machine. The container used 391 MB.
+Measured on a laptop with everything, including the simulator, on the same machine. The container used 394 MB.
 
 ## Deployment
 

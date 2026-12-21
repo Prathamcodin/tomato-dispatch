@@ -528,7 +528,8 @@ class Sim:
         server_inv = overview.get("invariants")
 
         r = await self.call("GET", "/api/ops/dispatch", headers=self.admin) if self.admin else None
-        stages = r.json()["stages_ms"] if r is not None and r.status_code == 200 else None
+        speed = r.json() if r is not None and r.status_code == 200 else {}
+        stages = {"found_at_once": speed.get("stages_ms"), "found_after_waiting": speed.get("found_after_waiting")} if speed else None
         rows = await self.timelines()
         at_once = sorted(row["first_offer_s"] for row in rows if row["searches_until_first_offer"] == 1 and row["first_offer_s"] is not None)
 

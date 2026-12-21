@@ -45,6 +45,7 @@ LABELS = {
     "RESTAURANT_CONFIRMATION_DELAY": "Restaurant has not confirmed yet",
     "KITCHEN_DELAY": "Kitchen is slower than usual",
     "NO_RIDER_NEARBY": "No free rider near the restaurant",
+    "WAITING_FOR_RIDER_ANSWER": "A rider has been asked and is deciding",
     "RIDERS_NOT_ACCEPTING": "Nearby riders did not accept in time",
     "ASSIGNMENT_DELAY": "Finding a rider took long",
     "RIDER_OFFLINE": "Lost contact with the rider",
@@ -62,6 +63,7 @@ PAST_LABELS = {
     "PAYMENT_PENDING": "The payment came late",
     "RESTAURANT_CONFIRMATION_DELAY": "The restaurant was slow to confirm",
     "KITCHEN_DELAY": "The kitchen was slower than usual",
+    "NO_RIDER_NEARBY": "There was no free rider near the restaurant at first",
     "HIGH_DEMAND": "It was very busy",
 }
 
@@ -124,6 +126,23 @@ def _finished_parts(order: Order, released: bool, unanswered: str) -> list[Part]
     return sorted(parts, key=lambda part: -part.overran)
 
 
+SEARCH_EVENTS = ("offer_created", "offer_expired", "offer_declined", "rider_assigned", "rider_released", "no_rider_available")
+
+
+def search_state(events: list[OrderEvent], now: float) -> str:
+    """Where the search for a rider stands: "asking" (an offer is open), "nobody_free" (the latest search found nobody),
+    or "between" (an offer just ended, or nothing has happened yet)."""
+    answered = {str((e.data or {}).get("offer_id")) for e in events if e.type in ("offer_expired", "offer_declined", "rider_assigned")}
+    for event in reversed([e for e in events if e.type in SEARCH_EVENTS]):
+        if event.type == "no_rider_available":
+            return "nobody_free"
+        if event.type == "offer_created":
+            fresh = now - (to_epoch(event.created_at) or now) < settings.offer_timeout_seconds
+            return "asking" if fresh and str((event.data or {}).get("offer_id")) not in answered else "between"
+        return "between"
+    return "between"
+
+
 def classify(order: Order, events: list[OrderEvent], rider: dict | None, now: float | None = None) -> dict:
     now = now if now is not None else time.time()
     status = order.status
@@ -158,12 +177,18 @@ def classify(order: Order, events: list[OrderEvent], rider: dict | None, now: fl
         reasons.append(_reason("KITCHEN_DELAY", detail, 3))
 
     if status == "READY" and order.rider_id is None and ready:
-        waited, no_rider = now - ready, counts.get("no_rider_available", 0)
+        # What is true now comes from the latest step of the search; earlier ones are history. A search that found
+        # nobody, followed by an offer, means somebody was found: saying "no rider nearby" then would be untrue.
+        waited, search = now - ready, search_state(events, now)
         if ignored:
             reasons.append(_reason("RIDERS_NOT_ACCEPTING", f"{ignored} rider offer(s) timed out or were declined", 3))
-        if no_rider:
+        if search == "asking":
+            reasons.append(_reason("WAITING_FOR_RIDER_ANSWER", f"Offered to a rider, who has up to {settings.offer_timeout_seconds} s to answer", 2))
+        if search == "nobody_free":
             reasons.append(_reason("NO_RIDER_NEARBY", f"No free rider in range so far, after {_minutes(waited)} min", 3))
-        if waited > ASSIGNMENT_SLOW_SECONDS and not (ignored or no_rider):
+        elif counts.get("no_rider_available"):
+            reasons.append(_reason("NO_RIDER_NEARBY", "At first no free rider was in range", 1, over=True))
+        if waited > ASSIGNMENT_SLOW_SECONDS and not ignored and search != "nobody_free":
             reasons.append(_reason("ASSIGNMENT_DELAY", f"Waiting {_minutes(waited)} min for a rider", 2))
 
     if order.rider_id and status in ("READY", "PICKED_UP"):

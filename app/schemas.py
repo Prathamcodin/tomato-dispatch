@@ -180,9 +180,8 @@ class OrderItemIn(BaseModel):
         return None if v is None else str(v)
 
 
-# Words in front of a "lat" and a "lng" that mean the customer's door, and the ones that certainly do not.
+# Words in front of a "lat" and a "lng" that mean the customer's door.
 AT_THE_DOOR = ("", "delivery", "dropoff", "drop", "destination", "dest", "customer", "user", "to", "deliverto", "address", "location")
-SOMEWHERE_ELSE = ("pickup", "restaurant", "kitchen", "store", "vendor", "source", "from", "origin", "rider", "driver", "item")
 
 
 class OrderCreate(BaseModel):
@@ -223,6 +222,8 @@ class OrderCreate(BaseModel):
             "delivery": (
                 "deliverylocation", "dropoff", "dropofflocation", "drop", "droplocation", "destination", "deliverypoint", "dropoffpoint",
                 "droppoint", "deliverto", "customerlocation", "deliveryaddress", "dropoffaddress", "dropaddress", "customeraddress", "to",
+                "location", "coords", "coordinates", "latlng", "geo", "point", "position", "gps", "deliverycoordinates",
+                "dropoffcoordinates", "customercoordinates", "destinationlocation", "shippingaddress", "shipto",
             ),
             "total": ("totalamount", "ordertotal", "totalprice", "grandtotal", "amount", "price"),
             "notes": ("note", "instructions", "deliveryinstructions", "specialinstructions", "comment", "comments"),
@@ -236,18 +237,27 @@ class OrderCreate(BaseModel):
 
     @classmethod
     def _where_to(cls, data: dict) -> dict:
-        """Find the customer's door. A place that was given is used or refused, but never ignored: without an error the
-        food would go to the saved address, and nobody would know why."""
+        """Find the customer's door, under the names that say it is one (see "delivery" above, and delivery_lat with
+        delivery_lng). A place given there is used or refused, never ignored: without an error the food would go to the
+        saved address, and nobody would know why. Fields with other names are not looked into: what they hold is not a
+        place we were asked to deliver to."""
         given, spoken = data.pop("delivery", None), data.pop("address", None)
         names = {plain(key): key for key in data}
-        pairs = [(key[: -len(word)], key) for key in names for word in LAT if key.endswith(word) and key[: -len(word)] in AT_THE_DOOR]
+
+        def half(words: tuple[str, ...]) -> dict[str, str]:
+            """{prefix: field} of the fields that hold one coordinate of the door, e.g. {"drop": "drop_lat"}."""
+            found: dict[str, str] = {}
+            for word in words:  # in their order: "lat" before a stray "y"
+                for key in names:
+                    if key.endswith(word) and key[: -len(word)] in AT_THE_DOOR:
+                        found.setdefault(key[: -len(word)], names[key])
+            return found
+
+        lats, lngs = half(LAT), half(LNG)
         point = find_point(given) or find_point(spoken)
-        for before, lat_name in pairs:
-            lng_name = next((before + word for word in LNG if before + word in names), None)
-            point = point or {"lat": data[names[lat_name]], "lng": data[names[lng_name]] if lng_name else None}
-        if point is None:  # under a name we have never heard of?
-            strange = [key for key in data if key not in cls.model_fields and not plain(key).startswith(SOMEWHERE_ELSE)]
-            point = next((found for key in strange if isinstance(data[key], (dict, list)) and (found := find_point(data[key]))), None)
+        for before in sorted(set(lats) | set(lngs), key=AT_THE_DOOR.index):
+            # Both, or the one we have, so that the validation says which is missing: half a place is no place.
+            point = point or {"lat": data.get(lats.get(before, "")), "lng": data.get(lngs.get(before, ""))}
         words = [text for text in (find_text(spoken), find_text(given)) if text and find_point(text) is None]
         if point is not None:
             data["delivery"] = point

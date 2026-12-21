@@ -10,7 +10,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from redis.exceptions import RedisError
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,7 +25,7 @@ from app.core.security import Principal
 from app.core.time import utcnow
 from app.dispatch import queue
 from app.dispatch.route import ACTIVE
-from app.models import TAKEN_BACK, Customer, IdempotencyKey, Offer, Order, OrderEvent, Restaurant, Rider
+from app.models import TAKEN_BACK, Customer, IdempotencyKey, Offer, Order, OrderEvent, Restaurant, Rider, still_open
 from app.orders import state_machine
 from app.schemas import OrderCreate
 from app.tracking.eta import compute_eta, promised_seconds
@@ -121,8 +121,7 @@ async def _has_open_offer(session: AsyncSession, principal: Principal, order_id:
         select(Offer.id).where(
             Offer.order_id == order_id,
             Offer.rider_id == principal.id,
-            Offer.status == "PENDING",
-            Offer.expires_at > func.clock_timestamp(),
+            still_open(),
         )
     )
 

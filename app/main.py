@@ -19,6 +19,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse
 from sqlalchemy import text
 
@@ -103,6 +104,36 @@ async def lifespan(app: FastAPI):
         await close_db()
 
 
+ERROR = {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}
+# Headers the handler checks itself, so that a missing one gets the error the brief's callers expect (400, not 422).
+REQUIRED_HEADERS = {("/api/payments/webhook", "post"): "X-Signature"}
+
+
+def _documented_as_served(app: FastAPI) -> dict:
+    """The generated schema, corrected where FastAPI cannot know what we really send:
+    - every error, validation included, is {"error": {...}} (app/core/errors.py), never FastAPI's {"detail": [...]};
+    - an error not listed for an operation (a 429, a 503 while a database is away) still has that shape: "default";
+    - X-Signature is required, although the handler reads it itself."""
+    if app.openapi_schema:
+        return app.openapi_schema
+    schema = get_openapi(title=app.title, version=app.version, description=app.description, routes=app.routes)
+    for path, operations in schema["paths"].items():
+        for method, operation in operations.items():
+            responses = operation.setdefault("responses", {})
+            if "422" in responses:
+                responses["422"] = {"description": "VALIDATION_ERROR: `details` names each field and what is wrong with it", "content": ERROR}
+            if operation.get("security") and "401" not in responses:
+                responses["401"] = {"description": "Missing, invalid or expired token", "content": ERROR}
+            responses["default"] = {"description": "Any other error, in the same shape", "content": ERROR}
+            for parameter in operation.get("parameters", []):
+                if parameter["in"] == "header" and parameter["name"] == REQUIRED_HEADERS.get((path, method)):
+                    parameter["required"] = True
+    for unused in ("HTTPValidationError", "ValidationError"):
+        schema["components"]["schemas"].pop(unused, None)
+    app.openapi_schema = schema
+    return schema
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
         title="Tomato Dispatch API",
@@ -125,6 +156,7 @@ def create_app() -> FastAPI:
         expose_headers=["X-Request-ID", "Idempotent-Replayed", "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining"],
     )
     install_error_handlers(app)
+    app.openapi = lambda: _documented_as_served(app)  # type: ignore[method-assign]
 
     app.include_router(auth_router)
     app.include_router(orders_router)

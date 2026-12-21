@@ -270,6 +270,20 @@ async def test_ops_delay_view_classifies_late_orders(client):
         ("Cancel my order", "cancel"),
         ("What did I order?", "items"),
         ("Tell me a joke", "other"),
+        ("How much longer?", "when"),
+        ("how much time left", "when"),
+        ("Why hasn't anyone accepted my order yet?", "finding_rider"),
+        ("Why is no one picking up my order?", "finding_rider"),
+        ("Who is delivering my order?", "rider"),
+        ("Tell me about other orders", "someone_else"),
+        ("Thank you!", "thanks"),
+        ("hi", "thanks"),
+        ("I was charged twice", "payment"),
+        ("How much did I pay?", "payment"),
+        ("I didn't receive my order", "delivered"),
+        ("Is there a delay?", "late"),
+        ("khana kab aayega", "when"),
+        ("rider kahan hai", "rider"),
     ],
 )
 def test_what_a_question_is_about(question, topic):
@@ -359,3 +373,34 @@ async def test_a_rider_who_went_silent_is_not_shown_as_live(client):
     await redis.hset(keys.rider_location(rider_id), "ts", long_ago)
     body = await ask(client, cust, "Where is my rider?", order)
     assert not body["evidence"]["get_rider_location"]["online"] and "last position we have" in body["answer"]
+
+
+async def test_the_reason_given_is_where_the_search_for_a_rider_stands_now(client):
+    """A search that once found nobody is history as soon as somebody is asked. A review found "no free rider nearby"
+    told to a customer whose order had an open offer."""
+    a = await actors(client, riders=2)
+    (one, two), rest, cust = a["riders"], a["restaurants"][0], a["customers"][0]
+    order = await ready_order(client, cust, rest)
+
+    async def reasons() -> dict[str, int]:
+        body = await ask(client, cust, "Why is it late?", order)
+        return {r["code"]: r["severity"] for r in body["delay"]["reasons"]}
+
+    assert (await dispatch_order(uuid.UUID(order["id"]))).outcome == "no_rider"
+    assert (await reasons()) == {"NO_RIDER_NEARBY": 3}  # searching, nobody free
+    await ping(client, one, rest["lat"], rest["lng"])
+    first = await dispatch_order(uuid.UUID(order["id"]))
+    now = await reasons()
+    assert now["WAITING_FOR_RIDER_ANSWER"] == 2 and now.get("NO_RIDER_NEARBY") == 1  # asking; the empty search is history
+    answer = (await ask(client, cust, "Why hasn't a rider accepted?", order))["answer"]
+    assert "waiting for the answer" in answer and "no free rider" not in answer.lower()
+
+    r = await client.post(f"/api/riders/{one['id']}/offers/{first.offer_id}/decline", headers=auth(one))
+    assert r.status_code == 200
+    declined = await reasons()
+    assert declined["RIDERS_NOT_ACCEPTING"] == 3 and "WAITING_FOR_RIDER_ANSWER" not in declined
+    await ping(client, two, rest["lat"], rest["lng"])
+    second = await dispatch_order(uuid.UUID(order["id"]))
+    assert (await accept(client, two, second.offer_id)).status_code == 200
+    assigned = await reasons()
+    assert not {"WAITING_FOR_RIDER_ANSWER", "ASSIGNMENT_DELAY"} & set(assigned) and assigned.get("NO_RIDER_NEARBY", 1) == 1

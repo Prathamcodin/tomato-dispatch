@@ -63,6 +63,7 @@ class DispatchResult:
     offer: dict = field(default_factory=dict)
     state: dict | None = None  # the order's, for the people who follow it
     ready_at: float | None = None
+    first_offer: bool = False  # the order's very first offer, however many searches came before it
 
 
 def _state(order: Order) -> dict:
@@ -285,6 +286,14 @@ async def _needier_order(session: AsyncSession, order: Order, choice: Choice) ->
     )
     if locked is None and (best[1].ready_at, best[1].id) > (order.ready_at, order.id):
         return False, None, None
+    if locked is not None and await session.scalar(
+        select(Offer.id).where(Offer.order_id == locked.id, Offer.status == "PENDING").limit(1)
+    ):
+        # Asked again now that we hold the lock, in a statement of its own. The check inside the locking statement sees
+        # the database as it was when that statement began: an offer another worker saved a moment later, just before
+        # letting go of the order, was invisible to it. That order has somebody to ask now, and this one keeps its rider.
+        # (Before, the unique index refused the second offer: safe, but the dispatch failed with an error.)
+        return False, None, None
     return True, locked, best[2]
 
 
@@ -382,6 +391,7 @@ async def _decide(
             target.dispatch_attempts += 1
             target.last_dispatch_at = utcnow()
 
+        first_offer = not await session.scalar(select(Offer.id).where(Offer.order_id == target.id).limit(1))
         row = (
             await session.execute(
                 insert(Offer)
@@ -425,6 +435,7 @@ async def _decide(
             attempt=target.dispatch_attempts,
             state=order_state(target),
             ready_at=to_epoch(target.ready_at),
+            first_offer=first_offer,
             offer={
                 "type": "offer",
                 "offer_id": str(row.id),
@@ -444,15 +455,16 @@ async def _announce(result: DispatchResult, order_id: uuid.UUID, watch: Stopwatc
     redis = get_redis()
     try:
         if result.offer_id is not None and result.rider_id is not None:
-            first = result.outcome == "offered" and result.attempt == 1 and result.ready_at is not None
+            first = result.outcome == "offered" and result.first_offer and result.ready_at is not None
             total_ms = watch.since_ready(result.ready_at) if first else 0.0
             await publish_rider_event(redis, result.rider_id, result.offer)
             if result.attempt == 1:
                 await publish_order_event(redis, result.order_id, "dispatch", state=result.state, extra={"dispatch": "offered_to_rider"})
             if first:
                 await timing.keep(redis, watch, total_ms)
-                if total_ms > SLOW_FIRST_OFFER_MS:
-                    slow = {"order_id": str(order_id), "total_ms": round(total_ms), "stages_ms": watch.rounded()}
+                ours = total_ms - watch.ms.get("waited", 0.0)  # waiting for a rider to free up is not slowness
+                if ours > SLOW_FIRST_OFFER_MS:
+                    slow = {"order_id": str(order_id), "total_ms": round(total_ms), "trigger": watch.trigger, "stages_ms": watch.rounded()}
                     log.warning("slow first offer", extra={"data": slow})
         elif result.outcome == "no_rider" and result.attempt in (1, 4, 16):
             await publish_order_event(redis, order_id, "dispatch", state=result.state, extra={"dispatch": "waiting_for_rider"})
@@ -467,6 +479,7 @@ async def _announce(result: DispatchResult, order_id: uuid.UUID, watch: Stopwatc
                     "outcome": result.outcome,
                     "rider_id": str(result.rider_id) if result.rider_id else None,
                     "attempt": result.attempt,
+                    "trigger": watch.trigger,
                     "ms": watch.rounded(),
                 }
             },
