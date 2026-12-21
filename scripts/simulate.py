@@ -14,8 +14,11 @@ At the end it verifies, from the client side and from the server's own view:
   - no order was accepted by two riders (and every assigned order belongs to its accepter)
   - no rider ever carried more than their capacity
   - no order was left waiting while a rider with a free slot was in range (sampled every second)
-Exit code 1 if any rule was broken. The server's own view needs an admin login (ADMIN_EMAIL,
-ADMIN_PASSWORD or the options below); without one, only the client side is checked.
+  - the run really happened: every order created, paid and made ready, on schedule, with no unexpected error,
+    and assigned by the end (--min-assigned, 98%: a few offers may still be open)
+Exit code 1 if anything failed, or if it could not be checked. The server's own view needs an admin login
+(ADMIN_EMAIL, ADMIN_PASSWORD or the options below); --client-only passes without it.
+The report shows the state at the end of --duration apart from the state after the extra time (--drain).
 """
 
 import argparse
@@ -42,6 +45,60 @@ from app.dispatch.route import plan_route  # noqa: E402
 # The server's rules, for judging whether an order waited for a good reason.
 RADIUS_KM = 8.0
 ASK_AGAIN_AFTER_SECONDS = 60
+
+
+# How a rider may lose an accept: everything else is an error.
+EXPECTED_REFUSALS = {"OFFER_ALREADY_ACCEPTED", "OFFER_EXPIRED", "OFFER_NOT_AVAILABLE", "ORDER_NOT_AVAILABLE", "ORDER_ALREADY_ASSIGNED",
+                     "RIDER_AT_CAPACITY"}
+
+
+@dataclass
+class Outcome:
+    """What a run has to answer for."""
+
+    expected: int
+    created: int
+    paid: int
+    ready: int
+    checked: int  # orders read back from the server at the end
+    assigned: int
+    placing_seconds: float
+    duration: float
+    min_assigned: float = 0.98
+    double: int = 0
+    mismatched: int = 0
+    over_capacity: int = 0
+    errors: dict = field(default_factory=dict)
+    crashed: list = field(default_factory=list)
+    server_invariants: dict | None = field(default_factory=lambda: {"orders_with_two_accepted_offers": 0, "riders_over_capacity": 0})
+    waiting_checks: int = 1  # how often we managed to look for orders that wait for no reason
+    needless_waits: int = 0
+    client_only: bool = False
+
+
+def problems(o: Outcome) -> list[str]:
+    """Why the run does not count as a success. Empty: it does."""
+    found = []
+    if o.double or o.mismatched or o.over_capacity:
+        found.append(f"SAFETY: {o.double} orders accepted twice, {o.mismatched} assigned to somebody else, {o.over_capacity} riders over capacity")
+    if o.server_invariants and any(o.server_invariants.values()):
+        found.append(f"SAFETY: the server reports {o.server_invariants}")
+    if o.needless_waits:
+        found.append(f"{o.needless_waits} orders waited while a free rider was in range")
+    for name, count in (("created", o.created), ("paid", o.paid), ("made ready", o.ready), ("read back at the end", o.checked)):
+        if count != o.expected:
+            found.append(f"only {count} of {o.expected} orders were {name}")
+    if o.assigned < o.expected * o.min_assigned:
+        found.append(f"only {o.assigned} of {o.expected} orders had a rider by the end")
+    if o.placing_seconds > o.duration * 1.05 + 5:
+        found.append(f"placing the orders took {o.placing_seconds:.0f} s instead of {o.duration:.0f} s, so the load was lower than asked for")
+    if o.errors:
+        found.append(f"unexpected errors: {o.errors}")
+    if o.crashed:
+        found.append(f"{len(o.crashed)} simulator tasks crashed, first: {o.crashed[0]}")
+    if not o.client_only and (not o.server_invariants or not o.waiting_checks):
+        found.append("the server's own view could not be checked: pass the admin login, or --client-only")
+    return found
 
 
 def _write_json(path: str, data: dict) -> None:
@@ -76,6 +133,8 @@ class Stats:
     let_go: dict = field(default_factory=dict)  # (order, rider) -> when they were asked and did not answer
     waiting_samples: int = 0  # one per waiting order per second
     needless_waits: list = field(default_factory=list)
+    waiting_checks: int = 0
+    crashed: list = field(default_factory=list)
 
 
 class Sim:
@@ -85,6 +144,17 @@ class Sim:
         self.s = Stats()
         self.stop = asyncio.Event()
         self.rng = random.Random(args.seed)
+        self.background: list[asyncio.Task] = []
+
+    async def finish(self, name: str, tasks: list[asyncio.Task]) -> None:
+        for result in await asyncio.gather(*tasks, return_exceptions=True):
+            if isinstance(result, Exception):
+                self.s.crashed.append(f"{name}: {result!r}")
+
+    def progress(self) -> dict:
+        s = self.s
+        return {"created": s.created, "paid": s.paid, "ready": s.ready, "accepted_by_a_rider": s.accepts_won,
+                "ready_without_a_rider": s.ready - s.accepts_won, "picked_up": s.picked, "delivered": s.delivered}
 
     @staticmethod
     def h(actor: dict) -> dict:
@@ -99,6 +169,12 @@ class Sim:
         if r.status_code >= 500:
             self.s.errors[f"{r.status_code}:{url.split('/')[2]}"] += 1
         return r
+
+    def expect(self, r: httpx.Response | None, what: str, status: int = 200) -> bool:
+        """Anything but the expected answer is an error of the run (call() has counted lost connections and 5xx)."""
+        if r is not None and r.status_code != status and r.status_code < 500:
+            self.s.errors[f"{what}:{r.status_code}"] += 1
+        return r is not None and r.status_code == status
 
     # ---------- riders ----------
 
@@ -127,13 +203,14 @@ class Sim:
                     pos = (lat, lng)
                     if arrived:
                         wander = (pos[0] + self.rng.uniform(-0.01, 0.01), pos[1] + self.rng.uniform(-0.01, 0.01))
-                await self.call("POST", f"/api/riders/{rider['id']}/location", json={"lat": pos[0], "lng": pos[1]}, headers=self.h(rider))
+                r = await self.call("POST", f"/api/riders/{rider['id']}/location", json={"lat": pos[0], "lng": pos[1]}, headers=self.h(rider))
+                self.expect(r, "ping")
             await self.poll_offers(rider, jobs)
             await asyncio.sleep(self.a.poll_interval)
 
     async def poll_offers(self, rider: dict, jobs: list[dict]) -> None:
         r = await self.call("GET", f"/api/riders/{rider['id']}/offers", headers=self.h(rider))
-        if r is None or r.status_code != 200:
+        if not self.expect(r, "offers"):
             return
         for offer in r.json()["offers"]:
             if offer["offer_id"] in rider.setdefault("seen", set()):
@@ -160,7 +237,10 @@ class Sim:
                                  "pickup_lat": offer["pickup"]["lat"], "pickup_lng": offer["pickup"]["lng"],
                                  "dropoff_lat": offer["dropoff"]["lat"], "dropoff_lng": offer["dropoff"]["lng"]})
                 else:
-                    self.s.accepts_lost[res.json().get("error", {}).get("code", res.status_code)] += 1
+                    code = res.json().get("error", {}).get("code", res.status_code)
+                    self.s.accepts_lost[code] += 1
+                    if code not in EXPECTED_REFUSALS:
+                        self.s.errors[f"accept:{code}"] += 1
 
     async def arrive(self, rider: dict, jobs: list[dict], stop) -> None:
         job = next(j for j in jobs if j["id"] == stop.order_id)
@@ -192,6 +272,7 @@ class Sim:
             views = await asyncio.gather(*[self.call("GET", f"/api/ops/{v}", headers=self.admin) for v in ("orders?limit=2000", "riders")])
             if any(v is None or v.status_code != 200 for v in views):
                 continue
+            self.s.waiting_checks += 1
             orders, riders, now = views[0].json()["orders"], views[1].json()["riders"], time.time()
             free = [r for r in riders if r["active_orders"] + r["open_offers"] < r["capacity"]]
             waiting = {}
@@ -220,24 +301,23 @@ class Sim:
             "delivery": {"lat": customer["lat"], "lng": customer["lng"]},
         }
         r = await self.call("POST", "/api/orders", json=body, headers={**self.h(customer), "Idempotency-Key": str(uuid.uuid4())})
-        if r is None or r.status_code != 201:
-            self.s.errors[f"create:{r.status_code if r else 'x'}"] += 1
+        if not self.expect(r, "create", 201):
             return
         order = r.json()
         self.s.created += 1
         self.s.order_ids.append((order["id"], customer))
         if watch:
-            asyncio.create_task(self.watch(order["id"], customer))
+            self.background.append(asyncio.create_task(self.watch(order["id"], customer)))
         raw = json.dumps({"id": f"evt_{uuid.uuid4().hex}", "type": "payment.succeeded", "data": {"order_id": order["id"], "amount": order["total"]}}).encode()
         r = await self.call("POST", "/api/payments/webhook", content=raw, headers={"X-Signature": sign(self.a.secret, raw), "Content-Type": "application/json"})
-        if r is None or r.status_code != 200:
-            self.s.errors[f"pay:{r.status_code if r else 'x'}"] += 1
+        if not self.expect(r, "pay"):
             return
         self.s.paid += 1
-        await self.call("POST", f"/api/orders/{order['id']}/status", json={"status": "ACCEPTED"}, headers=self.h(restaurant))
+        r = await self.call("POST", f"/api/orders/{order['id']}/status", json={"status": "ACCEPTED"}, headers=self.h(restaurant))
+        self.expect(r, "restaurant accept")
         await asyncio.sleep(self.rng.uniform(*self.a.prep_seconds))
         r = await self.call("POST", f"/api/orders/{order['id']}/status", json={"status": "READY"}, headers=self.h(restaurant))
-        if r is not None and r.status_code == 200:
+        if self.expect(r, "ready"):
             self.s.ready += 1
             self.s.ready_at[order["id"]] = time.time()
 
@@ -254,8 +334,9 @@ class Sim:
                             self.s.sse_etas.append(event["eta_seconds"])
                         if event.get("status") in ("DELIVERED", "CANCELLED"):
                             return
-        except (httpx.HTTPError, asyncio.CancelledError):
-            return
+        except httpx.HTTPError as exc:
+            if not self.stop.is_set():
+                self.s.errors[f"tracking:{type(exc).__name__}"] += 1
 
     # ---------- run ----------
 
@@ -269,9 +350,9 @@ class Sim:
         r = await self.c.post("/api/auth/login", json={"email": a.admin_email, "password": a.admin_password})
         self.admin = {"Authorization": f"Bearer {r.json()['access_token']}"} if r.status_code == 200 else None
         if self.admin:
-            asyncio.create_task(self.watch_waiting_orders())
+            self.background.append(asyncio.create_task(self.watch_waiting_orders()))
         else:
-            print("no admin login: checking from the client side only")
+            print("no admin login: only the client side can be checked")
         print(f"created {a.riders} riders, {a.restaurants} restaurants, {a.customers} customers near {a.lat},{a.lng}")
 
         dropouts = set(self.rng.sample(range(a.riders), min(a.dropouts, a.riders)))
@@ -285,14 +366,21 @@ class Sim:
         for i in range(a.orders):
             orders.append(asyncio.create_task(self.order(self.rng.choice(actors["customers"]), self.rng.choice(actors["restaurants"]), i % max(1, a.orders // a.watch) == 0)))
             await asyncio.sleep(max(0.0, started + (i + 1) * gap - time.time()))
-        await asyncio.gather(*orders)
-        print(f"{a.orders} orders placed in {time.time() - started:.1f} s; draining for up to {a.drain} s ...")
+        self.placing_seconds = time.time() - started
+        self.at_the_end_of_duration = self.progress()
+        await self.finish("order", orders)
+        print(f"{a.orders} orders placed in {self.placing_seconds:.1f} s; draining for up to {a.drain} s ...")
 
         deadline = time.time() + a.drain
         while time.time() < deadline and self.s.delivered < self.s.ready:  # noqa: ASYNC110 - polling shared counters
             await asyncio.sleep(1)
         self.stop.set()
-        await asyncio.gather(*riders, return_exceptions=True)
+        await self.finish("rider", riders)
+        # A stream only notices the stop with its next event; every other task here ends by itself within a second.
+        _, open_streams = await asyncio.wait(self.background, timeout=3) if self.background else ((), ())
+        for task in open_streams:
+            task.cancel()
+        await self.finish("watcher", self.background)
         return await self.verify()
 
     async def verify(self) -> int:
@@ -300,24 +388,36 @@ class Sim:
         server_assignment = {}
         for order_id, customer in s.order_ids:
             r = await self.call("GET", f"/api/orders/{order_id}", headers=self.h(customer))
-            if r is not None and r.status_code == 200:
+            if self.expect(r, "read back"):
                 server_assignment[order_id] = r.json()["rider_id"]
         double = [oid for oid, rs in s.winners.items() if len(rs) > 1]
-        mismatched = [oid for oid, rs in s.winners.items() if server_assignment.get(oid) not in (None, rs[0])]
+        mismatched = [oid for oid, rs in s.winners.items() if oid in server_assignment and server_assignment[oid] != rs[0]]
         over = {rid: n for rid, n in s.max_load.items() if n > self.a.capacity}
-        overview = (await self.c.get("/api/ops/overview", headers=self.admin)).json() if self.admin else {}
-        server_inv = overview.get("invariants", {})
+        r = await self.call("GET", "/api/ops/overview", headers=self.admin) if self.admin else None
+        overview = r.json() if r is not None and r.status_code == 200 else {}
+        server_inv = overview.get("invariants")
 
         assigned = sum(1 for v in server_assignment.values() if v)
         waits = s.assigned_after
+        found = problems(Outcome(
+            expected=self.a.orders, created=s.created, paid=s.paid, ready=s.ready, checked=len(server_assignment), assigned=assigned,
+            placing_seconds=self.placing_seconds, duration=self.a.duration, min_assigned=self.a.min_assigned,
+            double=len(double), mismatched=len(mismatched), over_capacity=len(over), errors=dict(s.errors), crashed=s.crashed,
+            server_invariants=server_inv, waiting_checks=s.waiting_checks, needless_waits=len(s.needless_waits),
+            client_only=self.a.client_only,
+        ))
         report = {
-            "orders": {"created": s.created, "paid": s.paid, "ready": s.ready, "assigned": assigned, "picked_up": s.picked, "delivered": s.delivered},
+            "passed": not found,
+            "problems": found,
+            f"after_{self.a.duration:.0f}_seconds": self.at_the_end_of_duration,
+            "after_the_extra_time": {"created": s.created, "paid": s.paid, "ready": s.ready, "assigned": assigned, "picked_up": s.picked, "delivered": s.delivered},
             "accepts": {"won": s.accepts_won, "rejected_by_code": dict(s.accepts_lost), "offers_ignored_on_purpose": s.offers_ignored},
             "seconds_ready_to_assigned": {
                 "p50": round(statistics.median(waits), 2) if waits else None,
                 "p95": round(sorted(waits)[int(len(waits) * 0.95) - 1], 2) if waits else None,
                 "max": round(max(waits), 2) if waits else None,
             },
+            "placing_seconds": round(self.placing_seconds, 1),
             "safety": {
                 "orders_accepted_by_two_riders": len(double),
                 "assignment_mismatches": len(mismatched),
@@ -332,17 +432,19 @@ class Sim:
             },
             "live_tracking": {"events_by_type": dict(s.sse_events), "eta_samples": len(s.sse_etas),
                               "eta_range_seconds": [min(s.sse_etas), max(s.sse_etas)] if s.sse_etas else None},
-            "server_errors": dict(s.errors),
+            "errors": dict(s.errors),
+            "crashed": s.crashed,
             "server_overview": {k: overview.get(k) for k in ("orders_by_status", "riders_online", "offers_by_outcome", "avg_seconds_ready_to_assigned")},
         }
         print(json.dumps(report, indent=2))
         if self.a.report:
             await asyncio.to_thread(_write_json, self.a.report, report)
-        safe = not double and not mismatched and not over and not any(server_inv.values())
-        print("\nSAFETY: ", "PASS - zero double assignment, no rider over capacity" if safe else "FAIL")
-        if self.admin:
-            print("WAITING:", "PASS - no order waited while a free rider was in range" if not s.needless_waits else "FAIL")
-        return 0 if safe and not s.needless_waits else 1
+        for problem in found:
+            print("FAIL:", problem)
+        if not found:
+            print(f"\nPASS: all {self.a.orders} orders created, paid and ready; zero double assignment; no rider over capacity")
+            print("PASS: no order waited while a free rider was in range" if self.admin else "NOT CHECKED: the server's own view")
+        return 1 if found else 0
 
 
 async def main() -> int:
@@ -368,6 +470,8 @@ async def main() -> int:
     p.add_argument("--lng", type=float, default=77.5946)
     p.add_argument("--radius-km", type=float, default=3.0)
     p.add_argument("--seed", type=int, default=None)
+    p.add_argument("--min-assigned", type=float, default=0.98, help="share of the orders that must have a rider by the end")
+    p.add_argument("--client-only", action="store_true", help="pass without the checks that need an admin login")
     p.add_argument("--report", default="sim-report.json")
     p.add_argument("--admin-email", default=os.environ.get("ADMIN_EMAIL", "admin@tomato.local"))
     p.add_argument("--admin-password", default=os.environ.get("ADMIN_PASSWORD", "admin-password-change-me"))
