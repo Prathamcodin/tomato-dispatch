@@ -72,7 +72,7 @@ async def read_jobs(redis: Redis, consumer: str, count: int, block_ms: int = 100
             keys.DISPATCH_GROUP, consumer, {keys.DISPATCH_STREAM: ">"}, count=count, block=block_ms
         )
     except ResponseError as exc:
-        if "NOGROUP" in str(exc):
+        if "NOGROUP" in str(exc):  # the very first read, or Redis lost its data
             await ensure_group(redis)
             return []
         raise

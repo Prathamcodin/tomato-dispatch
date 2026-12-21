@@ -15,6 +15,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    ColumnElement,
     DateTime,
     Float,
     ForeignKey,
@@ -23,10 +24,12 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    case,
     func,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from app.core.time import utcnow
@@ -111,6 +114,7 @@ class Order(Base):
     payment_status: Mapped[str] = mapped_column(String(16), default="PENDING", server_default="PENDING")
     items: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
     total: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    amount_paid: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal(0), server_default="0")  # all payments together
     currency: Mapped[str] = mapped_column(String(3), default="INR", server_default="INR")
     pickup_lat: Mapped[float] = mapped_column(Float)
     pickup_lng: Mapped[float] = mapped_column(Float)
@@ -139,6 +143,16 @@ class Order(Base):
     dispatch_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     last_dispatch_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     batched_with: Mapped[uuid.UUID | None] = mapped_column()
+
+    @hybrid_property
+    def refund_due(self) -> Decimal:
+        """What we owe the customer: everything they paid if the order was cancelled, otherwise what was too much."""
+        return max(self.amount_paid - (Decimal(0) if self.status == "CANCELLED" else self.total), Decimal(0))
+
+    @refund_due.inplace.expression
+    @classmethod
+    def _refund_due_in_sql(cls) -> ColumnElement[Decimal]:
+        return func.greatest(cls.amount_paid - case((cls.status == "CANCELLED", 0), else_=cls.total), 0)
 
     __table_args__ = (
         CheckConstraint(_one_of("status", ORDER_STATUSES), name="ck_orders_status"),

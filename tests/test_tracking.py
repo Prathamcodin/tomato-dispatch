@@ -11,6 +11,7 @@ from app.core.security import decode_token
 from app.dispatch.engine import dispatch_order
 from app.orders import service
 from app.tracking.eta import compute_eta
+from app.tracking.hub import RealtimeHub, hub
 from tests.helpers import actors, auth, give, ping, place, put_restaurant_at, ready_order, set_status
 
 
@@ -147,3 +148,61 @@ def test_eta_counts_down_and_has_sensible_stages():
     assert waiting.stage == "finding_rider"
     assert compute_eta({**base, "status": "DELIVERED"}, None, now).seconds == 0
     assert compute_eta({**base, "status": "CANCELLED"}, None, now) is None
+
+
+async def until(condition, seconds: float = 5) -> None:
+    deadline = time.time() + seconds
+    while not condition():
+        assert time.time() < deadline, "did not happen in time"
+        await asyncio.sleep(0.02)
+
+
+async def test_one_person_cannot_pile_up_streams(client):
+    """The newest five of one person on one order stay open. The oldest goes, not the newest: a phone that lost its
+    network leaves dead streams behind, and the one it opens next has to work."""
+    a = await actors(client, riders=1)
+    cust, rest, rider = a["customers"][0], a["restaurants"][0], a["riders"][0]
+    order = await place(client, cust, rest)
+
+    async def open_seven(path: str, who: dict) -> list[asyncio.Task]:
+        before, tasks = hub.connections, []
+        for i in range(7):
+            tasks.append(asyncio.create_task(client.get(path, headers=auth(who))))
+            if i < 5:
+                await until(lambda n=before + i + 1: hub.connections == n)
+            else:
+                await until(tasks[i - 5].done)
+        assert [t.done() for t in tasks] == [True, True] + [False] * 5 and hub.connections == before + 5
+        last = events_of(tasks[0].result().text)[-1]
+        assert last["type"] == "closed" and last["reason"] == "opened_elsewhere"
+        return tasks[2:]
+
+    path = f"/api/orders/{order['id']}/track"
+    kitchen = asyncio.create_task(client.get(path, headers=auth(rest)))
+    await until(lambda: hub.connections == 1)
+    mine = await open_seven(path, cust)
+    assert not kitchen.done()  # somebody else's stream is not affected
+    await set_status(client, order, cust, "CANCELLED")
+    for task in (kitchen, *mine):  # the ones that stayed open missed nothing
+        assert events_of((await asyncio.wait_for(task, timeout=5)).text)[-1]["status"] == "CANCELLED"
+    assert hub.connections == 0
+
+    feeds = await open_seven(f"/api/riders/{rider['id']}/stream", rider)  # never ends by itself
+    for task in feeds:
+        task.cancel()
+    await asyncio.gather(*feeds, return_exceptions=True)
+    await until(lambda: hub.connections == 0)
+
+
+def test_the_total_number_of_streams_per_person_is_limited_too():
+    gateway = RealtimeHub()
+    queues = [gateway.subscribe(f"rt:order:{i}", "asha") for i in range(501)]
+    other = gateway.subscribe("rt:order:0", "ravi")
+    assert gateway.connections == 501  # 500 of hers and one of his
+    assert queues[0].get_nowait() is None and queues[1].empty() and other.empty()
+    gateway.unsubscribe("rt:order:0", queues[0], "asha")  # already closed: nothing changes
+    assert gateway.connections == 501
+    for i, queue in enumerate(queues[1:], start=1):
+        gateway.unsubscribe(f"rt:order:{i}", queue, "asha")
+    gateway.unsubscribe("rt:order:0", other, "ravi")
+    assert gateway.connections == 0 and not gateway._queues and not gateway._open  # and nothing is left in memory

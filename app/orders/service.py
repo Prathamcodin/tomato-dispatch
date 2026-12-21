@@ -17,7 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import keys
 from app.core.after import Step, run_after_commit
 from app.core.config import settings
+from app.core.db import session_factory
 from app.core.errors import BadRequest, Conflict, Forbidden, NotFound, Unprocessable
+from app.core.geo import haversine_km
 from app.core.redis import get_redis
 from app.core.security import Principal
 from app.core.time import utcnow
@@ -44,9 +46,9 @@ TEST_ITEM_PRICE = Decimal("100")  # test mode only, for an item sent without any
 # ---------- views ----------
 
 
-async def order_views(orders: Iterable[Order]) -> list[dict]:
-    """The orders as the API shows them, with the rider's live position while they are working on the order
-    (and never after it). Without Redis they are still readable."""
+async def order_views(orders: Iterable[Order], viewer: Principal) -> list[dict]:
+    """The orders as the API shows them to this caller, with the rider's live position while they are working on
+    the order (and never after it). Without Redis they are still readable."""
     orders = list(orders)
     followed = [o.rider_id for o in orders if o.rider_id and o.status in ACTIVE]
     try:
@@ -54,11 +56,25 @@ async def order_views(orders: Iterable[Order]) -> list[dict]:
     except (RedisError, OSError):
         log.warning("live rider positions unavailable")
         riders = {}
-    return [_view(order, riders.get(str(order.rider_id)) if order.status in ACTIVE else None) for order in orders]
+    views = [_view(order, riders.get(str(order.rider_id)) if order.status in ACTIVE else None) for order in orders]
+    if viewer.role == "rider":
+        for order, view in zip(orders, views, strict=True):
+            _hide_the_customer(view, order, viewer)
+    return views
 
 
-async def order_view(order: Order) -> dict:
-    return (await order_views([order]))[0]
+async def order_view(order: Order, viewer: Principal) -> dict:
+    return (await order_views([order], viewer))[0]
+
+
+def _hide_the_customer(view: dict, order: Order, rider: Principal) -> None:
+    """A rider knows whose order it is, and where they live, only for as long as they need to. While they decide about
+    an offer they see the job, but not who it is for; once it is finished, their history no longer has the address."""
+    finished = order.status in state_machine.TERMINAL
+    if finished or order.rider_id != rider.id:
+        view.update(customer_id=None, notes=None)
+    if finished:
+        view.update(dropoff=None)
 
 
 def _view(order: Order, rider: dict | None) -> dict:
@@ -70,6 +86,8 @@ def _view(order: Order, rider: dict | None) -> dict:
         "total": float(order.total),
         "currency": order.currency,
         "payment_status": order.payment_status,
+        "amount_paid": float(order.amount_paid),
+        "refund_due": float(order.refund_due),
         "customer_id": str(order.customer_id),
         "restaurant_id": str(order.restaurant_id),
         "rider_id": str(order.rider_id) if order.rider_id else None,
@@ -113,20 +131,13 @@ async def get_order_for(
     session: AsyncSession, principal: Principal, order_id: uuid.UUID, *, or_offered: bool = False
 ) -> Order:
     """The order, if this caller is one of its parties: its customer, its restaurant, the rider who has it now,
-    or an admin. With or_offered, also a rider who is deciding about it; show them offered_view only."""
+    or an admin. With or_offered, also a rider who is deciding about it."""
     order = await session.get(Order, order_id)
     if order is None:
         raise NotFound("Order not found", code="ORDER_NOT_FOUND")
     if state_machine.is_party(principal, order) or (or_offered and await _has_open_offer(session, principal, order_id)):
         return order
     raise Forbidden("This order does not belong to you", code="NOT_YOUR_ORDER")
-
-
-async def order_view_for(principal: Principal, order: Order) -> dict:
-    view = await order_view(order)
-    if not state_machine.is_party(principal, order):  # only offered to them: what the job is, not who it is for
-        view.update(customer_id=None, notes=None)
-    return view
 
 
 # ---------- create ----------
@@ -233,6 +244,13 @@ async def create_order(
                 drop_lat, drop_lng = customer.lat, customer.lng
             else:
                 raise BadRequest("A delivery location is required", code="DELIVERY_LOCATION_REQUIRED")
+            distance = haversine_km(restaurant.lat, restaurant.lng, drop_lat, drop_lng)
+            if distance > settings.max_delivery_km:
+                raise Unprocessable(
+                    f"That address is {distance:.1f} km from the restaurant, which delivers up to {settings.max_delivery_km:g} km",
+                    code="DELIVERY_TOO_FAR",
+                    details={"distance_km": round(distance, 2), "max_km": settings.max_delivery_km},
+                )
 
             items, total = price_order(payload, restaurant)
             now = utcnow()
@@ -402,6 +420,35 @@ async def change_status(
     return order, changed
 
 
+async def cancel_unpaid() -> int:
+    """Cancel orders nobody paid for, so they do not stay open for ever. The worker calls this every few seconds.
+    An order whose payment is being processed right now is locked, and skipped. Money that still arrives later (or
+    a part that already did) is marked REFUND_DUE."""
+    minutes = settings.unpaid_order_timeout_minutes
+    after: list[Step] = []
+    async with session_factory()() as session, session.begin():
+        unpaid = await session.scalars(
+            select(Order)
+            .where(
+                Order.status == "PLACED",
+                Order.payment_status != "PAID",
+                Order.updated_at < utcnow() - timedelta(minutes=minutes),
+            )
+            .order_by(Order.updated_at)
+            .limit(200)
+            .with_for_update(skip_locked=True, key_share=True)
+        )
+        orders = unpaid.all()
+        for order in orders:
+            after += await apply_transition(
+                session, order, "CANCELLED", actor_role="system", actor_id=None, reason=f"Not paid within {minutes} minutes"
+            )
+    if orders:
+        log.info("unpaid orders cancelled", extra={"data": {"count": len(orders)}})
+        await run_after_commit("unpaid orders cancelled", after)
+    return len(orders)
+
+
 async def take_back(session: AsyncSession, principal: Principal, order_id: uuid.UUID, reason: str | None) -> Order:
     """Ops only: the rider accepted but cannot collect the food (dead phone, breakdown). Free them and find
     someone else. A person decides this: the system never moves an accepted order on its own."""
@@ -445,7 +492,9 @@ async def take_back(session: AsyncSession, principal: Principal, order_id: uuid.
 # ---------- lists and timeline ----------
 
 
-async def list_orders(session: AsyncSession, principal: Principal, status: str | None, limit: int) -> list[Order]:
+async def list_orders(
+    session: AsyncSession, principal: Principal, status: str | None, limit: int, *, refund_due: bool = False
+) -> list[Order]:
     query = select(Order).order_by(Order.created_at.desc()).limit(limit)
     if principal.role == "customer":
         query = query.where(Order.customer_id == principal.id)
@@ -455,6 +504,8 @@ async def list_orders(session: AsyncSession, principal: Principal, status: str |
         query = query.where(Order.rider_id == principal.id)
     if status:
         query = query.where(Order.status == status)
+    if refund_due:
+        query = query.where(Order.refund_due > 0)
     return list((await session.scalars(query)).all())
 
 

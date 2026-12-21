@@ -6,6 +6,7 @@
 
 Cancellation rules:
   PLACED, ACCEPTED  customer, restaurant or admin (before the food is ready)
+  PLACED            also the system, when nobody pays for 30 minutes (service.cancel_unpaid)
   READY             restaurant or admin (food is made; the customer can no longer cancel)
   PICKED_UP         admin only (food is on the road)
   DELIVERED, CANCELLED are final.

@@ -7,8 +7,20 @@ from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.core.db import session_factory
+from app.dispatch.worker import reconcile_once
 from app.models import Order
-from tests.helpers import actors, auth, keyed, pay, place, set_status
+from tests.helpers import (
+    actors,
+    auth,
+    keyed,
+    pay,
+    place,
+    put_restaurant_at,
+    send_webhook,
+    set_status,
+    sql,
+    webhook_body,
+)
 
 
 async def test_order_json_has_id_status_total(client):
@@ -218,3 +230,57 @@ async def test_order_list_filters_by_status_and_refuses_unknown_ones(client):
     assert (await client.get("/api/orders?status=DELIVERED", headers=auth(cust))).json()["orders"] == []
     wrong = await client.get("/api/orders?status=banana", headers=auth(cust))
     assert wrong.status_code == 422 and wrong.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_an_order_nobody_pays_for_is_cancelled_after_half_an_hour(client):
+    a = await actors(client)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+    await sql("UPDATE restaurants SET auto_accept = false")
+    forgotten, partly, paid, recent = [await place(client, cust, rest) for _ in range(4)]
+    await send_webhook(client, webhook_body(partly["id"], 40))
+    await pay(client, paid)  # this one waits for the restaurant, not for the customer
+    old = [uuid.UUID(o["id"]) for o in (forgotten, partly, paid)]
+
+    async def now(order: dict) -> dict:
+        return (await client.get(f"/api/orders/{order['id']}", headers=auth(cust))).json()
+
+    await sql("UPDATE orders SET updated_at = now() - interval '29 minutes' WHERE id = ANY(:ids)", ids=old)
+    await reconcile_once()
+    assert (await now(forgotten))["status"] == "PLACED"
+    await sql("UPDATE orders SET updated_at = now() - interval '31 minutes' WHERE id = ANY(:ids)", ids=old)
+    await reconcile_once()
+    seen = await now(forgotten)
+    assert (seen["status"], seen["payment_status"], seen["cancel_reason"]) == ("CANCELLED", "PENDING", "Not paid within 30 minutes")
+    seen = await now(partly)
+    assert (seen["status"], seen["payment_status"], seen["refund_due"]) == ("CANCELLED", "REFUND_DUE", 40)
+    assert (await now(paid))["status"] == (await now(recent))["status"] == "PLACED"
+    # Money that arrives after all is owed back, and the order stays cancelled.
+    late = (await send_webhook(client, webhook_body(forgotten["id"], 100))).json()
+    assert (late["order_status"], late["payment_status"]) == ("CANCELLED", "REFUND_DUE")
+
+
+async def test_an_address_too_far_from_the_restaurant_is_refused(client):
+    a = await actors(client)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+    await put_restaurant_at(rest, 12.97, 77.59)
+    km = 1 / 111.195  # in degrees of latitude
+
+    async def order(**where: object):
+        body = {"restaurant_id": rest["id"], "items": [{"name": "Dosa", "price": 60}], **where}
+        return await client.post("/api/orders", json=body, headers=keyed(cust))
+
+    assert (await order(delivery={"lat": 12.97 + 14.9 * km, "lng": 77.59})).status_code == 201
+    for lat, lng in ((12.97 + 15.1 * km, 77.59), (28.61, 77.21)):
+        r = await order(delivery={"lat": lat, "lng": lng})
+        assert r.status_code == 422 and r.json()["error"]["code"] == "DELIVERY_TOO_FAR", r.text
+        assert r.json()["error"]["details"]["max_km"] == 15
+    await sql("UPDATE customers SET lat = 28.61, lng = 77.21")  # the saved address counts just the same
+    assert (await order()).json()["error"]["code"] == "DELIVERY_TOO_FAR"
+
+
+async def test_customers_from_the_test_hook_can_always_order_from_its_restaurants(client):
+    near = {"lat": 12.9716, "lng": 77.5946}
+    a = (await client.post("/api/eval/actors", json={"restaurants": 5, "customers": 40, "near": near, "radius_km": 50})).json()
+    for i, cust in enumerate(a["customers"]):
+        body = {"restaurant_id": a["restaurants"][i % 5]["id"], "items": ["Dosa"]}
+        assert (await client.post("/api/orders", json=body, headers=keyed(cust))).status_code == 201

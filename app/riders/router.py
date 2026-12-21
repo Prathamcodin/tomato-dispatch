@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
-from app.core.db import get_session
+from app.core.db import get_session, session_factory
 from app.core.errors import Forbidden, NotFound
 from app.core.ratelimit import rate_limit
 from app.core.redis import get_redis
@@ -27,7 +27,7 @@ from app.schemas import (
     PingOut,
     RiderStatusOut,
 )
-from app.tracking.hub import hub, sse_event
+from app.tracking.hub import CLOSED, hub, sse_event
 from app.tracking.state import get_rider_location, public_rider
 
 router = APIRouter(prefix="/api/riders", tags=["Riders"])
@@ -133,7 +133,7 @@ async def accept_offer(
 ) -> dict:
     ensure_self(principal, rider_id)
     result = await offers.accept_offer(session, rider_id, offer_id)
-    result["order"] = await order_view(result["order"])
+    result["order"] = await order_view(result["order"], principal)
     return result
 
 
@@ -164,17 +164,23 @@ async def rider_stream(
     request: Request,
     principal: Principal = Depends(current_principal_stream),
     session: AsyncSession = Depends(get_session),
+    _: None = Depends(rate_limit("streams", capacity=300, per_minute=600)),
 ) -> StreamingResponse:
     """Starts with the offers open right now, then everything that happens to this rider (`type`: offer |
-    offer_expired | offer_withdrawn | assigned | order_cancelled | order_taken_back)."""
+    offer_expired | offer_withdrawn | assigned | order_cancelled | order_taken_back). A sixth stream of the same
+    rider closes the oldest, whose last event is `closed`."""
     ensure_self(principal, rider_id)
-    channel = keys.rider_channel(rider_id)
-    queue = hub.subscribe(channel)  # first listen, then read what is open, so no offer falls in between
-    open_now = await offers.list_offers(session, rider_id)
+    if await session.get(Rider, rider_id) is None:
+        raise NotFound("Rider not found", code="RIDER_NOT_FOUND")
     await session.close()  # do not hold a database connection for the life of the stream
+    await get_redis().ping()  # no events without it: a clean 503 now, and not a stream that stays silent
+    channel = keys.rider_channel(rider_id)
 
     async def stream():
+        queue = hub.subscribe(channel, principal.id)  # first listen, then read what is open, so no offer falls in between
         try:
+            async with session_factory()() as fresh:
+                open_now = await offers.list_offers(fresh, rider_id)
             yield "retry: 3000\n\n"
             yield sse_event({"type": "connected", "rider_id": str(rider_id), "offers": open_now})
             while not await request.is_disconnected():
@@ -183,9 +189,12 @@ async def rider_stream(
                 except TimeoutError:
                     yield ": keep-alive\n\n"
                     continue
+                if data is None:
+                    yield CLOSED
+                    return
                 yield sse_event(data, event_id=f"{int(time.time() * 1000)}")
         finally:
-            hub.unsubscribe(channel, queue)
+            hub.unsubscribe(channel, queue, principal.id)
 
     return StreamingResponse(
         stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}

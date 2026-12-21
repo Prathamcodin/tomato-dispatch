@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.db import get_session
 from app.core.geo import random_point_near
 from app.core.ratelimit import rate_limit
@@ -37,6 +38,9 @@ async def create_actors(
     lat0, lng0 = body.near.lat, body.near.lng
     batch = uuid.uuid4().hex[:6]
     fleet = uuid.uuid4().hex if body.riders and body.restaurants else None
+    # However wide the area asked for is, every customer lives where every one of these restaurants delivers.
+    restaurants_km = min(body.radius_km, 2.0)
+    customers_km = min(body.radius_km * 1.3, settings.max_delivery_km - restaurants_km - 0.1)
     users: list[dict] = []
     riders: list[dict] = []
     restaurants: list[dict] = []
@@ -49,13 +53,13 @@ async def create_actors(
         riders.append({"id": rid, "name": f"Rider {batch}-{i + 1}", "capacity": body.rider_capacity, "active_orders": 0, "fleet": fleet, "_lat": lat, "_lng": lng})
     for i in range(body.restaurants):
         rid = uuid.uuid4()
-        lat, lng = random_point_near(lat0, lng0, min(body.radius_km, 2.0), rng)
+        lat, lng = random_point_near(lat0, lng0, restaurants_km, rng)
         name = f"Kitchen {batch}-{i + 1}"
         users.append({"id": rid, "role": "restaurant", "name": name})
         restaurants.append({"id": rid, "name": name, "lat": lat, "lng": lng, "prep_minutes": rng.randint(8, 20), "auto_accept": True, "fleet": fleet})
     for i in range(body.customers):
         cid = uuid.uuid4()
-        lat, lng = random_point_near(lat0, lng0, body.radius_km * 1.3, rng)
+        lat, lng = random_point_near(lat0, lng0, customers_km, rng)
         users.append({"id": cid, "role": "customer", "name": f"Customer {batch}-{i + 1}"})
         customers.append({"id": cid, "name": f"Customer {batch}-{i + 1}", "lat": lat, "lng": lng})
 

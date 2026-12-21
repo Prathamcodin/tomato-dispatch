@@ -10,11 +10,23 @@ from sqlalchemy import delete, func, select, text, update
 from app.core import keys
 from app.core.db import session_factory
 from app.core.redis import get_redis
-from app.dispatch.engine import dispatch_order, work_for
-from app.dispatch.worker import expire_offers, run_worker
+from app.dispatch.engine import dispatch_order, retry_delay, work_for
+from app.dispatch.worker import expire_offers, reconcile_once, run_job, run_worker
 from app.models import Offer, Order, OrderEvent, Rider
 from app.riders.locations import sweep_offline
-from tests.helpers import accept, actors, auth, give, open_offers, ping, put_restaurant_at, ready_order, set_status
+from tests.helpers import (
+    accept,
+    actors,
+    an_admin,
+    auth,
+    give,
+    open_offers,
+    ping,
+    put_restaurant_at,
+    ready_order,
+    set_status,
+    sql,
+)
 
 
 async def offers_for(order_id: str) -> list[Offer]:
@@ -416,3 +428,53 @@ async def test_delivery_frees_the_rider(client):
     status = (await client.get(f"/api/riders/{rider['id']}", headers=auth(rider))).json()
     assert status["active_orders"] == 0
     assert await get_redis().smembers(keys.rider_orders(rider["id"])) == set()
+
+
+async def test_orders_that_already_have_an_offer_do_not_count_as_waiting(client):
+    """12 free riders and 9 orders are not a surge, however many of the 9 are waiting for an answer."""
+    a = await actors(client, riders=12, capacity=1)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+    await put_restaurant_at(rest, 12.97, 77.59)
+    for rider in a["riders"]:
+        await ping(client, rider, 12.971, 77.59)
+
+    async def ops_view() -> dict:
+        return (await client.get("/api/ops/surge?lat=12.97&lng=77.59", headers=auth(an_admin()))).json()
+
+    for asked in range(9):
+        order = await ready_order(client, cust, rest)
+        free = 12 - asked
+        calm = {"level": "normal", "demand": 1, "supply": free, "ratio": round(1 / free, 2)}
+        assert await ops_view() == {"area_km": 3.0, **calm}  # ops and the dispatcher count the same way
+        result = await dispatch_order(uuid.UUID(order["id"]))
+        assert result.outcome == "offered" and result.surge == calm
+
+    # A real shortage still is one: 3 riders left, and 8 orders nobody has been asked about.
+    waiting = [await ready_order(client, cust, rest) for _ in range(8)]
+    short = {"level": "surge", "demand": 8, "supply": 3, "ratio": 2.67}
+    assert await ops_view() == {"area_km": 3.0, **short}
+    assert (await dispatch_order(uuid.UUID(waiting[0]["id"]))).surge == short
+
+
+async def test_an_order_that_waits_for_hours_does_not_keep_the_worker_busy(client):
+    """130 leftover orders, each looked at every 10 s for ever, once cost the container a sixth of a CPU core."""
+    assert [round(retry_delay(n, 0), 1) for n in (1, 2, 3, 4, 5, 50)] == [2, 3, 4.5, 6.8, 10, 10]
+    assert [retry_delay(50, minutes * 60) for minutes in (4, 10, 30, 600)] == [10, 20, 60, 120]
+
+    a = await actors(client, riders=1)
+    rest, cust, rider = a["restaurants"][0], a["customers"][0], a["riders"][0]
+    order = await ready_order(client, cust, rest)
+    await sql("UPDATE orders SET ready_at = now() - interval '2 hours'")
+    result = await dispatch_order(uuid.UUID(order["id"]))
+    assert result.outcome == "no_rider" and result.retry_in == 120
+    await sql("UPDATE orders SET last_dispatch_at = now() - interval '110 seconds'")
+    assert await reconcile_once() == 0  # still waiting for its retry, not forgotten
+    await sql("UPDATE orders SET last_dispatch_at = now() - interval '140 seconds'")
+    assert await reconcile_once() == 1  # now it is
+    # A rider who comes online gets it at once, whenever the next retry would have been.
+    await get_redis().delete(keys.DISPATCH_STREAM)
+    await ping(client, rider, rest["lat"], rest["lng"])
+    jobs = [fields for _, fields in await get_redis().xrange(keys.DISPATCH_STREAM)]
+    assert [(j.get("rider_id"), j["reason"]) for j in jobs] == [(rider["id"], "came_online")]
+    await run_job(jobs[0])
+    assert [o["order_id"] for o in await open_offers(client, rider)] == [order["id"]]

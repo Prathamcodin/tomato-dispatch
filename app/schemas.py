@@ -254,12 +254,14 @@ class OrderOut(BaseModel):
     total: float
     currency: str
     payment_status: str
-    customer_id: str | None = Field(description="Hidden from a rider who has only been offered the order")
+    amount_paid: float = Field(description="All payments for this order together")
+    refund_due: float = Field(description="Owed back to the customer: paid twice or too much, or paid for a cancelled order")
+    customer_id: str | None = Field(description="Riders see it only while the order is theirs")
     restaurant_id: str
     rider_id: str | None
     items: list[dict[str, Any]]
     pickup: dict[str, float]
-    dropoff: dict[str, float]
+    dropoff: dict[str, float] | None = Field(description="Null for a rider once the order is finished")
     prep_minutes: int
     notes: str | None = None
     created_at: datetime

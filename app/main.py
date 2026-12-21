@@ -31,7 +31,6 @@ from app.core.errors import Unavailable, install_error_handlers
 from app.core.logging import setup_logging
 from app.core.middleware import BodyLimitMiddleware, RequestContextMiddleware
 from app.core.redis import close_redis, get_redis, init_redis
-from app.dispatch.queue import ensure_group
 from app.dispatch.worker import run_worker
 from app.eval.router import router as eval_router
 from app.ops.router import router as ops_router
@@ -43,7 +42,21 @@ from app.support.router import router as support_router
 from app.tracking.hub import hub
 
 log = logging.getLogger("tomato")
-OPS_PAGE = Path(__file__).parent / "ops" / "static" / "ops.html"
+OPS_FILES = Path(__file__).parent / "ops" / "static"
+# The ops page holds an admin's token, so nothing runs in it but our own script and the map library, and it can only
+# talk to us. A second line of defence: map.js already shows what strangers typed as text, never as HTML.
+OPS_POLICY = "; ".join(
+    (
+        "default-src 'none'",
+        "script-src 'self' https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
+        "style-src 'unsafe-inline' https://unpkg.com/leaflet@1.9.4/dist/leaflet.css",
+        "img-src 'self' data: https://*.tile.openstreetmap.org https://unpkg.com/leaflet@1.9.4/dist/images/",
+        "connect-src 'self'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+    )
+)
 
 DESCRIPTION = """
 Backend for **Tomato** food delivery: orders, payments, rider locations, dispatch, live tracking and AI support.
@@ -66,9 +79,8 @@ async def lifespan(app: FastAPI):
     setup_logging()
     init_db()
     init_redis()
-    redis = get_redis()
-    await ensure_group(redis)
-    await hub.start(redis)
+    # Nothing here needs Redis to be up: orders and payments work without it, and the rest keeps trying.
+    await hub.start(get_redis())
     try:
         await ensure_admin()
     except Exception:
@@ -129,7 +141,11 @@ def create_app() -> FastAPI:
     @app.get("/ops", include_in_schema=False)
     async def ops_map() -> FileResponse:
         """Live dispatch map for admins (the data endpoints it calls need an admin token)."""
-        return FileResponse(OPS_PAGE, media_type="text/html")
+        return FileResponse(OPS_FILES / "ops.html", media_type="text/html", headers={"Content-Security-Policy": OPS_POLICY})
+
+    @app.get("/ops/map.js", include_in_schema=False)
+    async def ops_map_script() -> FileResponse:
+        return FileResponse(OPS_FILES / "map.js", media_type="text/javascript")
 
     @app.get("/healthz", tags=["Health"], summary="Liveness")
     async def healthz() -> dict:

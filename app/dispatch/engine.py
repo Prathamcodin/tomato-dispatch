@@ -114,6 +114,16 @@ def _waited(order: Order, now: float) -> float:
     return now - (to_epoch(order.ready_at) or now)
 
 
+def retry_delay(attempt: int, waited: float) -> float:
+    """When to look again for an order that nobody could take: after 2 s, 3 s, ... then every 10 s.
+
+    Retries only have to catch riders who ride into range. Everything else (coming online, delivering, letting an
+    offer go) wakes the waiting orders at once. So after five minutes an order is looked at less and less often, down
+    to every two minutes: one that never finds a rider must not keep the worker busy for ever."""
+    delay = min(settings.dispatch_retry_max_seconds, settings.dispatch_retry_seconds * 1.5 ** min(attempt - 1, 6))
+    return max(delay, min(waited / 30, 120.0)) if waited > 300 else delay
+
+
 # ---------- choosing a rider for an order ----------
 
 
@@ -124,7 +134,16 @@ class Room:
     fleet: str | None
 
 
-async def _free_riders(session: AsyncSession, rider_ids: list[uuid.UUID], fleet: str | None) -> dict[uuid.UUID, Room]:
+async def orders_waiting_near(session: AsyncSession, lat: float, lng: float, km: float, fleet: str | None = None) -> int:
+    """READY orders around here that nobody has and nobody is being asked about. An order with an open offer is not
+    waiting for a rider: it has one who is thinking, and who does not count as free either (free_riders)."""
+    rows = await session.execute(
+        select(Order.pickup_lat, Order.pickup_lng).where(*_waiting_near(lat, lng, km, fleet), ~_has_open_offer())
+    )
+    return sum(haversine_km(lat, lng, pickup_lat, pickup_lng) <= km for pickup_lat, pickup_lng in rows)
+
+
+async def free_riders(session: AsyncSession, rider_ids: list[uuid.UUID], fleet: str | None) -> dict[uuid.UUID, Room]:
     """The riders among these, of this fleet, with room for at least one more order."""
     pending = func.count(Offer.id)
     rows = await session.execute(
@@ -184,10 +203,8 @@ async def _choose_rider(
     session: AsyncSession, order: Order, nearby: list[NearbyRider], searched_km: float, everyone: bool
 ) -> Choice | None:
     """The best rider among `nearby`, locked. None means: look further out before deciding."""
-    free = await _free_riders(session, [r.id for r in nearby], order.fleet) if nearby else {}
-    around = _waiting_near(order.pickup_lat, order.pickup_lng, scoring.SURGE_AREA_KM, order.fleet)
-    waiting = await session.execute(select(Order.pickup_lat, Order.pickup_lng).where(*around))
-    demand = sum(haversine_km(order.pickup_lat, order.pickup_lng, lat, lng) <= scoring.SURGE_AREA_KM for lat, lng in waiting)
+    free = await free_riders(session, [r.id for r in nearby], order.fleet) if nearby else {}
+    demand = await orders_waiting_near(session, order.pickup_lat, order.pickup_lng, scoring.SURGE_AREA_KM, order.fleet)
     supply = sum(r.id in free and r.distance_km <= scoring.SURGE_AREA_KM for r in nearby)
     surge = scoring.surge_level(demand, supply)
     radius = settings.dispatch_radius_km * (scoring.SURGE_RADIUS_FACTOR if surge.level == "surge" else 1.0)
@@ -273,7 +290,7 @@ async def work_for(rider_id: uuid.UUID) -> tuple[int, list[uuid.UUID]]:
         reachable = [o for o, distance in distances.items() if distance <= settings.dispatch_radius_km]
         if not reachable:  # nearly always
             return 0, []
-        free = await _free_riders(session, [rider_id], fleet)
+        free = await free_riders(session, [rider_id], fleet)
     reachable.sort(key=lambda o: scoring.rank(distances[o], _waited(o, now)))
     slots = free[rider_id].slots if rider_id in free else 0
     return slots, [o.id for o in reachable[:MAX_ORDERS_PER_WAKE]]
@@ -324,7 +341,7 @@ async def _decide(order_id: uuid.UUID, nearby: list[NearbyRider], searched_km: f
 
         if choice.candidate is None or choice.rider is None:
             order.dispatch_attempts, order.last_dispatch_at = attempt, utcnow()
-            delay = min(settings.dispatch_retry_max_seconds, settings.dispatch_retry_seconds * 1.5 ** min(attempt - 1, 6))
+            delay = retry_delay(attempt, _waited(order, time.time()))
             if attempt & (attempt - 1) == 0:  # searches 1, 2, 4, 8, ...: enough history without flooding the table
                 session.add(OrderEvent(order_id=order.id, type="no_rider_available", data={"attempt": attempt, "surge": surge}))
             return DispatchResult("no_rider", retry_in=delay, surge=surge, attempt=attempt)

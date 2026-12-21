@@ -6,17 +6,18 @@ from collections import Counter
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
 from app.core.config import settings
 from app.core.db import get_session
-from app.core.geo import haversine_km
 from app.core.redis import get_redis
 from app.core.security import Principal, require_roles
 from app.core.time import utcnow
 from app.dispatch import queue, scoring
+from app.dispatch.engine import free_riders, orders_waiting_near
+from app.dispatch.route import ACTIVE
 from app.models import Offer, Order, OrderEvent, Rider
 from app.orders import service as orders
 from app.riders.locations import nearby_online_riders, online_rider_count
@@ -40,9 +41,11 @@ async def overview(_: Principal = Depends(admin_only), session: AsyncSession = D
     avg_assign = await session.scalar(
         select(func.avg(func.extract("epoch", Order.assigned_at - Order.ready_at))).where(recent_orders, Order.assigned_at.is_not(None))
     )
-    refunds_due = await session.scalar(
-        select(func.count()).select_from(Order).where(recent_orders, Order.payment_status == "REFUND_DUE")
-    )
+    refunds_due, refund_amount = (
+        await session.execute(
+            select(func.count(), func.coalesce(func.sum(Order.refund_due), 0)).where(recent_orders, Order.refund_due > 0)
+        )
+    ).one()
     double_assigned = await session.scalar(
         select(func.count()).select_from(
             select(Offer.order_id)
@@ -55,7 +58,8 @@ async def overview(_: Principal = Depends(admin_only), session: AsyncSession = D
     over_capacity = await session.scalar(select(func.count()).select_from(Rider).where(Rider.active_orders > Rider.capacity))
     return {
         "orders_by_status": by_status,
-        "refunds_due": refunds_due or 0,
+        "refunds_due": refunds_due,  # which ones: GET /api/orders?refund_due=true
+        "refund_amount_due": float(refund_amount),
         "riders_online": await online_rider_count(redis),
         "open_offers": open_offers or 0,
         "offers_by_outcome": offer_outcomes,
@@ -66,41 +70,55 @@ async def overview(_: Principal = Depends(admin_only), session: AsyncSession = D
     }
 
 
-@router.get("/delays", summary="Late and at-risk orders with their classified delay reasons")
-async def delays(
-    include_on_time: bool = Query(default=False),
-    limit: int = Query(default=200, ge=1, le=1000),
-    _: Principal = Depends(admin_only),
-    session: AsyncSession = Depends(get_session),
-) -> dict:
-    active = list(
-        (
-            await session.scalars(
-                select(Order)
-                .where(Order.status.in_(("PLACED", "ACCEPTED", "READY", "PICKED_UP")))
-                .order_by(Order.created_at)
-                .limit(limit)
-            )
-        ).all()
-    )
+async def _late(session: AsyncSession, query: Select, limit: int, *, on_time_too: bool = False) -> dict:
+    """Classify the first `limit` orders of the query and keep the late ones."""
+    found = list((await session.scalars(query.limit(limit + 1))).all())
+    checked, truncated = found[:limit], len(found) > limit
     events_by_order: dict[uuid.UUID, list[OrderEvent]] = {}
-    if active:
+    if checked:
         rows = await session.scalars(
-            select(OrderEvent).where(OrderEvent.order_id.in_([o.id for o in active])).order_by(OrderEvent.created_at)
+            select(OrderEvent).where(OrderEvent.order_id.in_([o.id for o in checked])).order_by(OrderEvent.created_at)
         )
         for event in rows:
             events_by_order.setdefault(event.order_id, []).append(event)
-    riders = await load_riders(get_redis(), [o.rider_id for o in active if o.rider_id])
-    now = time.time()
-    results, causes = [], Counter()
-    for order in active:
-        report = classify(order, events_by_order.get(order.id, []), riders.get(str(order.rider_id)), now)
-        if not include_on_time and not (report["is_late"] or report["at_risk"]):
+    riders = await load_riders(get_redis(), [o.rider_id for o in checked if o.rider_id and o.status in ACTIVE])
+    now, results, causes = time.time(), [], Counter()
+    for order in checked:
+        rider = riders.get(str(order.rider_id)) if order.status in ACTIVE else None
+        report = classify(order, events_by_order.get(order.id, []), rider, now)
+        if not on_time_too and not (report["is_late"] or report["at_risk"]):
             continue
         if report["primary"]:
             causes[report["primary"]["code"]] += 1
         results.append({"order_id": str(order.id), "status": order.status, **{k: v for k, v in report.items() if k != "promised_at_iso"}})
-    return {"count": len(results), "primary_causes": dict(causes.most_common()), "orders": results}
+    return {"count": len(results), "primary_causes": dict(causes.most_common()), "truncated": truncated, "orders": results}
+
+
+@router.get("/delays", summary="Late and at-risk orders with their classified delay reasons, before and after delivery")
+async def delays(
+    include_on_time: bool = Query(default=False, description="List every open order, not only late and at-risk ones"),
+    delivered_hours: int = Query(default=24, ge=0, le=168, description="How far back to look for late deliveries"),
+    limit: int = Query(default=200, ge=1, le=1000, description="The most orders to look at, open and delivered each"),
+    _: Principal = Depends(admin_only),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """`orders` are the open ones, to act on. The one promised earliest comes first, and orders still waiting for their
+    payment come last: nobody is cooking those. `delivered_late` holds the late deliveries of the last hours, newest
+    first. `truncated` says that there were more than `limit` to look at."""
+    open_orders = (
+        select(Order).where(Order.status.in_(("PLACED", "ACCEPTED", *ACTIVE))).order_by(Order.payment_status != "PAID", Order.promised_at)
+    )
+    since = utcnow() - timedelta(hours=delivered_hours)
+    delivered_late = (
+        select(Order)
+        .where(Order.status == "DELIVERED", Order.delivered_at > Order.promised_at, Order.delivered_at > since)
+        .where(Order.updated_at > since)  # says nothing new, but there is an index on it
+        .order_by(Order.delivered_at.desc())
+    )
+    return {
+        **await _late(session, open_orders, limit, on_time_too=include_on_time),
+        "delivered_late": {"hours": delivered_hours, **await _late(session, delivered_late, limit)},
+    }
 
 
 @router.get("/riders", summary="Online riders with position and load (for a live map)")
@@ -159,13 +177,11 @@ async def surge(
     _: Principal = Depends(admin_only),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
+    """Counted exactly as the dispatcher counts it, for riders and orders of every fleet."""
     nearby = await nearby_online_riders(get_redis(), lat, lng, scoring.SURGE_AREA_KM)
-    supply = await session.scalar(
-        select(func.count()).select_from(Rider).where(Rider.id.in_([r.id for r in nearby]), Rider.active_orders < Rider.capacity)
-    )
-    waiting = await session.execute(select(Order.pickup_lat, Order.pickup_lng).where(Order.status == "READY", Order.rider_id.is_(None)))
-    demand = sum(1 for plat, plng in waiting if haversine_km(lat, lng, plat, plng) <= scoring.SURGE_AREA_KM)
-    return {"area_km": scoring.SURGE_AREA_KM, **scoring.surge_level(demand, supply or 0).as_dict()}
+    supply = len(await free_riders(session, [r.id for r in nearby], None))
+    demand = await orders_waiting_near(session, lat, lng, scoring.SURGE_AREA_KM)
+    return {"area_km": scoring.SURGE_AREA_KM, **scoring.surge_level(demand, supply).as_dict()}
 
 
 @router.post(
@@ -182,4 +198,5 @@ async def take_back(
 ) -> dict:
     """For a rider who accepted and then cannot collect the food (dead phone, breakdown): `/api/ops/delays`
     shows them as RIDER_OFFLINE. The system never moves an accepted order by itself."""
-    return await orders.order_view(await orders.take_back(session, principal, order_id, body.reason if body else None))
+    order = await orders.take_back(session, principal, order_id, body.reason if body else None)
+    return await orders.order_view(order, principal)

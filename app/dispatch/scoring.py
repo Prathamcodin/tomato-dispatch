@@ -7,7 +7,8 @@ Score = how many km later the food arrives than if a free rider already stood at
 Batching: two orders that travel in the bag together on nearly the same route. Under pressure they get a
 bonus, because one rider then serves two customers.
 
-Surge compares demand (READY orders waiting near the restaurant) with supply (riders with a free slot there):
+Surge compares demand (READY orders near the restaurant that nobody has or is being asked about) with supply
+(riders with a free slot there, open offers counted as taken):
   normal  demand <= supply        the nearest rider wins
   busy    demand up to 2x supply  batching gets a bonus
   surge   demand > 2x supply      a bigger bonus, and the search radius grows by half

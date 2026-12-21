@@ -55,9 +55,14 @@ class Settings(BaseSettings):
     # Payments. The graders sign events with this secret; outside test mode, production refuses to start with it.
     webhook_secret: str = GRADERS_WEBHOOK_SECRET
     webhook_tolerance_seconds: int = 300
+    # An order still not paid (in full) this long after the last we heard about its payment is cancelled.
+    unpaid_order_timeout_minutes: int = 30
 
     # Test hook POST /api/eval/actors; off unless EVAL_MODE=true
     eval_mode: bool = False
+
+    # Orders: how far from the restaurant we deliver, in a straight line
+    max_delivery_km: float = 15.0
 
     # Dispatch
     offer_timeout_seconds: int = 30

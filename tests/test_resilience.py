@@ -1,21 +1,29 @@
 """When something around us breaks: Redis gone, oversized or broken requests, crashes."""
 
 import asyncio
+import contextlib
 import json
 import logging
+import socket
+import time
 import uuid
+from urllib.parse import urlsplit
 
+import httpx
 import pytest
 from sqlalchemy import text
 
 from app.core import redis as redis_module
 from app.core.config import settings
-from app.core.db import close_db, init_db, session_factory
+from app.core.db import close_db, get_engine, init_db, session_factory
 from app.core.logging import JsonFormatter
 from app.core.redis import close_redis, get_redis, init_redis
 from app.dispatch.worker import reconcile_once
+from app.main import app
 from app.orders import service
-from tests.helpers import actors, an_admin, auth, give, pay, ping, place, ready_order, set_status
+from app.tracking.hub import hub
+from tests.conftest import TABLES
+from tests.helpers import actors, an_admin, auth, give, open_offers, pay, ping, place, ready_order, set_status
 
 
 @pytest.fixture
@@ -49,23 +57,73 @@ async def test_orders_and_payments_keep_working_without_redis(client, without_re
     seen = (await client.get(f"/api/orders/{assigned['id']}", headers=auth(cust))).json()
     assert seen["status"] == "PICKED_UP" and seen["rider_id"] == rider["id"] and seen["eta_minutes"]
     # What truly needs Redis says so clearly, and asks the client to come back.
-    down = await client.post(f"/api/riders/{rider['id']}/location", json={"lat": 1, "lng": 1}, headers=auth(rider))
-    assert down.status_code == 503 and down.json()["error"]["code"] == "TEMPORARILY_UNAVAILABLE" and down.headers["Retry-After"]
+    ping_url = f"/api/riders/{rider['id']}/location"
+    for down in (
+        await client.post(ping_url, json={"lat": 1, "lng": 1}, headers=auth(rider)),
+        await client.get(f"/api/orders/{assigned['id']}/track", headers=auth(cust)),
+        await client.get(f"/api/riders/{rider['id']}/stream", headers=auth(rider)),
+    ):
+        assert down.status_code == 503 and down.json()["error"]["code"] == "TEMPORARILY_UNAVAILABLE" and down.headers["Retry-After"]
+    assert hub.connections == 0
     ready = await client.get("/readyz")
     assert ready.status_code == 503 and ready.json()["error"]["details"] == {"failing": ["redis"]}
     assert (await client.get("/healthz")).status_code == 200
 
 
+async def test_the_app_starts_while_redis_is_away_and_dispatches_once_it_is_back(monkeypatch):
+    real = urlsplit(settings.redis_url)
+    init_redis()
+    await get_redis().flushdb()
+    await close_redis()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]  # nothing listens here until we start the relay below
+    monkeypatch.setattr(settings, "redis_url", f"redis://127.0.0.1:{port}{real.path}")
+    monkeypatch.setattr(settings, "worker_mode", "embedded")
+
+    async def relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        up_reader, up_writer = await asyncio.open_connection(real.hostname, real.port)
+
+        async def pump(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> None:
+            with contextlib.suppress(OSError):
+                while data := await source.read(65536):
+                    sink.write(data)
+                    await sink.drain()
+            sink.close()
+
+        await asyncio.gather(pump(reader, up_writer), pump(up_reader, writer))
+
+    async with app.router.lifespan_context(app):
+        async with get_engine().begin() as conn:
+            await conn.execute(text(f"TRUNCATE {TABLES} CASCADE"))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=30) as c:
+            a = await actors(c, riders=1)
+            cust, rest, rider = a["customers"][0], a["restaurants"][0], a["riders"][0]
+            order = await ready_order(c, cust, rest)  # placed, paid and cooked without Redis
+            server = await asyncio.start_server(relay, "127.0.0.1", port)  # Redis is back
+            try:
+                await ping(c, rider, rest["lat"], rest["lng"])
+                deadline = time.time() + 15
+                while not (offers := await open_offers(c, rider)):
+                    assert time.time() < deadline, "the worker did not come back to life"
+                    await asyncio.sleep(0.1)
+                assert offers[0]["order_id"] == order["id"]
+            finally:
+                server.close()
+    redis_module._skip_until = 0.0
+
+
 async def test_when_every_database_connection_is_busy_the_answer_is_a_503(client, monkeypatch):
     for name, value in {"db_pool_size": 1, "db_max_overflow": 0, "db_pool_timeout_seconds": 0.2}.items():
         monkeypatch.setattr(settings, name, value)
-    a = await actors(client)
+    a = await actors(client, riders=1)
     await close_db()
     init_db()
     async with session_factory()() as hog:
         await hog.execute(text("SELECT 1"))  # holds the only connection
-        busy = await client.get("/api/orders", headers=auth(a["customers"][0]))
-        assert busy.status_code == 503 and busy.json()["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
+        for path, who in (("/api/orders", a["customers"][0]), (f"/api/riders/{a['riders'][0]['id']}/stream", a["riders"][0])):
+            busy = await client.get(path, headers=auth(who))
+            assert busy.status_code == 503 and busy.json()["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
     assert (await client.get("/api/orders", headers=auth(a["customers"][0]))).status_code == 200
 
 

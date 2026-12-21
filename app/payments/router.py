@@ -26,6 +26,7 @@ router = APIRouter(prefix="/api/payments", tags=["Payments"])
             "or INVALID_PAYLOAD",
         },
         404: {"model": ErrorResponse, "description": "Unknown order"},
+        409: {"model": ErrorResponse, "description": "EVENT_ID_REUSED: the id belongs to a different payment"},
     },
     openapi_extra={
         "requestBody": {
@@ -49,7 +50,8 @@ async def payment_webhook(
 ) -> dict:
     """Header `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`.
     The signature is checked against the raw bytes of the body. Each event id takes effect once; sending it
-    again returns 200 with `"duplicate": true` and changes nothing."""
+    again returns 200 with `"duplicate": true` and changes nothing. Money that is too much is kept as the order's
+    `refund_due`."""
     raw_body = await request.body()
     return await service.process_webhook(session, raw_body, x_signature)
 

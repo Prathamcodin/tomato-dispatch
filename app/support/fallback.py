@@ -4,7 +4,7 @@ import re
 
 from app.support.tools import SupportTools
 
-LATE_WORDS = re.compile(r"\b(late|delay|delayed|slow|long|taking|why|still|stuck|waiting)\b", re.I)
+LATE_WORDS = re.compile(r"\b(late|delay|delayed|slow|long|taking|took|why|still|stuck|waiting)\b", re.I)
 
 
 def _when(minutes: int | None) -> str:
@@ -18,6 +18,23 @@ def _when(minutes: int | None) -> str:
 def _inline(sentence: str) -> str:
     """Lower-case the first letter to use it inside a sentence, but leave "GPS" alone."""
     return sentence if sentence[:2].isupper() else sentence[:1].lower() + sentence[1:]
+
+
+def _main_reason(delay: dict) -> str:
+    if not delay["reasons"]:
+        return ""
+    main = delay["reasons"][0]
+    return f" Main reason: {_inline(main['reason'])} ({_inline(main['evidence'])})."
+
+
+def _why_it_was_late(eta: dict, tools: SupportTools) -> str:
+    """The order has arrived, and the customer wants to know what took so long."""
+    if not eta["is_late"]:
+        return "Your order has been delivered, and it arrived within the time we promised."
+    minutes = eta["minutes_late"]
+    how_much = f"about {minutes} minutes" if minutes > 1 else "about a minute" if minutes else "less than a minute"
+    text = f"Your order was delivered {how_much} later than we promised, and we are sorry about that."
+    return text + _main_reason(tools.run("get_delay_analysis"))
 
 
 def answer(question: str, tools: SupportTools) -> str:
@@ -51,19 +68,18 @@ def answer(question: str, tools: SupportTools) -> str:
         where = f" and is about {distance:.1f} km from you" if isinstance(distance, (int, float)) else ""
         text = f"Your rider has your food{where}. It should reach you {when}."
     elif status == "DELIVERED":
-        text = "Your order has been delivered. Enjoy your meal!"
+        return _why_it_was_late(eta, tools) if wants_reason else "Your order has been delivered. Enjoy your meal!"
     else:
         reason = status_info.get("cancel_reason")
-        text = "This order was cancelled" + (f" ({reason})." if reason else ".")
+        return "This order was cancelled" + (f" ({reason})." if reason else ".")
 
-    if status in ("DELIVERED", "CANCELLED") or not (wants_reason or eta["is_late"] or eta["at_risk_of_being_late"]):
+    if not (wants_reason or eta["is_late"] or eta["at_risk_of_being_late"]):
         return text
     delay = tools.run("get_delay_analysis")
     if delay["minutes_late"]:
         text += f" It is running about {delay['minutes_late']} minutes late."
     if delay["reasons"]:
-        main = delay["reasons"][0]
-        text += f" Main reason: {_inline(main['reason'])} ({_inline(main['evidence'])})."
+        text += _main_reason(delay)
     elif status == "PLACED":
         text += " That is the only thing it is waiting for."
     elif eta["promised_in_minutes"] and not eta["at_risk_of_being_late"]:

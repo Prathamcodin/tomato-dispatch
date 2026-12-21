@@ -19,7 +19,7 @@ from app.core.security import Principal, current_principal, current_principal_st
 from app.models import ORDER_STATUSES
 from app.orders import service
 from app.schemas import ErrorResponse, OrderCreate, OrderList, OrderOut, StatusChange, TimelineOut, normalize_status
-from app.tracking.hub import hub, sse_event
+from app.tracking.hub import CLOSED, hub, sse_event
 from app.tracking.state import followed_rider, load_order_state, order_state, tracking_payload
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
@@ -57,12 +57,13 @@ async def create_order(
     if replayed:
         response.headers["Idempotent-Replayed"] = "true"
     response.headers["Location"] = f"/api/orders/{order.id}"
-    return await service.order_view(order)
+    return await service.order_view(order, principal)
 
 
 @router.get("", response_model=OrderList, summary="List my orders (admins see all)")
 async def list_orders(
     status: str | None = Query(default=None, description=f"One of {', '.join(ORDER_STATUSES)}"),
+    refund_due: bool = Query(default=False, description="Only orders with money to give back"),
     limit: int = Query(default=50, ge=1, le=500),
     principal: Principal = Depends(current_principal),
     session: AsyncSession = Depends(get_session),
@@ -71,7 +72,8 @@ async def list_orders(
         wanted = normalize_status(status) if status else None
     except ValueError as exc:
         raise Unprocessable(str(exc), details=[{"field": "status", "message": str(exc)}]) from exc
-    return {"orders": await service.order_views(await service.list_orders(session, principal, wanted, limit))}
+    orders = await service.list_orders(session, principal, wanted, limit, refund_due=refund_due)
+    return {"orders": await service.order_views(orders, principal)}
 
 
 @router.get("/{order_id}", response_model=OrderOut, summary="Get one order", responses=ERRORS)
@@ -81,9 +83,10 @@ async def get_order(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """For the order's customer, restaurant and current rider, and for admins. The rider's position is shown while they
-    are working on the order. A rider with an open offer sees the job, but not whose order it is."""
+    are working on the order. A rider with an open offer sees the job, but not whose order it is, and one who has
+    finished it no longer sees the customer's address."""
     order = await service.get_order_for(session, principal, order_id, or_offered=True)
-    return await service.order_view_for(principal, order)
+    return await service.order_view(order, principal)
 
 
 @router.post(
@@ -101,7 +104,7 @@ async def change_status(
     """Legal moves: PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED, plus CANCELLED by the rules in the README.
     Restaurants accept (only after payment) and mark READY; the assigned rider marks PICKED_UP and DELIVERED."""
     order, _changed = await service.change_status(session, principal, order_id, body.status, body.reason)
-    return await service.order_view(order)
+    return await service.order_view(order, principal)
 
 
 @router.get("/{order_id}/events", response_model=TimelineOut, summary="The order's full timeline", responses=ERRORS)
@@ -143,7 +146,7 @@ def event_id() -> str:
     responses={
         200: {
             "content": {"text/event-stream": {}},
-            "description": "Each event is `data: {json}` with type snapshot | status | location | assigned | dispatch, "
+            "description": "Each event is `data: {json}` with type snapshot | status | location | assigned | dispatch | closed, "
             "the order status, the rider's position and the ETA.",
         },
         **ERRORS,
@@ -154,17 +157,19 @@ async def track_order(
     request: Request,
     principal: Principal = Depends(current_principal_stream),
     session: AsyncSession = Depends(get_session),
+    _: None = Depends(rate_limit("streams", capacity=300, per_minute=600)),
 ) -> StreamingResponse:
     """Open with `Authorization: Bearer <token>` or `?token=<token>` (for browser EventSource).
     The first event is a full snapshot; then a `location` event arrives with every rider ping (about every 5 s),
-    each carrying a fresh ETA, plus `status` events on every change. The stream ends after DELIVERED or CANCELLED."""
+    each carrying a fresh ETA, plus `status` events on every change. The stream ends after DELIVERED or CANCELLED.
+    One person can follow the same order on five screens: a sixth closes the oldest, whose last event is `closed`."""
     order = await service.get_order_for(session, principal, order_id)
     state = order_state(order)
     await session.close()  # do not hold a database connection for the life of the stream
 
     redis = get_redis()
+    await redis.ping()  # nothing to follow without it: a clean 503 now, and not a stream that breaks at once
     channel = keys.order_channel(order_id)
-    queue = hub.subscribe(channel)
 
     def theirs(rider_id: str | None) -> bool:
         """A rider may follow an order only while it is theirs; everybody else here stays a party for good."""
@@ -172,6 +177,7 @@ async def track_order(
 
     async def stream():
         nonlocal state
+        queue = hub.subscribe(channel, principal.id)
         try:
             yield "retry: 3000\n\n"
             # Look again now that we are listening, so a change made since the first read is not missed.
@@ -198,6 +204,9 @@ async def track_order(
                                 continue
                         yield ": keep-alive\n\n"
                         continue
+                    if data is None:
+                        yield CLOSED
+                        return
                     event = json.loads(data)
                     if event["version"] < seen:  # overtaken by a newer one
                         continue
@@ -208,7 +217,7 @@ async def track_order(
                     if event["status"] in FINISHED:
                         return
         finally:
-            hub.unsubscribe(channel, queue)
+            hub.unsubscribe(channel, queue, principal.id)
 
     return StreamingResponse(
         stream(),

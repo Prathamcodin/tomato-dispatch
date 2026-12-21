@@ -3,7 +3,7 @@ import time
 import uuid
 
 import httpx
-from sqlalchemy import update
+from sqlalchemy import text, update
 
 from app.core.config import settings
 from app.core.db import session_factory
@@ -17,6 +17,12 @@ NEAR = {"lat": 12.9716, "lng": 77.5946}
 
 def auth(actor: dict) -> dict:
     return {"Authorization": f"Bearer {actor['token']}"}
+
+
+async def sql(statement: str, **params: object) -> None:
+    """Change the database directly, usually to make time pass."""
+    async with session_factory()() as s, s.begin():
+        await s.execute(text(statement), params)
 
 
 def keyed(actor: dict) -> dict:

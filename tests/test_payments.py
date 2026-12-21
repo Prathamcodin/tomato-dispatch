@@ -164,3 +164,44 @@ async def test_a_fraction_of_a_paisa_is_refused_not_rounded_up_to_the_price(clie
     assert now["status"] == "PLACED" and now["payment_status"] == "PENDING"
     raw = webhook_body(order["id"], 0).replace(b'"amount": 0', b'"amount": 100.000')  # the same money, just written longer
     assert (await send_webhook(client, raw)).json()["payment_status"] == "PAID"
+
+
+async def test_money_paid_twice_or_too_much_is_flagged_for_a_refund(client):
+    a = await actors(client)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+    twice, too_much, exact, in_parts = [await place(client, cust, rest, price=100) for _ in range(4)]
+    for order, amounts in ((twice, (100, 100)), (too_much, (5000,)), (exact, (100,)), (in_parts, (60, 50.5))):
+        for amount in amounts:
+            r = await send_webhook(client, webhook_body(order["id"], amount))
+            assert r.status_code == 200
+        assert r.json()["payment_status"] == "PAID" and r.json()["order_status"] == "ACCEPTED"  # the food still comes
+
+    async def money(order: dict) -> tuple[float, float]:
+        seen = (await client.get(f"/api/orders/{order['id']}", headers=auth(cust))).json()
+        return seen["amount_paid"], seen["refund_due"]
+
+    assert [await money(o) for o in (twice, too_much, exact, in_parts)] == [(200, 100), (5000, 4900), (100, 0), (110.5, 10.5)]
+    overview = (await client.get("/api/ops/overview", headers=auth(an_admin()))).json()
+    assert overview["refunds_due"] == 3 and overview["refund_amount_due"] == 5010.5
+    listed = (await client.get("/api/orders?refund_due=true", headers=auth(an_admin()))).json()["orders"]
+    assert {o["id"] for o in listed} == {twice["id"], too_much["id"], in_parts["id"]}
+    # Cancelling owes them everything they paid, not just the extra.
+    assert (await set_status(client, twice, rest, "CANCELLED")).json()["refund_due"] == 200
+
+
+async def test_an_event_id_that_was_used_for_another_payment_is_refused(client):
+    a = await actors(client)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+    first, second = [await place(client, cust, rest) for _ in range(2)]
+    assert (await send_webhook(client, webhook_body(first["id"], 100, "evt_1"))).json()["payment_status"] == "PAID"
+    for order, amount, kind in ((second, 100, "payment.succeeded"), (first, 99, "payment.succeeded"),
+                                (first, 100, "payment.failed"), (first, 100, "payout.sent")):
+        r = await send_webhook(client, webhook_body(order["id"], amount, "evt_1", kind=kind))
+        assert r.status_code == 409 and r.json()["error"]["code"] == "EVENT_ID_REUSED", (amount, kind)
+    copy = await send_webhook(client, webhook_body(first["id"], 100, "evt_1"))
+    assert copy.status_code == 200 and copy.json()["duplicate"] is True
+    seen = (await client.get(f"/api/orders/{second['id']}", headers=auth(cust))).json()
+    assert seen["payment_status"] == "PENDING"  # not lost in silence: the provider got an error, and a new event pays it
+    assert (await send_webhook(client, webhook_body(second["id"], 100, "evt_2"))).json()["payment_status"] == "PAID"
+    for _ in range(2):  # events we do not handle may repeat as well
+        assert (await send_webhook(client, webhook_body(first["id"], 1, "evt_3", kind="payout.sent"))).status_code == 200

@@ -6,29 +6,34 @@ Order of checks:
    that updates the order, so an event takes effect exactly once, even if two copies arrive
    at the same moment. A later copy (a provider retry, or a capture replayed inside the five
    minutes) gets 200 with "duplicate": true and changes nothing. Answering an error instead
-   would make a real provider retry forever.
-3. payment.succeeded marks the order PAID if the amount covers the total. Only then can the
-   restaurant accept it (or, for restaurants with auto-accept on, it is accepted right away).
-   Money that arrives for a cancelled order is marked REFUND_DUE.
+   would make a real provider retry forever. The same id on a different payment is no copy: it
+   gets a 409, because calling it a duplicate would lose that payment without a word.
+3. payment.succeeded marks the order PAID once everything paid so far covers the total. Only then
+   can the restaurant accept it (or, for restaurants with auto-accept on, it is accepted right away).
+4. Every payment is added to the order's amount_paid, so money that is too much is never lost sight
+   of: a second payment, a larger one, or one for a cancelled order all show up as refund_due.
 """
 
 import json
+import logging
 import uuid
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.after import Step, run_after_commit
 from app.core.config import settings
-from app.core.errors import BadRequest, NotFound
+from app.core.errors import BadRequest, Conflict, NotFound
 from app.core.redis import get_redis
 from app.core.time import utcnow
 from app.models import Order, OrderEvent, PaymentEvent, Restaurant
 from app.orders.service import apply_transition
 from app.payments import signature
 from app.tracking.state import order_state, publish_order_event, save_order_state
+
+log = logging.getLogger("tomato.payments")
 
 HANDLED = {"payment.succeeded", "payment.failed"}
 MAX_AMOUNT = Decimal("9999999999.99")  # what the column holds
@@ -66,9 +71,22 @@ def _parse_event(raw_body: bytes) -> tuple[str, str, dict]:
     return event_id, event_type, data if isinstance(data, dict) else {}
 
 
+def _parse_payment(event_type: str, data: dict) -> tuple[uuid.UUID, Decimal | None]:
+    try:
+        order_id = uuid.UUID(str(data.get("order_id")))
+    except ValueError as exc:
+        raise _invalid("data.order_id must be an order id") from exc
+    if data.get("amount") is not None:
+        return order_id, _parse_amount(data["amount"])
+    if event_type == "payment.succeeded":
+        raise _invalid("data.amount is required: we never assume how much was paid")
+    return order_id, None
+
+
 async def process_webhook(session: AsyncSession, raw_body: bytes, signature_header: str | None) -> dict:
     signed_at = signature.verify(settings.webhook_secret, signature_header, raw_body, settings.webhook_tolerance_seconds)
     event_id, event_type, data = _parse_event(raw_body)
+    order_id, amount = _parse_payment(event_type, data) if event_type in HANDLED else (None, None)
     after: list[Step] = []
 
     async with session.begin():
@@ -88,6 +106,11 @@ async def process_webhook(session: AsyncSession, raw_body: bytes, signature_head
         if inserted.first() is None:
             existing = await session.get(PaymentEvent, event_id)
             assert existing is not None
+            if (existing.type, existing.order_id, existing.amount) != (event_type, order_id, amount):
+                log.warning("payment event id used twice for different payments",
+                            extra={"data": {"event_id": event_id, "first_order": str(existing.order_id), "order_id": str(order_id)}})
+                raise Conflict("This event id was already used for a different payment", code="EVENT_ID_REUSED",
+                               details={"event_id": event_id})
             order = await session.get(Order, existing.order_id) if existing.order_id else None
             return {
                 "received": True,
@@ -105,14 +128,6 @@ async def process_webhook(session: AsyncSession, raw_body: bytes, signature_head
             record.outcome = "ignored"
             return {"received": True, "event_id": event_id, "outcome": "ignored"}
 
-        try:
-            order_id = uuid.UUID(str(data.get("order_id")))
-        except ValueError as exc:
-            raise _invalid("data.order_id must be an order id") from exc
-        if event_type == "payment.succeeded" and data.get("amount") is None:
-            raise _invalid("data.amount is required: we never assume how much was paid")
-        amount = _parse_amount(data["amount"]) if data.get("amount") is not None else None
-
         order = (
             await session.execute(
                 select(Order).where(Order.id == order_id).with_for_update(key_share=True).execution_options(populate_existing=True)
@@ -124,17 +139,14 @@ async def process_webhook(session: AsyncSession, raw_body: bytes, signature_head
         record.amount = amount
 
         if event_type == "payment.succeeded":
-            already = await session.scalar(
-                select(func.coalesce(func.sum(PaymentEvent.amount), 0)).where(
-                    PaymentEvent.order_id == order.id, PaymentEvent.outcome == "underpaid"
-                )
-            )
+            assert amount is not None
+            order.amount_paid += amount
             if order.status == "CANCELLED":
                 order.payment_status = "REFUND_DUE"
                 outcome = "refund_due"
             elif order.payment_status == "PAID":
                 outcome = "already_paid"
-            elif (amount or 0) + (already or 0) < order.total:
+            elif order.amount_paid < order.total:
                 order.payment_status = "UNDERPAID"
                 outcome = "underpaid"
             else:
@@ -156,12 +168,15 @@ async def process_webhook(session: AsyncSession, raw_body: bytes, signature_head
         order.version += 1
         order.updated_at = utcnow()
         record.outcome = outcome
+        details = {"event_id": event_id, "event_type": event_type, "amount": None if amount is None else float(amount), "outcome": outcome}
+        if order.refund_due:
+            details["refund_due"] = float(order.refund_due)
         session.add(
             OrderEvent(
                 order_id=order.id,
                 type="payment",
                 actor_role="payments",
-                data={"event_id": event_id, "event_type": event_type, "amount": float(amount) if amount is not None else None, "outcome": outcome},
+                data=details,
             )
         )
 

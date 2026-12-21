@@ -10,7 +10,7 @@ from app.core.db import session_factory
 from app.dispatch.engine import dispatch_order
 from app.models import Order
 from app.support.tools import SupportTools, load_context
-from tests.helpers import accept, actors, an_admin, auth, give, ping, put_restaurant_at, ready_order, set_status
+from tests.helpers import accept, actors, an_admin, auth, give, keyed, pay, ping, put_restaurant_at, ready_order, set_status
 from tests.test_tracking import events_of
 
 HIDDEN = {"lat": 12.9999, "lng": 77.6111}  # where the rider goes once the order is none of their business
@@ -109,3 +109,32 @@ async def test_an_accepted_order_is_visible_to_its_rider(client):
     assert accepted.json()["order"]["customer_id"] == order["customer_id"]
     full = await client.get(f"/api/orders/{order['id']}", headers=auth(near))
     assert full.status_code == 200 and full.json()["customer_id"] == order["customer_id"]
+
+
+@pytest.mark.parametrize("ending", ["DELIVERED", "CANCELLED"])
+async def test_a_rider_does_not_keep_the_customers_address(client, ending):
+    a = await actors(client, riders=1)
+    rest, cust, rider = a["restaurants"][0], a["customers"][0], a["riders"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    body = {"restaurant_id": rest["id"], "items": ["Dosa"], "notes": "Flat 4B, ring twice"}
+    order = (await client.post("/api/orders", json=body, headers=keyed(cust))).json()
+    await pay(client, order)
+    await set_status(client, order, rest, "READY")
+    await give(client, order, rider)
+
+    async def seen_by(who: dict) -> list[dict]:
+        one = await client.get(f"/api/orders/{order['id']}", headers=auth(who))
+        many = await client.get("/api/orders", headers=auth(who))
+        return [one.json(), many.json()["orders"][0]]
+
+    for view in await seen_by(rider):  # on the job they need all of it
+        assert view["dropoff"] == order["dropoff"] and view["customer_id"] == cust["id"] and view["notes"]
+    if ending == "DELIVERED":
+        await set_status(client, order, rider, "PICKED_UP")
+    last = await set_status(client, order, rider if ending == "DELIVERED" else rest, ending)
+    assert last.status_code == 200
+    for view in await seen_by(rider) + ([last.json()] if ending == "DELIVERED" else []):
+        assert (view["dropoff"], view["customer_id"], view["notes"]) == (None, None, None)
+        assert view["id"] == order["id"] and view["status"] == ending and view["pickup"] and view["total"]  # their own history
+    for view in await seen_by(cust) + await seen_by(rest) + await seen_by(an_admin()):
+        assert view["dropoff"] == order["dropoff"] and view["customer_id"] == cust["id"]

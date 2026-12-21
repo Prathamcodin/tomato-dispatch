@@ -7,7 +7,8 @@
   expiry      expire offers past their 30-second deadline and re-dispatch those orders
   presence    take riders silent for 60 s offline; their open offers move on at once
   reconcile   safety net, run by one worker at a time: a READY order that somehow has no rider, no offer and
-              no retry is queued again, and cached order states that are lost or out of date are repaired
+              no retry is queued again, cached order states that are lost or out of date are repaired, and orders
+              nobody paid for are cancelled
 
 Run it as its own process (python -m app.worker) or inside the API process (WORKER_MODE=embedded).
 Running several copies is safe; that is how the race tests exercise it.
@@ -23,6 +24,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
+from redis.exceptions import RedisError
 from sqlalchemy import Row, or_, select, text
 
 from app.core import keys
@@ -33,6 +35,7 @@ from app.dispatch import queue
 from app.dispatch.engine import DispatchResult, dispatch_order, work_for
 from app.dispatch.route import ACTIVE
 from app.models import Order, OrderEvent
+from app.orders.service import cancel_unpaid
 from app.riders.locations import sweep_offline
 from app.tracking.state import (
     TERMINAL,
@@ -105,15 +108,13 @@ async def _handle_job(message_id: str, fields: dict, semaphore: asyncio.Semaphor
 
 async def consume_loop(stop: asyncio.Event, consumer: str) -> None:
     redis = get_redis()
-    await queue.ensure_group(redis)
     semaphore = asyncio.Semaphore(settings.worker_concurrency)
     running: set[asyncio.Task] = set()
     while not stop.is_set():
         try:
             jobs = await queue.read_jobs(redis, consumer, count=settings.worker_concurrency, block_ms=1000)
-        except Exception:
-            log.warning("could not read dispatch jobs", exc_info=True)
-            await asyncio.sleep(1)
+        except Exception as exc:
+            await _trouble(stop, "could not read dispatch jobs", exc)
             continue
         for message_id, fields in jobs:
             await semaphore.acquire()
@@ -135,8 +136,8 @@ async def reclaim_loop(stop: asyncio.Event, consumer: str) -> None:
                 elif "order_id" in fields:
                     await queue.enqueue(redis, fields["order_id"], "reclaimed")
                 await queue.ack(redis, message_id)
-        except Exception:
-            log.warning("reclaim failed", exc_info=True)
+        except Exception as exc:
+            await _trouble(stop, "reclaim failed", exc)
 
 
 async def delayed_loop(stop: asyncio.Event) -> None:
@@ -144,8 +145,8 @@ async def delayed_loop(stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
             await queue.move_due(redis)
-        except Exception:
-            log.warning("moving delayed jobs failed", exc_info=True)
+        except Exception as exc:
+            await _trouble(stop, "moving delayed jobs failed", exc)
         await _sleep(stop, 0.25)
 
 
@@ -179,8 +180,8 @@ async def expiry_loop(stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
             await expire_offers("expires_at <= clock_timestamp()", "timeout")
-        except Exception:
-            log.warning("offer expiry failed", exc_info=True)
+        except Exception as exc:
+            await _trouble(stop, "offer expiry failed", exc)
         await _sleep(stop, 0.5)
 
 
@@ -194,18 +195,19 @@ async def presence_loop(stop: asyncio.Event) -> None:
                 await expire_offers("rider_id = ANY(:rider_ids)", "rider_offline", {"rider_ids": ids})
                 for rider_id in gone:
                     await publish_ops_event(redis, {"type": "rider_offline", "rider_id": rider_id})
-        except Exception:
-            log.warning("presence sweep failed", exc_info=True)
+        except Exception as exc:
+            await _trouble(stop, "presence sweep failed", exc)
         await _sleep(stop, 2)
 
 
-# Longer than the longest retry delay, so an order that is merely waiting for its retry is left alone.
+# Quiet for longer than its retry delay (engine.retry_delay), so an order that merely waits for its retry is left alone.
 FORGOTTEN = text(
     """
     SELECT o.id FROM orders o
     WHERE o.status = 'READY' AND o.rider_id IS NULL
       AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING')
-      AND coalesce(o.last_dispatch_at, o.ready_at) < clock_timestamp() - make_interval(secs => :quiet)
+      AND coalesce(o.last_dispatch_at, o.ready_at) < clock_timestamp()
+          - make_interval(secs => :quiet + least(extract(epoch FROM clock_timestamp() - o.ready_at) / 30, 120))
     ORDER BY o.ready_at
     LIMIT 500
     """
@@ -216,6 +218,7 @@ RECONCILED_AT = "reconcile:at"
 
 
 async def reconcile_once() -> int:
+    await cancel_unpaid()
     redis = get_redis()
     started = time.time()
     # Everything that changed since the last good run, finished orders included, however long Redis was away.
@@ -266,8 +269,15 @@ async def reconcile_loop(stop: asyncio.Event) -> None:
         try:
             if await queue.take_turn(get_redis(), "reconcile", 4.5):
                 await reconcile_once()
-        except Exception:
-            log.warning("reconcile failed", exc_info=True)
+        except Exception as exc:
+            await _trouble(stop, "reconcile failed", exc)
+
+
+async def _trouble(stop: asyncio.Event, what: str, exc: Exception) -> None:
+    """A loop never ends because something around it is away, not even at the very start: say so, wait a moment, go on."""
+    away = isinstance(exc, (RedisError, OSError))  # expected during an outage: one line is enough
+    log.warning("%s: %s: %s", what, type(exc).__name__, exc, exc_info=None if away else exc)
+    await _sleep(stop, 1)
 
 
 async def _sleep(stop: asyncio.Event, seconds: float) -> None:
@@ -278,7 +288,6 @@ async def _sleep(stop: asyncio.Event, seconds: float) -> None:
 async def run_worker(stop: asyncio.Event) -> None:
     consumer = consumer_name()
     log.info("dispatch worker started", extra={"data": {"consumer": consumer, "t": time.time()}})
-    await queue.ensure_group(get_redis())
     loops = [
         consume_loop(stop, consumer),
         reclaim_loop(stop, consumer),

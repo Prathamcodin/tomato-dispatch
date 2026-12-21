@@ -60,7 +60,8 @@ def client_ip(request: Request) -> str:
 def _subject(request: Request, by: str) -> str:
     if by == "user":
         auth = request.headers.get("authorization", "")
-        token = auth[7:].strip() if auth.lower().startswith("bearer ") else request.query_params.get("token")
+        query = request.query_params  # event streams may carry the token there
+        token = auth[7:].strip() if auth.lower().startswith("bearer ") else query.get("token") or query.get("access_token")
         if token:
             try:
                 return f"u:{decode_token(token).id}"
