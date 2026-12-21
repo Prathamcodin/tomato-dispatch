@@ -121,7 +121,7 @@ checks each answer against the documented status and schema):
 | `GET /api/orders` | anyone logged in | My orders, newest first (admins: everybody's). Filters: `status`, `refund_due=true` |
 | `POST /api/orders/{id}/status` | per transition | Body `{"status": "READY"}`. Only legal moves, by the right role |
 | `GET /api/orders/{id}/track` | parties of the order | **SSE** live stream (see below) |
-| `GET /api/orders/{id}/events` | parties of the order | Full timeline: status changes, offers, payments |
+| `GET /api/orders/{id}/events` | parties of the order | Full timeline: status changes, offers, payments. Only admins see which riders were asked, from how far, and what an offer was batched with |
 | `POST /api/riders/{id}/location` | that rider | Ping `{"lat", "lng"}` (optional `speed_kmh`, `heading`) |
 | `GET /api/riders/{id}/offers` | that rider | `{"offers": [{"offer_id", "order_id", "expires_at", ...}]}` |
 | `POST /api/riders/{id}/offers/{offerId}/accept` | that rider | Accept within 30 s |
@@ -211,8 +211,10 @@ restaurants from `/api/eval/actors` have it on; a restaurant that then sends `AC
    orders. Everybody who signs up normally has no fleet, which fits every one.
 7. Test riders can be asked before their first ping: they count as standing where the test hook put them, for 60 s, and
    only when nobody who has pinged can take the order.
-8. A rider silent for 60 s goes offline and loses any offer not yet accepted. An **accepted** order never moves by
-   itself: ops see it as RIDER_OFFLINE and can take it back with one call.
+8. A rider silent for 60 s goes offline and loses any offer not yet accepted; an accept that arrives before the sweep
+   does is refused all the same (`409 RIDER_OFFLINE`: nobody knows where they are). A rider who pings again a moment
+   later keeps any offer made to them since. An **accepted** order never moves by itself: ops see it as RIDER_OFFLINE
+   and can take it back with one call.
 
 **Who gets the order.** A rider's score is how many kilometres later the food arrives than if a free rider already
 stood at the restaurant. For an idle rider that is simply the distance, so the nearest one wins. For a rider with one
@@ -299,7 +301,8 @@ Types: `snapshot`, `status`, `assigned`, `location`, `eta` (every 15 s while not
 down while the food is cooking), `rider_offline` (no ping for a minute; the next `location` means they are back),
 `dispatch` (finding a rider), `closed`.
 
-**Limits.** One person can have five streams of the same order open per API process, and 500 in all. One more closes
+**Limits.** One person can have five streams of the same order open, and 500 in all, counted over every API process
+through Redis (each process on its own while Redis is away). One more closes
 their oldest, which ends with a `closed` event. The newest is never the one refused: a phone that lost its network
 leaves dead streams behind that look alive for minutes, and the one it opens next has to work.
 
@@ -361,12 +364,15 @@ the answer against it.
 
 **Delay classification for ops** (`GET /api/ops/delays`, also used by the `get_delay_analysis` tool) works from
 real timestamps and events, and every reason carries its evidence: PAYMENT_PENDING,
-RESTAURANT_CONFIRMATION_DELAY, KITCHEN_DELAY, NO_RIDER_NEARBY, RIDERS_NOT_ACCEPTING, ASSIGNMENT_DELAY,
-RIDER_OFFLINE, RIDER_REASSIGNED, RIDER_FAR_FROM_RESTAURANT, RIDER_STATIONARY, SLOW_PICKUP, SLOW_TRAFFIC, SLOW_RIDE,
+RESTAURANT_CONFIRMATION_DELAY, KITCHEN_DELAY, NO_RIDER_NEARBY, WAITING_FOR_RIDER_ANSWER, RIDERS_NOT_ACCEPTING,
+ASSIGNMENT_DELAY, RIDER_OFFLINE, RIDER_REASSIGNED, RIDER_FAR_FROM_RESTAURANT, RIDER_STATIONARY, SLOW_PICKUP, SLOW_TRAFFIC, SLOW_RIDE,
 HIGH_DEMAND, LONG_DISTANCE. Each part of a delivery that is over (payment, confirmation, kitchen, finding a rider,
 collecting, the ride) is compared with the time our promise allowed for it, so **every late delivery has a main cause**:
-the part that overran the most. The ops view lists open orders by urgency, paid ones first, then the late deliveries of
-the last 24 hours (`delivered_late`), and counts both by main cause.
+the part that overran the most. Each reason says whether it is `resolved` (history: the kitchen was slow, and the food
+is ready now) or going on, and what is true now comes from the latest step: an order that once found no rider and has
+an offer open now is "a rider is deciding", not "no rider nearby". The ops view lists open orders by urgency, paid ones
+first, then the late deliveries of the last 24 hours (`delivered_late`), and counts both by main cause.
+`GET /api/ops/overview` counts every refund we still owe, however old.
 
 ## Security, and what happens when something breaks
 
@@ -393,10 +399,14 @@ the last 24 hours (`delivered_late`), and counts both by main cause.
 
 ## Bonus features
 
-- **Rate limiting.** Token buckets in Redis (one Lua script). Strict where abuse costs something: login and sign-up
-  20 a minute per address, 10 login attempts a minute per account, AI support 20 a minute per user. Generous on the hot
-  paths, so a load test is never throttled but a runaway client is: location pings 600 a minute per rider, orders
-  1,200 per customer, event streams 600 opened per user. Returns `429 RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers.
+- **Rate limiting.** Token buckets in Redis (one Lua script), and in each process's memory while Redis is away, so the
+  limits never switch off. Strict where abuse costs something: login and sign-up 20 a minute per address; wrong
+  passwords 10 a minute per account from one address and 30 from all of them (only failures count, so a guesser cannot
+  lock the owner out); AI support 20 a minute per user, and paid AI answers 30 a minute per address and 600 for everyone
+  (above that the plain answer is given: anybody can make test customers, so a limit per customer alone would not cap
+  the bill). Generous on the hot paths, so a load test is never throttled but a runaway client is: location pings 600 a
+  minute per rider, orders 1,200 per customer, event streams 600 opened per user. Returns `429 RATE_LIMITED` with
+  `Retry-After` and `X-RateLimit-*` headers.
 - **Surge-aware assignment.** For each dispatch we compare demand (READY orders waiting within 3 km of the restaurant)
   with supply (riders with a free slot there): normal, busy (up to 2x) or surge (over 2x). Under pressure batching gets a
   bonus, and in a surge the search radius grows from 8 to 12 km. An order that has an open offer is not waiting, and the
@@ -416,7 +426,7 @@ See all three in 15 seconds, on any server in test mode: `python scripts/demo_bo
 
 ```bash
 docker compose up -d postgres redis
-pytest -q          # 260 tests, nearly all against real Postgres and Redis
+pytest -q          # 307 tests, nearly all against real Postgres and Redis
 ```
 
 | File | Covers |
@@ -429,6 +439,10 @@ pytest -q          # 260 tests, nearly all against real Postgres and Redis
 | `tests/test_privacy.py` | who may see an order, and when the rider's position and the customer's address stop being shown |
 | `tests/test_ops.py` | the ops page runs nothing a user typed, the public map shows no real people, late orders in the right order, a true reason for every late delivery |
 | `tests/test_contract.py` | the API docs: every status an endpoint really answers with is documented, in the documented shape |
+| `tests/test_chaos.py` | 300 random actions by everybody, some at the same moment, with every bookkeeping rule checked after each step (`CHAOS_SEED` repeats a run) |
+| `tests/test_hostile.py` | absurd input (deep JSON, NaN, NUL), somebody else's things on every endpoint, races between people, the AI bill, lockouts |
+| `tests/test_hardening.py` | offline riders, coordinates that are almost a place, what the dispatch numbers count, refunds, limits across processes and without Redis |
+| `tests/test_support_matrix.py` | every order state against every kind of question: the plain answers are true, and their numbers are in the data |
 | `tests/test_simulator.py` | the simulator fails a run that is incomplete, late, broken or unverified |
 | `tests/test_support.py` | each check on Claude's answers, the exact request through the real SDK, the right plain answer for each question, delay reasons |
 | `tests/test_security.py`, `test_ratelimit.py` | no admin from outside, published secrets refused, forged and expired tokens, limits that made-up addresses cannot escape |
@@ -446,32 +460,34 @@ could not verify. The report shows the state after exactly 120 s apart from the 
 every tracking stream showing a moving rider with an ETA, and a known reason for every order without a rider. The report
 also says how busy the simulator itself was, so that a slow test machine is not mistaken for a slow server.
 
-`python scripts/simulate.py --orders 300 --riders 100 --duration 120 --strict` against the single container a host would
-start (production mode, 2 CPUs), **passed**, once with riders polling `GET /api/riders/{id}/offers` (the brief's way) and
-once with riders following their live feed (`--listen`). The raw reports are in `reports/`.
+`python scripts/simulate.py --orders 300 --riders 100 --duration 120 --strict`, **passed** three ways: against the single
+container a host would start (production mode, 2 CPUs), against an API with three dedicated dispatch workers competing
+for the same jobs (`WORKER_MODE=separate`), and with riders following their live feed instead of polling (`--listen`,
+measured on the version before). Raw reports are in `reports/`.
 
-| Check | Riders poll | Riders listen |
-|---|---|---|
-| Orders created and paid within 120 s / assigned by the end | 300 / 300 | 300 / 300 |
-| **Orders accepted by two riders** | **0** | **0** |
-| **Riders over capacity** (client and server view) | **0** | **0** |
-| **Orders that waited while a free rider was in range** | **0** | **0** |
-| Food ready to first offer | median 40 ms, p95 84 ms | median 40 ms, p95 79 ms |
-| Food ready to rider assigned, first offer accepted | median 0.55 s, p95 0.90 s | median 0.06 s, p95 0.13 s |
-| Food ready to rider assigned, all orders | median 0.6 s, p95 31 s | median 0.07 s, p95 31 s |
-| Requests slower than 1 s (offer polls and pings included) | 0 | 0 |
-| Unexpected errors, server warnings | 0 | 0 |
+| Check | One container | API + 3 dedicated workers | Riders listen |
+|---|---|---|---|
+| Orders created and paid within 120 s / assigned by the end | 300 / 300 | 300 / 300 | 300 / 300 |
+| **Orders accepted by two riders** | **0** | **0** | **0** |
+| **Riders over capacity** (client and server view) | **0** | **0** | **0** |
+| **Orders that waited while a free rider was in range** | **0** | **0** | **0** |
+| Food ready to first offer (server), median / p95 | 79 / 460 ms | 67 / 124 ms | 40 / 79 ms |
+| Food ready to rider assigned, median (all orders) | 1.2 s | 0.75 s | 0.07 s |
+| Unexpected errors | 0 | 0 | 0 |
+| Server warnings (requests slower than 1 s) | 16, see below | 0 | 0 |
 
-The first offer is the server's work, and the same either way. What the feed changes is how soon a rider learns about
-it: polling riders look every 0.75 s, listening riders hear at once, so the median order is accepted about 8 times
-sooner (and the simulator needed half the CPU). The polling endpoint the brief requires is one indexed query and stays
-fast under this load. (Live streams are left out of the slow-request row: they stay open for minutes by design.)
+The first offer is the server's work; the simulator measures it from its side too, under the same names, and the two
+agree within about 20 ms. What the live feed changes is how soon a rider learns about an offer: polling riders look every
+0.75 s, listening riders hear at once, so the median order is accepted in 0.07 s instead of 0.75 to 1.2 s. The polling endpoint the
+brief requires is one indexed query and stays fast under this load. (Live streams are left out of the slow-request row:
+they stay open for minutes by design.) In the one-container run the whole laptop stalled once, for 2.7 s by the
+simulator's own clock (it measures how late its own timers fire): requests in flight then took over a second, and that
+pushed up the p95. The earlier run of the same container gave 70 / 172 ms. The p95 of "assigned" is about 31 s for every setup: those are the orders whose
+first rider ignored the offer on purpose or had gone silent, 30 s of waiting for an answer, then the next rider.
 
-Every first offer also records what started its search (`GET /api/ops/dispatch`): 297 and 298 of the 300 were found by
-the search that began when the food was ready; the others by a rider freeing up, or a retry, less than half a second
-later. The 31 s are the orders whose first rider ignored the offer on purpose or had gone silent: 30 s of waiting for an
-answer, then the next rider. When every rider is full, orders wait for one to free up; the check above makes sure that is
-the only reason.
+Every first offer also records what started its search (`GET /api/ops/dispatch`): 289 to 298 of the 300 were found by
+the search that began when the food was ready; the others by a rider freeing up, or a retry, less than a second later.
+When every rider is full, orders wait for one to free up; the check above makes sure that is the only reason.
 
 Killing two of the three workers in the middle of a run (`docker kill`) left 200 of 200 orders assigned, and
 no first offer took longer than 0.1 s.
@@ -479,7 +495,7 @@ no first offer took longer than 0.1 s.
 Orders that never find a rider do not slow down the others: 130 of them, waiting for hours, cost the container 1% of a
 CPU core (it was 16% before retries slowed down with the waiting time).
 
-Measured on a laptop with everything, including the simulator, on the same machine. The container used 394 MB.
+Measured on a laptop with everything, including the simulator, on the same machine. The container used about 390 MB.
 
 ## Deployment
 
@@ -506,6 +522,7 @@ must always be on.
 | `WORKER_MODE` | the image: its own process; otherwise `embedded` | `embedded` (inside the API), `separate` (run `python -m app.worker`) or `off` |
 | `ANTHROPIC_API_KEY` | unset | Enables Claude for `/api/support/ask`; without it, the fallback answers |
 | `SUPPORT_MODEL`, `SUPPORT_JUDGE_MODEL` | `claude-opus-5-5`, `claude-haiku-5-5` | Who answers, and who checks the wording |
+| `SUPPORT_AI_PER_ADDRESS_PER_MINUTE`, `SUPPORT_AI_PER_MINUTE` | 30, 600 | Paid AI answers per address and for everybody; above that the plain answer is given |
 | `OFFER_TIMEOUT_SECONDS` | 30 | How long a rider has to accept |
 | `RIDER_REOFFER_COOLDOWN_SECONDS` | 60 | How long a rider who let an order go is not asked about it again |
 | `RIDER_OFFLINE_AFTER_SECONDS` | 60 | Silence before a rider goes offline |

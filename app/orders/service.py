@@ -25,7 +25,7 @@ from app.core.security import Principal
 from app.core.time import utcnow
 from app.dispatch import queue
 from app.dispatch.route import ACTIVE
-from app.models import TAKEN_BACK, Customer, IdempotencyKey, Offer, Order, OrderEvent, Restaurant, Rider, still_open
+from app.models import TAKEN_BACK, Customer, IdempotencyKey, Offer, Order, OrderEvent, Restaurant, Rider, owes_refund, still_open
 from app.orders import state_machine
 from app.schemas import OrderCreate
 from app.tracking.eta import compute_eta, promised_seconds
@@ -509,7 +509,7 @@ async def list_orders(
     if status:
         query = query.where(Order.status == status)
     if refund_due:
-        query = query.where(Order.refund_due > 0)
+        query = query.where(owes_refund())
     return list((await session.scalars(query)).all())
 
 

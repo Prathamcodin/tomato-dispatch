@@ -38,6 +38,21 @@ REALTIME_PATTERN = "rt:*"
 OPS_CHANNEL = "rt:ops"
 
 
+def close_channel(stream_id: str) -> str:
+    """Tells whichever API process holds this stream to close it (the limit on streams is for all processes together)."""
+    return f"rt:close:{stream_id}"
+
+
+def streams(person: object, channel: str | None = None) -> str:
+    """The open streams of one person, oldest first: all of them, or those on one channel."""
+    return f"streams:{person}" + (f":{channel}" if channel else "")
+
+
+def streams_alive(person: object) -> str:
+    """When each of a person's streams last said it is still open."""
+    return f"streams:{person}:alive"
+
+
 def order_channel(order_id: object) -> str:
     return f"rt:order:{order_id}"
 

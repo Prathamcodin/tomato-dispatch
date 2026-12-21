@@ -38,7 +38,6 @@ import hmac
 import json
 import os
 import random
-import statistics
 import sys
 import time
 import uuid
@@ -139,6 +138,14 @@ def problems(o: Outcome, strict: bool = False) -> list[str]:
     if not o.client_only and (not o.server_invariants or not o.waiting_checks):
         found.append("the server's own view could not be checked: pass the admin login, or --client-only")
     return found
+
+
+def spread_ms(values: list[float]) -> dict[str, float] | None:
+    """p50, p95 and max, as app/dispatch/timing.spread computes them."""
+    if not values:
+        return None
+    values = sorted(values)
+    return {"p50": round(values[len(values) // 2], 1), "p95": round(values[min(len(values) - 1, int(len(values) * 0.95))], 1), "max": round(values[-1], 1)}
 
 
 def _write_json(path: str, data: dict) -> None:
@@ -529,22 +536,30 @@ class Sim:
 
         r = await self.call("GET", "/api/ops/dispatch", headers=self.admin) if self.admin else None
         speed = r.json() if r is not None and r.status_code == 200 else {}
-        stages = {"found_at_once": speed.get("stages_ms"), "found_after_waiting": speed.get("found_after_waiting")} if speed else None
+        speed.pop("queue", None)
         rows = await self.timelines()
-        at_once = sorted(row["first_offer_s"] for row in rows if row["searches_until_first_offer"] == 1 and row["first_offer_s"] is not None)
-
-        def at(share: float) -> float | None:
-            return at_once[min(len(at_once) - 1, int(len(at_once) * share))] if at_once else None
+        # Measured from our side as well, with the server's names and units: milliseconds, and "found at once" meaning the
+        # offer came from the order's first search.
+        firsts = [row for row in rows if row["first_offer_s"] is not None]
+        at_once = sorted(row["first_offer_s"] * 1000 for row in firsts if row["searches_until_first_offer"] == 1)
+        client = {
+            "first_offers": len(firsts),
+            "found_at_once": len(at_once),
+            "ready_to_first_offer_ms": spread_ms(at_once),
+            "all_first_offers_ms": spread_ms([row["first_offer_s"] * 1000 for row in firsts]),
+            "ready_to_assigned_ms": spread_ms([seconds * 1000 for seconds in s.assigned_after]),
+        }
+        server_p95 = (speed.get("ready_to_first_offer_ms") or {}).get("p95")
+        first_offer_p95 = server_p95 / 1000 if server_p95 is not None else (client["ready_to_first_offer_ms"] or {}).get("p95", 0) / 1000 or None
 
         assigned = sum(1 for v in server_assignment.values() if v)
-        waits = s.assigned_after
         found = problems(Outcome(
             expected=self.a.orders, created=s.created, paid=s.paid, ready=s.ready, checked=len(server_assignment), assigned=assigned,
             placing_seconds=self.placing_seconds, duration=self.a.duration, min_assigned=self.a.min_assigned,
             double=len(double), mismatched=len(mismatched), over_capacity=len(over), errors=dict(s.errors), crashed=s.crashed,
             server_invariants=server_inv, waiting_checks=s.waiting_checks, needless_waits=len(s.needless_waits),
             client_only=self.a.client_only,
-            created_in_time=self.at_the_end_of_duration["created"], paid_in_time=self.at_the_end_of_duration["paid"], first_offer_p95=at(0.95),
+            created_in_time=self.at_the_end_of_duration["created"], paid_in_time=self.at_the_end_of_duration["paid"], first_offer_p95=first_offer_p95,
             unexplained=self.unexplained, explained=len(self.reasons), streams=len(s.streams), streams_opened=sum(x["opened"] for x in s.streams.values()),
             streams_without_updates=sum(x["last_status"] == "DELIVERED" and not x["moves_with_eta"] for x in s.streams.values()),
         ), self.a.strict)
@@ -557,16 +572,8 @@ class Sim:
             f"after_{self.a.duration:.0f}_seconds": self.at_the_end_of_duration,
             "after_the_extra_time": {"created": s.created, "paid": s.paid, "ready": s.ready, "assigned": assigned, "picked_up": s.picked, "delivered": s.delivered},
             "accepts": {"won": s.accepts_won, "rejected_by_code": dict(s.accepts_lost), "offers_ignored_on_purpose": s.offers_ignored},
-            "seconds_ready_to_assigned": {
-                "p50": round(statistics.median(waits), 2) if waits else None,
-                "p95": round(sorted(waits)[int(len(waits) * 0.95) - 1], 2) if waits else None,
-                "max": round(max(waits), 2) if waits else None,
-            },
-            "seconds_ready_to_first_offer": {
-                "orders_that_found_somebody_at_once": len(at_once), "p50": at(0.5), "p95": at(0.95), "max": at(1),
-                "orders_that_had_to_wait_for_a_free_rider": sum((row["searches_until_first_offer"] or 0) > 1 for row in rows),
-            },
-            "dispatch_stages_ms": stages,
+            # The same numbers by the same names, as the server measured them (GET /api/ops/dispatch) and as we saw them.
+            "dispatch_ms": {"server": speed or None, "client": client},
             "without_a_rider_at_the_end": {"explained": self.reasons, "unexplained": self.unexplained},
             "bonus": {"batched_orders": sum(row["batched"] for row in rows), "orders_by_surge_level": dict(Counter(row["surge"] for row in rows if row["surge"]))},
             "placing_seconds": round(self.placing_seconds, 1),

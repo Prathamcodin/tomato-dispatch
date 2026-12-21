@@ -18,7 +18,7 @@ from app.core.time import utcnow
 from app.dispatch import queue, scoring, timing
 from app.dispatch.engine import free_riders, orders_waiting_near, reach_km
 from app.dispatch.route import ACTIVE
-from app.models import Offer, Order, OrderEvent, Rider, still_open
+from app.models import Offer, Order, OrderEvent, Rider, owes_refund, still_open
 from app.orders import service as orders
 from app.riders.locations import nearby_online_riders, online_rider_count
 from app.schemas import ErrorResponse, OrderOut, TakeBackIn
@@ -43,7 +43,7 @@ async def overview(_: Principal = Depends(admin_only), session: AsyncSession = D
     )
     refunds_due, refund_amount = (
         await session.execute(
-            select(func.count(), func.coalesce(func.sum(Order.refund_due), 0)).where(recent_orders, Order.refund_due > 0)
+            select(func.count(), func.coalesce(func.sum(Order.refund_due), 0)).where(owes_refund())  # all of them, however old
         )
     ).one()
     double_assigned = await session.scalar(
@@ -122,11 +122,30 @@ async def delays(
 
 
 @router.get("/dispatch", summary="How fast is dispatch? READY to first offer, stage by stage")
-async def dispatch_speed(_: Principal = Depends(admin_only)) -> dict:
-    """Milliseconds over the last thousand orders that found somebody free at once. The stages are explained in
-    app/dispatch/timing.py; the one with the largest p95 is where to look first."""
+async def dispatch_speed(_: Principal = Depends(admin_only), session: AsyncSession = Depends(get_read_session)) -> dict:
+    """First offers of the last thousand orders, in milliseconds, explained in app/dispatch/timing.py: the stage with the
+    largest p95 is where to look first. ready_to_assigned_ms covers every order a rider took in the last 24 hours,
+    however long it waited, from the food being ready to a rider accepting it."""
     redis = get_redis()
-    return {**await timing.summary(redis), "queue": await queue.stats(redis)}
+    waits = (
+        select(func.extract("epoch", Order.assigned_at - Order.ready_at).label("seconds"))
+        .where(Order.assigned_at.is_not(None), Order.ready_at.is_not(None), Order.created_at > utcnow() - timedelta(hours=24))
+        .order_by(Order.assigned_at.desc())
+        .limit(5000)
+        .subquery()
+    )
+    count, p50, p95, longest = (
+        await session.execute(
+            select(
+                func.count(),
+                func.percentile_cont(0.5).within_group(waits.c.seconds),
+                func.percentile_cont(0.95).within_group(waits.c.seconds),
+                func.max(waits.c.seconds),
+            )
+        )
+    ).one()
+    assigned = {"orders": count, **({"p50": round(p50 * 1000), "p95": round(p95 * 1000), "max": round(float(longest) * 1000)} if count else {})}
+    return {**await timing.summary(redis), "ready_to_assigned_ms": assigned, "queue": await queue.stats(redis)}
 
 
 @router.get("/riders", summary="Online riders with position and load (for a live map)")

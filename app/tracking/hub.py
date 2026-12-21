@@ -4,25 +4,61 @@ Each API process holds exactly one Redis pattern subscription (rt:*) and hands m
 in-memory queues of the SSE connections it serves. So 10,000 open tracking streams cost one
 Redis connection per process, not 10,000.
 
-One person cannot take up all the room: per process, the newest 5 streams of one person on the same
-order (or rider feed) stay open, and the newest 500 in all. One more closes their oldest, rather than
-being refused: a phone that lost its network leaves dead streams behind that look alive for minutes,
-and the stream it opens next has to work.
+One person cannot take up all the room: the newest 5 streams of one person on the same order (or rider
+feed) stay open, and the newest 500 in all, counted over every API process through Redis. One more
+closes their oldest, wherever it is, rather than being refused: a phone that lost its network leaves
+dead streams behind that look alive for minutes, and the stream it opens next has to work. Streams
+say every 15 s that they are still open, so those of a process that died stop counting within a
+minute. Without Redis, each process keeps the same limits on its own.
 """
 
 import asyncio
 import contextlib
 import json
 import logging
+import time
+import uuid
 
 from redis.asyncio import Redis
 
 from app.core import keys
+from app.core.redis import LuaScript
 
 log = logging.getLogger("tomato.realtime")
 
 STREAMS_PER_CHANNEL = 5
 STREAMS_PER_PERSON = 500
+ALIVE_EVERY_SECONDS = 15
+GONE_AFTER_SECONDS = 60  # a stream that has not said it is open for this long belongs to a process that died
+
+# Note a new stream, forget the ones that stopped saying they are alive, and return the oldest ones over each limit.
+_CLAIM = LuaScript("""
+local now, gone_before, id = tonumber(ARGV[1]), tonumber(ARGV[2]), ARGV[3]
+redis.call('ZADD', KEYS[3], now, id)
+redis.call('ZADD', KEYS[1], now, id)
+redis.call('ZADD', KEYS[2], now, id)
+local close = {}
+local function trim(key, most)
+  local live = {}
+  for _, s in ipairs(redis.call('ZRANGE', key, 0, -1)) do
+    local seen = tonumber(redis.call('ZSCORE', KEYS[3], s))
+    if seen == nil or seen < gone_before then
+      redis.call('ZREM', key, s)
+    else
+      live[#live + 1] = s
+    end
+  end
+  for i = 1, #live - most do
+    close[#close + 1] = live[i]
+    redis.call('ZREM', key, live[i])
+  end
+end
+trim(KEYS[1], tonumber(ARGV[4]))
+trim(KEYS[2], tonumber(ARGV[5]))
+redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', gone_before)
+for i = 1, 3 do redis.call('EXPIRE', KEYS[i], 3600) end
+return close
+""")
 
 Stream = asyncio.Queue[str | None]  # None: this stream was closed to make room for a newer one
 
@@ -34,6 +70,10 @@ class RealtimeHub:
         self._open: dict[object, dict[Stream, str]] = {}
         self._task: asyncio.Task | None = None
         self._tried = asyncio.Event()
+        # Streams by their id, for a close that comes from another process.
+        self._by_id: dict[str, tuple[str, Stream, object]] = {}
+        self._id_of: dict[Stream, str] = {}
+        self._forgetting: set[asyncio.Task] = set()
 
     @property
     def connections(self) -> int:
@@ -77,6 +117,10 @@ class RealtimeHub:
                     await pubsub.aclose()
 
     def _deliver(self, channel: str, data: str) -> None:
+        if channel.startswith("rt:close:"):
+            if found := self._by_id.get(channel.removeprefix("rt:close:")):
+                self._close(*found)
+            return
         for queue in list(self._queues.get(channel, ())):
             if queue.full():  # a slow client loses its oldest event, never blocks the others
                 with contextlib.suppress(asyncio.QueueEmpty):
@@ -91,11 +135,58 @@ class RealtimeHub:
             theirs[queue] = channel
             if len(theirs) > most:
                 oldest, its_channel = next(iter(theirs.items()))
-                self.unsubscribe(its_channel, oldest, person)
-                while not oldest.empty():  # what it had not sent yet does not matter any more
-                    oldest.get_nowait()
-                oldest.put_nowait(None)
+                self._close(its_channel, oldest, person)
         return queue
+
+    def _close(self, channel: str, queue: Stream, person: object) -> None:
+        """Make room: the stream's last event is "closed"."""
+        self.unsubscribe(channel, queue, person)
+        while not queue.empty():  # what it had not sent yet does not matter any more
+            queue.get_nowait()
+        queue.put_nowait(None)
+
+    async def claim(self, redis: Redis, channel: str, person: object, queue: Stream) -> None:
+        """Count this stream with the person's streams on every process; close the oldest ones over the limits."""
+        stream_id = uuid.uuid4().hex
+        self._by_id[stream_id], self._id_of[queue] = (channel, queue, person), stream_id
+        now = time.time()
+        try:
+            over = await _CLAIM(
+                redis,
+                [keys.streams(person, channel), keys.streams(person), keys.streams_alive(person)],
+                [repr(now), repr(now - GONE_AFTER_SECONDS), stream_id, STREAMS_PER_CHANNEL, STREAMS_PER_PERSON],
+            )
+            for old in over or []:
+                if found := self._by_id.get(old):
+                    self._close(*found)
+                else:
+                    await redis.publish(keys.close_channel(old), "x")
+        except Exception as exc:  # Redis is away: the limits of this process still hold
+            log.warning("could not count the stream with the others: %s: %s", type(exc).__name__, exc)
+
+    async def still_open(self, redis: Redis, person: object, queue: Stream) -> None:
+        if stream_id := self._id_of.get(queue):
+            with contextlib.suppress(Exception):
+                await redis.zadd(keys.streams_alive(person), {stream_id: time.time()}, xx=True)
+
+    def release(self, redis: Redis, channel: str, person: object, queue: Stream) -> None:
+        """The stream ended: stop counting it, here and in Redis (in the background, it may be ending on a cancel)."""
+        self.unsubscribe(channel, queue, person)
+        stream_id = self._id_of.pop(queue, None)
+        if stream_id is None:
+            return
+        self._by_id.pop(stream_id, None)
+
+        async def forget() -> None:
+            with contextlib.suppress(Exception):
+                async with redis.pipeline(transaction=False) as pipe:
+                    for key in (keys.streams(person, channel), keys.streams(person), keys.streams_alive(person)):
+                        pipe.zrem(key, stream_id)
+                    await pipe.execute()
+
+        task = asyncio.get_running_loop().create_task(forget())
+        self._forgetting.add(task)
+        task.add_done_callback(self._forgetting.discard)
 
     def unsubscribe(self, channel: str, queue: Stream, person: object) -> None:
         """Harmless when repeated: a stream that was closed to make room still tidies up after itself."""

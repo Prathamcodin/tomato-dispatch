@@ -31,6 +31,7 @@ from app.core import keys
 from app.core.config import settings
 from app.core.db import worker_session_factory
 from app.core.redis import get_redis
+from app.core.time import utcnow
 from app.dispatch import queue
 from app.dispatch.engine import DispatchResult, dispatch_order, work_for
 from app.dispatch.route import ACTIVE
@@ -88,11 +89,15 @@ async def run_job(fields: dict) -> None:
         await _dispatch_and_follow_up(uuid.UUID(fields["order_id"]), watch)
         return
     rider_id = uuid.UUID(fields["rider_id"])
+    started, queued_at = time.perf_counter(), float(fields["at"])
+    job_age = max(0.0, time.time() - queued_at) * 1000
     slots, waiting = await work_for(rider_id)
+    selection = (time.perf_counter() - started) * 1000
     for order_id in waiting:
         if slots <= 0:
             break
-        result = await _dispatch_and_follow_up(order_id, Stopwatch(float(fields["at"]), trigger_of(None, rider_job=True)))
+        watch = Stopwatch(queued_at, trigger_of(None, rider_job=True), rider_job={"rider_job_age": job_age, "order_selection": selection})
+        result = await _dispatch_and_follow_up(order_id, watch)
         slots -= result.rider_id == rider_id
 
 
@@ -191,9 +196,17 @@ async def presence_once() -> list[str]:
     """Riders silent for 60 s: they get no more offers, the ones they have move on, and whoever is waiting for the food
     they carry is told that we lost sight of them."""
     redis = get_redis()
+    swept_at = utcnow()
     gone = await sweep_offline(redis)
     if gone:
-        await expire_offers("rider_id = ANY(:rider_ids)", "rider_offline", {"rider_ids": [uuid.UUID(r) for r in gone]})
+        # Only offers made before the sweep: a rider who pings again a moment later is online once more, and an offer made
+        # to them since then belongs to that new session. (Before the sweep they could not have had a new one: dispatch only
+        # asks riders who are in the set the sweep removes them from.)
+        await expire_offers(
+            "rider_id = ANY(:rider_ids) AND created_at < :swept_at",
+            "rider_offline",
+            {"rider_ids": [uuid.UUID(r) for r in gone], "swept_at": swept_at},
+        )
     for rider_id in gone:
         await publish_ops_event(redis, {"type": "rider_offline", "rider_id": rider_id})
         carried = await load_order_states(redis, sorted(await redis.smembers(keys.rider_orders(rider_id))))

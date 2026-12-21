@@ -13,13 +13,17 @@ itself refuses a second ACCEPTED offer per order (unique index) and a load above
 accept fails even if the expiry sweeper has not run yet.
 """
 
+import math
+import time
 import uuid
 
+from redis.exceptions import RedisError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
 from app.core.after import run_after_commit
+from app.core.config import settings
 from app.core.db import fetch
 from app.core.errors import Conflict, NotFound
 from app.core.redis import get_redis
@@ -68,10 +72,22 @@ async def _close_offer(session: AsyncSession, offer_id: uuid.UUID, status: str, 
     return result.first() is not None
 
 
+async def _silent_for(redis, rider_id: uuid.UUID) -> float | None:
+    """Seconds since this rider's last ping if that makes them offline, else None. Asked before any lock is taken; if
+    Redis cannot say, the rider is believed (every safety check that matters is in Postgres)."""
+    try:
+        seen = await redis.zscore(keys.RIDERS_SEEN, str(rider_id))
+    except (RedisError, OSError):
+        return None
+    silent = time.time() - seen if seen is not None else math.inf
+    return silent if silent > settings.rider_offline_after_seconds else None
+
+
 async def accept_offer(session: AsyncSession, rider_id: uuid.UUID, offer_id: uuid.UUID) -> dict:
     redis = get_redis()
     redispatch_reason: str | None = None
     error: Conflict | None = None
+    silent = await _silent_for(redis, rider_id)
 
     async with session.begin():
         offer = await session.get(Offer, offer_id)
@@ -84,18 +100,29 @@ async def accept_offer(session: AsyncSession, rider_id: uuid.UUID, offer_id: uui
             )
         ).scalar_one()
 
-        accepted = await session.execute(
-            update(Offer)
-            .where(
-                Offer.id == offer_id,
-                Offer.rider_id == rider_id,
-                Offer.status == "PENDING",
-                Offer.expires_at > func.clock_timestamp(),
+        # Offline riders get no orders: nobody knows where they are. The presence sweep closes their offers every few
+        # seconds; an accept that comes first is refused all the same, and the order moves on at once.
+        offline = silent is not None and await _close_offer(session, offer_id, "EXPIRED", "rider_offline")
+        if offline:
+            session.add(OrderEvent(order_id=order.id, type="offer_expired", actor_role="rider", actor_id=rider_id,
+                                   data={"offer_id": str(offer_id), "reason": "rider_offline"}))  # fmt: skip
+            redispatch_reason = "offer_expired"
+            silence = "ever" if math.isinf(silent or 0) else f"{silent:.0f} s"
+            error = Conflict(f"You are offline (no location for {silence}): send your location, then take the next offer",
+                             code="RIDER_OFFLINE", details={"offer_id": str(offer_id)})  # fmt: skip
+        elif (
+            await session.execute(
+                update(Offer)
+                .where(
+                    Offer.id == offer_id,
+                    Offer.rider_id == rider_id,
+                    Offer.status == "PENDING",
+                    Offer.expires_at > func.clock_timestamp(),
+                )
+                .values(status="ACCEPTED", responded_at=func.clock_timestamp())
+                .returning(Offer.id)
             )
-            .values(status="ACCEPTED", responded_at=func.clock_timestamp())
-            .returning(Offer.id)
-        )
-        if accepted.first() is None:
+        ).first() is None:
             current = (
                 await session.execute(
                     select(Offer.status, Offer.expires_at, func.clock_timestamp()).where(Offer.id == offer_id)

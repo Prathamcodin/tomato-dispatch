@@ -27,6 +27,7 @@ from sqlalchemy import (
     and_,
     case,
     func,
+    or_,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -39,7 +40,9 @@ ROLES = ("customer", "restaurant", "rider", "admin")
 ORDER_STATUSES = ("PLACED", "ACCEPTED", "READY", "PICKED_UP", "DELIVERED", "CANCELLED")
 OFFER_STATUSES = ("PENDING", "ACCEPTED", "EXPIRED", "DECLINED", "CANCELLED")
 PAYMENT_STATUSES = ("PENDING", "PAID", "FAILED", "UNDERPAID", "REFUND_DUE")
-TAKEN_BACK = "taken_back_by_ops"  # why an accepted offer was closed; that rider is not asked again for the order
+TAKEN_BACK = "taken_back_by_ops"
+# The orders whose refund_due is above zero, written so that the partial index ix_orders_refund_due can find them.
+OWES_REFUND = "amount_paid > total OR (status = 'CANCELLED' AND amount_paid > 0)"  # why an accepted offer was closed; that rider is not asked again for the order
 
 
 def _one_of(column: str, values: tuple[str, ...]) -> str:
@@ -171,6 +174,7 @@ class Order(Base):
         Index("ix_orders_active", "status", postgresql_where=text("status NOT IN ('DELIVERED', 'CANCELLED')")),
         Index("ix_orders_created", "created_at"),
         Index("ix_orders_updated", "updated_at"),  # the reconcile loop: what changed since last time
+        Index("ix_orders_refund_due", "created_at", postgresql_where=text(OWES_REFUND)),
     )
 
 
@@ -248,6 +252,11 @@ class PaymentEvent(Base):
     signed_at: Mapped[int] = mapped_column(BigInteger)
     outcome: Mapped[str] = mapped_column(String(32), default="received")
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, server_default=func.now())
+
+
+def owes_refund() -> ColumnElement[bool]:
+    """Orders with money to give back (refund_due > 0), in the form the index ix_orders_refund_due is made for."""
+    return or_(Order.amount_paid > Order.total, and_(Order.status == "CANCELLED", Order.amount_paid > 0))
 
 
 def still_open() -> ColumnElement[bool]:

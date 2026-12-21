@@ -27,7 +27,7 @@ from app.schemas import (
     PingOut,
     RiderStatusOut,
 )
-from app.tracking.hub import CLOSED, hub, sse_event
+from app.tracking.hub import ALIVE_EVERY_SECONDS, CLOSED, hub, sse_event
 from app.tracking.state import get_rider_location, public_rider
 
 router = APIRouter(prefix="/api/riders", tags=["Riders"])
@@ -171,16 +171,22 @@ async def rider_stream(
     await session.close()  # do not hold a database connection for the life of the stream
     await get_redis().ping()  # no events without it: a clean 503 now, and not a stream that stays silent
     channel = keys.rider_channel(rider_id)
+    redis = get_redis()
 
     async def stream():
         queue = hub.subscribe(channel, principal.id)  # first listen, then read what is open, so no offer falls in between
+        await hub.claim(redis, channel, principal.id, queue)
+        said_alive = time.monotonic()
         try:
             open_now = await offers.list_offers(rider_id)
             yield "retry: 3000\n\n"
             yield sse_event({"type": "connected", "rider_id": str(rider_id), "offers": open_now})
             while not await request.is_disconnected():
+                if time.monotonic() - said_alive > ALIVE_EVERY_SECONDS:
+                    await hub.still_open(redis, principal.id, queue)
+                    said_alive = time.monotonic()
                 try:
-                    data = await asyncio.wait_for(queue.get(), timeout=15)
+                    data = await asyncio.wait_for(queue.get(), timeout=ALIVE_EVERY_SECONDS)
                 except TimeoutError:
                     yield ": keep-alive\n\n"
                     continue
@@ -189,7 +195,7 @@ async def rider_stream(
                     return
                 yield sse_event(data, event_id=f"{int(time.time() * 1000)}")
         finally:
-            hub.unsubscribe(channel, queue, principal.id)
+            hub.release(redis, channel, principal.id, queue)
 
     return StreamingResponse(
         stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}

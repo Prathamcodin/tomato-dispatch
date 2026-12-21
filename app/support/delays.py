@@ -74,10 +74,11 @@ class Reason:
     label: str
     detail: str
     severity: int
+    resolved: bool  # history: it slowed the order down, and it is over (the kitchen finished, a rider was found)
 
 
 def _reason(code: str, detail: str, severity: int, *, over: bool = False) -> Reason:
-    return Reason(code, (PAST_LABELS.get(code) if over else None) or LABELS[code], detail, severity)
+    return Reason(code, (PAST_LABELS.get(code) if over else None) or LABELS[code], detail, severity, over)
 
 
 def _minutes(seconds: float) -> int:
@@ -218,16 +219,17 @@ def classify(order: Order, events: list[OrderEvent], rider: dict | None, now: fl
             reasons.append(_reason(part.code, part.detail, 2, over=True))
     if released and status != "CANCELLED" and all(r.code != "RIDER_REASSIGNED" for r in reasons):
         takes = "took" if order.rider_id else "takes"
-        reasons.append(_reason("RIDER_REASSIGNED", f"The first rider could not collect the food, so another one {takes} over", 2))
+        reasons.append(_reason("RIDER_REASSIGNED", f"The first rider could not collect the food, so another one {takes} over", 2,
+                               over=order.rider_id is not None))  # fmt: skip
 
     # ---- and what made it harder?
     if surge_levels & {"busy", "surge"}:
         reasons.append(_reason("HIGH_DEMAND", "More orders than free riders near the restaurant", 1, over=over))
     trip = haversine_km(order.pickup_lat, order.pickup_lng, order.dropoff_lat, order.dropoff_lng)
     if trip > LONG_TRIP_KM:
-        reasons.append(_reason("LONG_DISTANCE", f"The trip is {trip:.1f} km in a straight line", 1))
+        reasons.append(_reason("LONG_DISTANCE", f"The trip is {trip:.1f} km in a straight line", 1, over=over))
 
-    reasons.sort(key=lambda r: -r.severity)
+    reasons.sort(key=lambda r: (-r.severity, r.resolved))  # the main cause first; of two as bad, the one still going on
     return {
         "is_late": is_late,
         "at_risk": at_risk,

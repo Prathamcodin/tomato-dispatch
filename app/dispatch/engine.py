@@ -455,7 +455,10 @@ async def _announce(result: DispatchResult, order_id: uuid.UUID, watch: Stopwatc
     redis = get_redis()
     try:
         if result.offer_id is not None and result.rider_id is not None:
-            first = result.outcome == "offered" and result.first_offer and result.ready_at is not None
+            # The order that got the rider: this one, or a needier one this search handed the rider over to.
+            first = result.outcome in ("offered", "gave_way") and result.first_offer and result.ready_at is not None
+            if first and result.outcome == "gave_way":
+                watch.trigger = "handoff"
             total_ms = watch.since_ready(result.ready_at) if first else 0.0
             await publish_rider_event(redis, result.rider_id, result.offer)
             if result.attempt == 1:

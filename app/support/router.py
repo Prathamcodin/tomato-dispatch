@@ -1,13 +1,14 @@
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.db import get_read_session
-from app.core.errors import BadRequest, NotFound
-from app.core.ratelimit import rate_limit
+from app.core.errors import BadRequest, NotFound, TooManyRequests
+from app.core.ratelimit import client_ip, rate_limit, take_token
 from app.core.security import Principal, require_roles
 from app.models import Order
 from app.orders.service import get_order_for
@@ -19,6 +20,17 @@ router = APIRouter(prefix="/api/support", tags=["AI support"])
 log = logging.getLogger("tomato.support")
 
 
+async def _ai_budget_left(request: Request) -> bool:
+    """One paid question from this address, and one from everybody's budget, if there are any left."""
+    try:
+        per_minute = settings.support_ai_per_address_per_minute
+        await take_token("ai_address", client_ip(request), capacity=per_minute, per_minute=per_minute)
+        await take_token("ai_all", "all", capacity=settings.support_ai_per_minute // 2, per_minute=settings.support_ai_per_minute)
+    except TooManyRequests:
+        return False
+    return True
+
+
 @router.post(
     "/ask",
     response_model=SupportAnswer,
@@ -26,6 +38,7 @@ log = logging.getLogger("tomato.support")
     responses={400: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 429: {"model": ErrorResponse}},
 )
 async def ask(
+    request: Request,
     body: SupportAsk,
     principal: Principal = Depends(require_roles("customer", "admin", "restaurant")),
     session: AsyncSession = Depends(get_read_session),
@@ -55,6 +68,8 @@ async def ask(
 
     source, model = "claude", None
     try:
+        if settings.support_enabled and not await _ai_budget_left(request):
+            raise agent.SupportUnavailable("AI budget for now is used up")
         reply = await agent.ask_claude(body.question, tools)
         text, model = reply.text, reply.model
     except agent.SupportUnavailable as exc:

@@ -65,7 +65,7 @@ class Point(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _however_it_is_written(cls, data: Any) -> Any:
-        return find_point(data) or data
+        return find_point(data, strict=True) or data
 
 
 class ErrorDetail(BaseModel):
@@ -254,7 +254,8 @@ class OrderCreate(BaseModel):
             return found
 
         lats, lngs = half(LAT), half(LNG)
-        point = find_point(given) or find_point(spoken)
+        # A lone number as the address in words may be a PIN code; anywhere else it is a broken place.
+        point = find_point(given, strict=True) or find_point(spoken, strict=not isinstance(spoken, str))
         for before in sorted(set(lats) | set(lngs), key=AT_THE_DOOR.index):
             # Both, or the one we have, so that the validation says which is missing: half a place is no place.
             point = point or {"lat": data.get(lats.get(before, "")), "lng": data.get(lngs.get(before, ""))}
@@ -382,7 +383,7 @@ class LocationPing(BaseModel):
     def _other_words(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
-        return {**rename(data, {"speed_kmh": ("speed",), "heading": ("bearing", "course")}), **(find_point(data) or {})}
+        return {**rename(data, {"speed_kmh": ("speed",), "heading": ("bearing", "course")}), **(find_point(data, strict=True) or {})}
 
 
 class PingOut(BaseModel):
@@ -528,6 +529,7 @@ class DelayReason(BaseModel):
     label: str
     detail: str
     severity: int
+    resolved: bool = Field(description="History: it slowed the order down and is over. False: it is going on now")
 
 
 class DelayReport(BaseModel):

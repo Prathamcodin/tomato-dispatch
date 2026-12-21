@@ -12,14 +12,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
 from app.core.db import get_read_session, get_session
-from app.core.errors import Unprocessable
+from app.core.errors import Forbidden, Unprocessable
 from app.core.ratelimit import rate_limit
 from app.core.redis import get_redis
 from app.core.security import Principal, current_principal, current_principal_stream, require_roles
 from app.models import ORDER_STATUSES
-from app.orders import service
+from app.orders import service, state_machine
 from app.schemas import ErrorResponse, OrderCreate, OrderList, OrderOut, StatusChange, TimelineOut, normalize_status
-from app.tracking.hub import CLOSED, hub, sse_event
+from app.tracking.hub import ALIVE_EVERY_SECONDS, CLOSED, hub, sse_event
 from app.tracking.state import current_order_state, followed_rider, load_order_state, order_state, tracking_payload
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
@@ -113,7 +113,11 @@ async def order_timeline(
     principal: Principal = Depends(current_principal),
     session: AsyncSession = Depends(get_read_session),
 ) -> dict:
-    await service.get_order_for(session, principal, order_id)
+    """What happened to the order, oldest first. Admins see every detail; the order's own people see what happened, but
+    not who else was asked about it, from how far, or which other order rode along: that is other people's business."""
+    order = await service.get_order_for(session, principal, order_id)
+    if not state_machine.is_party(principal, order):  # a rider who is only being asked sees the job, not its history
+        raise Forbidden("Only the people on this order can see its history", code="NOT_YOUR_ORDER")
     events = await service.timeline(session, order_id)
     return {
         "order_id": str(order_id),
@@ -123,12 +127,24 @@ async def order_timeline(
                 "from_status": e.from_status,
                 "to_status": e.to_status,
                 "actor_role": e.actor_role,
-                "data": e.data or {},
+                "data": e.data or {} if principal.is_admin else shown_to_parties(e.data or {}),
                 "created_at": e.created_at,
             }
             for e in events
         ],
     }
+
+
+# What an order's own people may read in its events. Anything else (which riders were asked, their distances and loads,
+# the order an offer was batched with) is left out: a list of what may be shown cannot leak a field added later.
+SHOWN_TO_PARTIES = {"offer_id", "reason", "attempt", "batched", "total", "items", "amount", "outcome", "event_type", "refund_due", "dispatch"}
+
+
+def shown_to_parties(data: dict) -> dict:
+    shown = {key: value for key, value in data.items() if key in SHOWN_TO_PARTIES}
+    if isinstance(data.get("surge"), dict):
+        shown["surge"] = {"level": data["surge"].get("level")}
+    return shown
 
 
 HEARTBEAT_SECONDS = 15
@@ -180,6 +196,8 @@ async def track_order(
     async def stream():
         nonlocal state
         queue = hub.subscribe(channel, principal.id)
+        await hub.claim(redis, channel, principal.id, queue)
+        said_alive = time.monotonic()
         try:
             yield "retry: 3000\n\n"
             # Look again now that we are listening, so a change made since the first read is not missed.
@@ -202,6 +220,8 @@ async def track_order(
                         # version starts over with a snapshot (which ends the stream if the order is finished). If
                         # nothing changed, the time has: send a fresh ETA, so that it also counts down while cooking.
                         try:
+                            await hub.still_open(redis, principal.id, queue)
+                            said_alive = time.monotonic()
                             latest = await current_order_state(redis, order_id)
                             if latest and latest["v"] > seen:
                                 state = latest
@@ -213,6 +233,9 @@ async def track_order(
                     if data is None:
                         yield CLOSED
                         return
+                    if time.monotonic() - said_alive > ALIVE_EVERY_SECONDS:  # a busy stream says so as well
+                        await hub.still_open(redis, principal.id, queue)
+                        said_alive = time.monotonic()
                     event = json.loads(data)
                     if event["version"] < seen:  # overtaken by a newer one
                         continue
@@ -223,7 +246,7 @@ async def track_order(
                     if event["status"] in FINISHED:
                         return
         finally:
-            hub.unsubscribe(channel, queue, principal.id)
+            hub.release(redis, channel, principal.id, queue)
 
     return StreamingResponse(
         stream(),

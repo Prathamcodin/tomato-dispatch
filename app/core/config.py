@@ -84,6 +84,10 @@ class Settings(BaseSettings):
     support_judge_model: str = "claude-haiku-5-5"  # small and quick: checks the wording of each answer
     support_timeout_seconds: float = 25.0
     support_enabled: bool = True
+    # Paid AI questions per minute: from one address (anybody can make test customers, so a limit per customer is not
+    # enough), and from everybody together. Above either, the plain answer built from the same data is given instead.
+    support_ai_per_address_per_minute: int = 30
+    support_ai_per_minute: int = 600
 
     # Rate limiting
     rate_limit_enabled: bool = True

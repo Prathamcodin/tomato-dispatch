@@ -207,7 +207,7 @@ class SupportTools:
             "at_risk_of_being_late": report["at_risk"],
             "minutes_late": report["minutes_late"],
             "reasons": [
-                {"code": r["code"], "reason": r["label"], "evidence": r["detail"], "severity": r["severity"]}
+                {"code": r["code"], "reason": r["label"], "evidence": r["detail"], "severity": r["severity"], "resolved": r["resolved"]}
                 for r in report["reasons"]
             ],
             "note": None if report["reasons"] else "No delay causes found.",

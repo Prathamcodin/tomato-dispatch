@@ -572,7 +572,7 @@ async def test_every_stage_of_a_first_offer_is_measured(client, caplog):
         await run_job(job)
     speed = (await client.get("/api/ops/dispatch", headers=auth(an_admin()))).json()
     assert speed["first_offers"] == 3 and speed["queue"]["stream_length"] >= 0
-    assert set(speed["stages_ms"]) == set(STAGES) - {"waited"} and all(speed["stages_ms"].values())
+    assert set(speed["stages_ms"]) == set(STAGES) - {"waited", "rider_job_age", "order_selection"} and all(speed["stages_ms"].values())
     slowest = {stage: values["max"] for stage, values in speed["stages_ms"].items()}
     assert slowest["in_queue"] >= 5000 and 900 < slowest["enqueue"] < 2000 and slowest["scoring"] < 1000
     assert speed["ready_to_first_offer_ms"]["p50"] < 1000 < speed["ready_to_first_offer_ms"]["max"]

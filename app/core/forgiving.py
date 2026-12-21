@@ -50,31 +50,53 @@ def _is_number(value: object) -> bool:
     return True
 
 
-def find_point(value: Any, depth: int = 3) -> dict[str, Any] | None:
+class NotAPlace(ValueError):
+    """Something was given as a place, and it is not one. It is refused (422), never quietly replaced by another address."""
+
+
+_ONLY_NUMBERS = re.compile(r"^\s*[-+]?\d+(\.\d+)?([\s,;]+[-+]?\d+(\.\d+)?)*\s*$")
+
+
+def find_point(value: Any, depth: int = 3, *, strict: bool = False) -> dict[str, Any] | None:
     """{"lat", "lng"} from a value that is a place: {"latitude", "longitude"}, {"address", "location": {...}}, [lat, lng],
     "12.97, 77.59", GeoJSON (which has the longitude first). None if there is no such pair.
 
-    Only the value itself, and what it holds under POINT_KEYS, is looked at: never any other field inside it."""
+    Only the value itself, and what it holds under POINT_KEYS, is looked at: never any other field inside it.
+    strict: a place that is there but broken raises NotAPlace instead: half a pair, one number or three, GeoJSON without
+    two coordinates. Without it, a broken place would be ignored, and the food would go to the saved address."""
     if isinstance(value, str):
-        parts = value.split(",")
-        return find_point(parts, 0) if len(parts) == 2 and all(_is_number(p) for p in parts) else None
+        parts = [part for part in re.split(r"[\s,;]+", value.strip()) if part]
+        if len(parts) == 2 and all(_is_number(p) for p in parts):
+            return find_point(parts, 0)
+        if strict and _ONLY_NUMBERS.match(value):
+            raise NotAPlace(f"{value!r} is not a latitude and a longitude")
+        return None
     if isinstance(value, (list, tuple)):
-        if len(value) != 2 or not all(_is_number(v) for v in value):
-            return None
-        lat, lng = value
-        return {"lat": lng, "lng": lat} if abs(float(lat)) > 90 >= abs(float(lng)) else {"lat": lat, "lng": lng}
+        if len(value) == 2 and all(_is_number(v) for v in value):
+            lat, lng = value
+            return {"lat": lng, "lng": lat} if abs(float(lat)) > 90 >= abs(float(lng)) else {"lat": lat, "lng": lng}
+        if strict:
+            raise NotAPlace("a place is two numbers, [latitude, longitude]")
+        return None
     if not isinstance(value, dict):
         return None
     fields = {plain(key): item for key, item in value.items()}
-    if fields.get("type") == "Point" and isinstance(fields.get("coordinates"), list) and len(fields["coordinates"]) >= 2:
-        return {"lat": fields["coordinates"][1], "lng": fields["coordinates"][0]}
-    lat = next((fields[word] for word in LAT if word in fields), None)
-    lng = next((fields[word] for word in LNG if word in fields), None)
+    if plain(fields.get("type", "")) == "point" and "coordinates" in fields:
+        coordinates = fields["coordinates"]
+        if isinstance(coordinates, (list, tuple)) and len(coordinates) in (2, 3) and all(_is_number(c) for c in coordinates):
+            return {"lat": coordinates[1], "lng": coordinates[0]}
+        if strict:
+            raise NotAPlace("GeoJSON coordinates are [longitude, latitude]")
+        return None
+    lat = next((fields[word] for word in LAT if fields.get(word) is not None), None)
+    lng = next((fields[word] for word in LNG if fields.get(word) is not None), None)
     if lat is not None and lng is not None:
         return {"lat": lat, "lng": lng}
+    if strict and (lat is not None or lng is not None):
+        raise NotAPlace(f"half a place: {'longitude' if lat is not None else 'latitude'} is missing")
     if depth:
         for key, item in fields.items():
-            if key in POINT_KEYS and (point := find_point(item, depth - 1)):
+            if key in POINT_KEYS and item is not None and (point := find_point(item, depth - 1, strict=strict)):
                 return point
     return None
 

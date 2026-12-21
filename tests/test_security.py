@@ -76,8 +76,8 @@ async def test_made_up_forwarding_headers_do_not_escape_the_login_limit(client, 
 async def test_guessing_one_account_from_many_addresses_is_limited(client, monkeypatch):
     monkeypatch.setattr(settings, "rate_limit_enabled", True)
     monkeypatch.setattr(settings, "client_ip_header", "X-Real-IP")
-    codes = await _wrong_logins(client, 13, email="asha@example.com", real_ip="192.0.2.{i}")
-    assert codes[:10] == [401] * 10 and codes[-1] == 429
+    codes = await _wrong_logins(client, 36, email="asha@example.com", real_ip="192.0.2.{i}")
+    assert codes[:30] == [401] * 30 and 429 in codes[30:]  # (the limit refills a little while the passwords are checked)
     assert await _wrong_logins(client, 1, email="ravi@example.com", real_ip="192.0.2.99") == [401]  # others can still log in
 
 

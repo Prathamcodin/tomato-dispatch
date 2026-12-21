@@ -1,15 +1,16 @@
+import contextlib
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.db import get_read_session, get_session, session_factory
-from app.core.errors import BadRequest, Conflict, NotFound, Unauthorized
-from app.core.ratelimit import rate_limit, take_token
+from app.core.errors import BadRequest, Conflict, NotFound, TooManyRequests, Unauthorized
+from app.core.ratelimit import client_ip, rate_limit, take_token
 from app.core.security import Principal, create_token, current_principal, hash_password, verify_password
 from app.models import Customer, Restaurant, Rider, User
 from app.schemas import ErrorResponse, LoginIn, MeOut, RegisterIn, TokenOut
@@ -57,15 +58,24 @@ async def register(
     responses={401: {"model": ErrorResponse}, 429: {"model": ErrorResponse}},
 )
 async def login(
+    request: Request,
     body: LoginIn,
     session: AsyncSession = Depends(get_read_session),
     _: None = Depends(rate_limit("login", capacity=20, per_minute=20, by="ip")),
 ) -> dict:
-    # Per account as well, so guessing one password from many addresses does not help.
-    await take_token("login_account", body.email.lower(), capacity=10, per_minute=10)
-    user = await session.scalar(select(User).where(User.email == body.email.lower()))
+    # Only wrong passwords count. From one address, 10 a minute for an account: that stops one guesser without locking the
+    # owner out of their own account, who logs in from somewhere else. From all addresses together, 30 a minute: guessing
+    # from many places is capped too, and locking the owner out would take a steady attack from several of them.
+    email = body.email.lower()
+    limits = [("login_failures_here", f"{email}|{client_ip(request)}", 10), ("login_failures", email, 30)]
+    for bucket, subject, per_minute in limits:
+        await take_token(bucket, subject, capacity=per_minute, per_minute=per_minute, only_look=True)
+    user = await session.scalar(select(User).where(User.email == email))
     await session.close()  # do not hold a connection while the password is checked
     if not await verify_password(user.password_hash if user else None, body.password) or user is None:
+        for bucket, subject, per_minute in limits:
+            with contextlib.suppress(TooManyRequests):  # this answer is a 401 either way; the next one may be a 429
+                await take_token(bucket, subject, capacity=per_minute, per_minute=per_minute)
         raise Unauthorized("Wrong email or password", code="INVALID_CREDENTIALS")
     return {"access_token": create_token(user.id, user.role), "user_id": str(user.id), "role": user.role}
 
