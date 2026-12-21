@@ -7,7 +7,7 @@ rider move with an ETA that updates on every ping.
 
 - **API docs:** `/docs` (Swagger) and `/redoc`
 - **Live ops map:** `/ops` shows riders moving, their loads, open orders and the two safety counters
-  (orders accepted twice, riders over capacity) updating every 2 s. Paste an admin token; run the simulator to watch it.
+  (orders accepted twice, riders over capacity) updating every 2 s. Log in as admin; run the simulator to watch it.
 - **Stack:** Python 3.12, FastAPI, PostgreSQL 16 (SQLAlchemy 2 async, Alembic), Redis 7 (GEO, Streams, pub/sub), Claude for AI support
 - **One deployable** with clear modules; the dispatch worker can run inside the API process or as separate processes
 
@@ -21,6 +21,7 @@ rider move with an ETA that updates on every ping.
 - [Live tracking and ETA](#live-tracking-and-eta)
 - [Payments](#payments)
 - [AI support and delay reasons](#ai-support-and-delay-reasons)
+- [Security, and what happens when something breaks](#security-and-what-happens-when-something-breaks)
 - [Bonus features](#bonus-features)
 - [Tests and the load simulator](#tests-and-the-load-simulator)
 - [Deployment](#deployment)
@@ -34,7 +35,8 @@ docker compose up --build
 ```
 
 That starts Postgres, Redis, a one-off migration, the API, and a separate dispatch worker. To watch parallel
-dispatch stay safe, run three workers: `docker compose up --build --scale worker=3`.
+dispatch stay safe, run three workers: `docker compose up --build --scale worker=3`. The admin login for `/ops`
+is `admin@tomato.local` / `admin-password-change-me` (local only: a deployment refuses to start with it).
 
 Run the end-to-end checks and the load test against it:
 
@@ -83,13 +85,14 @@ flowchart LR
 
 | Module | What it owns |
 |---|---|
-| `app/orders` | Order API, state machine with role rules, idempotent creation, timeline |
+| `app/orders` | Order API, state machine with role rules, idempotent creation, pricing, timeline |
+| `app/restaurants` | Menus. Once a restaurant has one, prices come from it and nowhere else |
 | `app/payments` | Webhook signature check, replay protection, idempotent processing, mock provider |
 | `app/riders` | Location pings (Redis GEO, one Lua script per ping), offers, accept and decline |
-| `app/dispatch` | Queue (Redis Streams), dispatch engine, scoring (surge, batching), worker loops |
+| `app/dispatch` | Queue (Redis Streams), matching engine, route planner, scoring (surge, batching, fairness), worker loops |
 | `app/tracking` | Realtime gateway (SSE fan-out), tracking state cache, ETA model |
-| `app/support` | AI support (Claude tool loop, grounding guard, fallback), delay classification |
-| `app/ops` | Admin views: live overview with safety invariants, delays, riders, surge |
+| `app/support` | AI support (Claude tool loop, answer checks, fallback), delay classification |
+| `app/ops` | Admin views: live overview with safety invariants, delays, riders, surge; taking an order back |
 | `app/eval` | The graders' test hook, mounted only when `EVAL_MODE=true` |
 
 Where state lives: **Postgres** holds everything that must be correct (orders, offers, riders' loads,
@@ -122,13 +125,20 @@ has the same shape:
 | `GET /api/riders/{id}/stream` | that rider | SSE feed of new offers |
 | `POST /api/payments/webhook` | payment provider | Signed `payment.succeeded` / `payment.failed` events |
 | `POST /api/support/ask` | customer, restaurant, admin | `{"order_id", "question"}` |
-| `GET /api/ops/overview`, `/delays`, `/riders`, `/surge` | admin | Live numbers, delay reasons, riders map, surge |
+| `GET /api/riders/{id}` | that rider | Load, position, and the planned stops in order (`route`) |
+| `GET`, `PUT /api/restaurants/{id}/menu` | anyone logged in; that restaurant | Read or publish a menu |
+| `GET /api/ops/overview`, `/delays`, `/riders`, `/orders`, `/surge` | admin | Live numbers, delay reasons, map data, surge |
+| `POST /api/ops/orders/{id}/take-back` | admin | Take an accepted order back from a rider who cannot collect it |
 | `POST /api/auth/register`, `/login`, `GET /api/auth/me` | anyone | Accounts and tokens |
-| `POST /api/eval/actors` | test hook | Create riders, restaurants, customers (and admins) with tokens |
+| `POST /api/eval/actors` | test hook | Create riders, restaurants and customers with tokens; each run is a fleet of its own |
 
-Request bodies are strictly validated but forgiving about naming (`lat`/`latitude`, `qty`/`quantity`,
-`restaurantId`/`restaurant_id`), and unknown fields are ignored. The order total is computed by the server
-from the items.
+Values are strictly validated; names are forgiving (`lat`/`latitude`, `qty`/`quantity`, `restaurantId`/`restaurant_id`)
+because the brief does not define the order body, and unknown fields are ignored.
+
+**Prices.** The server works out the total. If the restaurant has published a menu, only the menu's prices count:
+a price sent by the customer is ignored, and an item that is not on the menu is refused. Restaurants created by the
+test hook have no menu, so there the item prices in the request are used. An order with nothing in it, or worth
+nothing, is refused.
 
 ## Order state machine
 
@@ -150,8 +160,8 @@ PLACED ──> ACCEPTED ──> READY ──> PICKED_UP ──> DELIVERED
 
 DELIVERED and CANCELLED are final. Any other move returns `409 INVALID_TRANSITION`; a move by the wrong role
 returns `403`. Repeating the current status is a harmless no-op (safe retries). Cancelling releases the rider's
-slot and closes any open offer. Each transition locks the order row, so two simultaneous changes cannot both
-apply.
+slot, withdraws any open offer, and marks a paid order `REFUND_DUE`. Each transition locks the order row, so two
+simultaneous changes cannot both apply.
 
 Restaurants can switch on auto-accept, which confirms an order the moment its payment succeeds. Test
 restaurants from `/api/eval/actors` have it on; a restaurant that then sends `ACCEPTED` anyway gets a 200.
@@ -159,22 +169,40 @@ restaurants from `/api/eval/actors` have it on; a restaurant that then sends `AC
 ## Dispatch
 
 1. When an order becomes READY, a job goes onto a **Redis Stream**. A consumer group hands each job to one
-   worker at a time; a job a dead worker never acknowledged is claimed by another worker after 60 s. A
-   reconcile loop re-queues any READY order with no rider and no open offer, so no order can be forgotten.
-2. The worker **locks the order row** (`SELECT ... FOR NO KEY UPDATE SKIP LOCKED`), finds online riders nearest the
-   restaurant with **`GEOSEARCH`** (within 8 km), drops riders who are full or were just offered this order,
-   and scores the rest (nearest first, adjusted for surge and batching).
-3. It **locks the chosen rider's row** and re-checks `active_orders + open offers < capacity`, then creates an
-   offer that expires in 30 s by the **database clock**.
-4. The rider accepts with one transaction; if 30 s pass, the expiry sweeper (every 0.5 s) expires the offer
-   and the order goes to the next nearest rider. No free rider: retry in 2 s, backing off to 10 s.
-5. A rider going offline loses any open (not yet accepted) offers at once. An accepted order stays with its
-   rider: by default it never goes to a second one. If they go silent before pickup, ops sees it as RIDER_OFFLINE;
-   setting `RIDER_REASSIGN_AFTER_SECONDS` takes the order back after that long and dispatches it again.
+   worker at a time; a job a dead worker never acknowledged is claimed by another worker after 60 s.
+2. The worker asks Redis for the online riders around the restaurant (**`GEOSEARCH`**): everyone within 3 km, then
+   everyone within 8 km if somebody further out could still be the better choice. There is no "nearest N" cut-off:
+   the nearest riders may all be full, and the free one stands just behind them.
+3. In one Postgres transaction it **locks the order row** (`FOR NO KEY UPDATE SKIP LOCKED`), keeps the riders who have
+   a free slot and were not just asked about this order, and ranks them (see below). It **locks the best rider's
+   row**, re-checks `active_orders + open offers < capacity`, and creates an offer that expires in 30 s by the
+   **database clock**.
+4. The rider accepts in one transaction. If 30 s pass, the expiry sweeper (every 0.5 s) closes the offer and the order
+   goes to the next rider at once.
+5. **A rider who gets a free slot is a job too.** Delivering, declining, letting an offer go or coming online puts
+   "find work for this rider" on the stream, so a waiting order is served that moment. Retries (2 s, backing off to
+   10 s) only cover what no event announces, such as a rider riding into range.
+6. Riders only get orders of their own fleet. Each call of the test hook that creates riders and restaurants together
+   makes a new fleet, so test runs in the same place cannot take each other's riders or inherit each other's leftover
+   orders. Everybody who signs up normally has no fleet, which fits every one.
+7. A rider silent for 60 s goes offline and loses any offer not yet accepted. An **accepted** order never moves by
+   itself: ops see it as RIDER_OFFLINE and can take it back with one call.
+
+**Who gets the order.** A rider's score is how many kilometres later the food arrives than if a free rider already
+stood at the restaurant. For an idle rider that is simply the distance, so the nearest one wins. For a rider with one
+order and a free slot it is the detour through the stops they already have.
+
+**Which order gets the rider.** Before a new order takes a rider, any order that already went without one is
+considered for the same rider, and every 10 seconds it has waited count as 1 km closer. A new order next door cannot
+keep jumping the queue.
+
+**The route planner** (`app/dispatch/route.py`) decides the order of a rider's stops: the order accepted
+first leads, and another stop goes first only if it adds at most 1 km. Dispatch, ETAs, live tracking and the rider app
+all use this one plan, so they cannot disagree.
 
 ### How double assignment is prevented
 
-Three layers, each enough on its own:
+Two layers, each enough on its own, and locks that cannot get stuck:
 
 - **One rider column.** `orders.rider_id` is a single column, and the accept sets it with
   `UPDATE orders SET rider_id = ? WHERE id = ? AND rider_id IS NULL AND status = 'READY'`. Only one
@@ -182,9 +210,10 @@ Three layers, each enough on its own:
 - **One open offer per order.** A partial unique index (`UNIQUE (order_id) WHERE status = 'PENDING'`) means
   Postgres itself refuses a second open offer, even if two workers raced past the order lock. A second index
   refuses a second ACCEPTED offer.
-- **Locks that cannot form a circle.** Dispatch and accept both lock the order first, then the rider, and dispatch
-  gives a full rider's lock back before trying the next one, so nobody waits for one rider while holding another.
-  `tests/test_dispatch.py` has 24 dispatchers fighting over 8 riders, and an accept colliding with the expiry sweeper.
+- **Locks that cannot form a circle.** Dispatch and accept both lock the order first, then the rider; dispatch gives a
+  full rider's lock back before trying the next one; and a second order is only ever locked with `SKIP LOCKED`, which
+  never waits. `tests/test_dispatch.py` has 24 dispatchers fighting over 8 riders, and an accept colliding with the
+  expiry sweeper.
 
 Capacity works the same way: the accept runs
 `UPDATE riders SET active_orders = active_orders + 1 WHERE id = ? AND active_orders < capacity`, and a CHECK
@@ -207,12 +236,20 @@ an accept racing the sweeper is serialized by the offer's row lock.
 
 A ping never touches Postgres. It is one Lua script in Redis (one round trip, atomic): `GEOADD` the position,
 `ZADD` the last-seen time, `HSET` the smoothed speed and heading, read the rider's active orders, then one
-`PUBLISH` per order they carry with a fresh ETA. At 50,000 orders a day a city might have ~10,000 riders
-pinging every 5 s: about 2,000 pings per second, comfortably within one Redis instance (each ping is a few
-O(log n) commands). Riders silent for 60 s are swept out of the GEO set by an atomic Lua script, so nearest-rider
-queries only ever see online riders. To grow further: shard the GEO set by city zone (geohash prefix), run more
-API replicas behind the load balancer (they are stateless), and sample positions into Postgres asynchronously
-if history is needed.
+`PUBLISH` per order they carry with a fresh ETA. Riders silent for 60 s are swept out of the GEO set by an atomic
+Lua script, so nearest-rider queries only ever see online riders.
+
+Measured on a laptop with k6, 2,000 riders and one API container:
+
+| Load | API processes | Result |
+|---|---|---|
+| 1,000 pings/s | 2 | no failures, median 2 ms, p95 about 130 ms |
+| 2,000 pings/s | 2 | too much for two processes: about 1,620/s served, the rest queued, **still no failures** |
+| 2,000 pings/s | 4 | no failures, median 3 ms, p95 123 ms; Redis at 46% of one core |
+
+10,000 riders pinging every 5 s are 2,000 pings/s, so the API processes are the limit, not Redis. They are stateless:
+add processes (`WEB_CONCURRENCY`) or replicas. By the same measurement one Redis would be full at roughly 4,000 pings/s;
+beyond that, shard the GEO set by city zone.
 
 ## Live tracking and ETA
 
@@ -233,9 +270,10 @@ Types: `snapshot`, `status`, `assigned`, `location`, `dispatch` (finding a rider
 every 15 s.
 
 **ETA model.** Travel time is straight-line distance × 1.3 (road factor) ÷ speed, where speed is the rider's own
-recent average from their pings (smoothed, clamped to 8–45 km/h) or 20 km/h when unknown. By stage:
-preparing = kitchen time left + finding a rider + the ride; rider assigned = max(rider to restaurant, food
-left to cook) + handover + ride; picked up = rider to customer (via the other drop first, for a batched order).
+recent average from their pings (smoothed, clamped to 8–45 km/h) or 20 km/h when unknown. While cooking: kitchen time
+left + finding a rider + the ride. Once a rider is assigned: their planned stops up to this customer's door, with
+90 s for each stop on the way. So if the rider has another delivery first, this customer's ETA says so. Reading the
+order and watching the stream use the same calculation.
 
 **Fan-out.** Each API process keeps one Redis pattern subscription and passes messages to the in-memory queues
 of its SSE connections, so thousands of open streams cost one Redis connection per process.
@@ -249,32 +287,35 @@ of its SSE connections, so thousands of open streams cost one Redis connection p
 | Valid, new event | 200; order PAID (accepted at once for auto-accept restaurants) |
 | Wrong signature, or body changed after signing | `400 INVALID_SIGNATURE` (constant-time comparison) |
 | Timestamp more than 5 minutes off | `400 STALE_WEBHOOK`: a captured old request cannot be replayed |
-| Same event id, byte-identical delivery again | `400 REPLAYED_WEBHOOK` |
-| Same event id, re-signed (a genuine provider retry) | 200 with `"duplicate": true`; nothing changes |
+| The same event id again, within the 5 minutes | 200 with `"duplicate": true`; nothing changes |
 | Missing or malformed header | `400 MALFORMED_SIGNATURE` |
-| Amount below the order total | order marked UNDERPAID, not accepted |
+| Amount missing, negative, not a number, absurdly large | `400 INVALID_PAYLOAD`: we never assume how much was paid |
+| Amount below the order total | order marked UNDERPAID, not accepted; a second payment for the rest completes it |
+| Payment for a cancelled order | order marked REFUND_DUE |
 
 The event id is inserted (`ON CONFLICT DO NOTHING`) in the same transaction that updates the order, so an event
-takes effect exactly once even when copies arrive at the same moment. A restaurant cannot accept an unpaid
-order (`409 PAYMENT_REQUIRED`). `POST /api/payments/mock/pay` (test mode) signs a real event and sends it through
+takes effect exactly once even when copies arrive at the same moment. A duplicate gets 200 rather than an error,
+because an error would make a real provider retry forever. A restaurant cannot accept an unpaid order
+(`409 PAYMENT_REQUIRED`). `POST /api/payments/mock/pay` (test mode) signs a real event and sends it through
 the same path, handy from `/docs`.
 
 ## AI support and delay reasons
 
 `POST /api/support/ask` with `{"order_id": "...", "question": "Why is it late?"}`. Claude (Opus 5.5, low effort,
 server-side refusal fallback on) answers through four tools: `get_order_status`, `get_rider_location`, `get_eta`
-and `get_delay_analysis`. Grounding is enforced by the code, not just the prompt:
+and `get_delay_analysis`. An answer reaches the customer only if it survives every check:
 
-1. Tools are bound to the one order the caller may see. The model cannot ask for another order, so a prompt
+1. The tools are bound to the one order the caller may see. The model cannot name another order, so a question
    like "show me order X" cannot leak data.
-2. An answer given without any tool call is not trusted: the model is asked once to look the order up, then
-   the fallback is used.
-3. The reply is checked against the real status: if it claims "delivered", "cancelled" or "picked up" when
-   the database says otherwise, it is replaced with the fallback answer.
-4. The response's `status` field always comes straight from the database.
+2. An answer given without looking the order up is not used: the model is asked once more, then the fallback answers.
+3. Claude has to state its facts in fixed fields (status, rider assigned, ETA, late or not, delay reasons), and code
+   compares each one with the database.
+4. Every number in the reply must appear in the tool data.
+5. A second, small model (Haiku 5.5) compares the wording with the same data. Code can compare numbers, but not notice
+   that "it just left the kitchen" is untrue. `scripts/eval_support.py` measures how well it does on labelled sentences.
 
-If Claude is unavailable (no key, timeout, rate limit, refusal), the endpoint answers from a template built from
-the same tool data and sets `"source": "fallback"`. It never fails and never invents.
+If any check fails or cannot be made, or Claude is unavailable (no key, timeout, rate limit, refusal), the customer gets
+a plain answer built from the same data, with `"source": "fallback"`. The `status` field always comes from the database.
 
 **Delay classification for ops** (`GET /api/ops/delays`, also used by the `get_delay_analysis` tool) works from
 real timestamps and events, and every reason carries its evidence: PAYMENT_PENDING,
@@ -282,71 +323,95 @@ RESTAURANT_CONFIRMATION_DELAY, KITCHEN_DELAY, NO_RIDER_NEARBY, RIDERS_NOT_ACCEPT
 RIDER_OFFLINE, RIDER_REASSIGNED, RIDER_FAR_FROM_RESTAURANT, RIDER_STATIONARY, SLOW_TRAFFIC, HIGH_DEMAND, LONG_DISTANCE. The ops view
 also counts orders by main cause.
 
+## Security, and what happens when something breaks
+
+- **Secrets.** The app is in production mode unless told otherwise, and then refuses to start without a private
+  `JWT_SECRET` of at least 32 characters, or with any example password from this repository.
+- **Admins** come from `ADMIN_EMAIL` / `ADMIN_PASSWORD` only. Neither sign-up nor the test hook can create one.
+- **Logins** are limited per address and per account. The address comes from the one header the host's edge always
+  overwrites (`X-Real-IP` on Railway, `CF-Connecting-IP` on Render), never from `X-Forwarded-For`, which anyone can make up. Argon2 runs in two threads of its own: 400 sign-ups a
+  second leave `/healthz` at 1 ms.
+- **Requests** over 1 MB are refused before they are read. Every response carries an `X-Request-ID` that is also on every
+  log line of that request and in every error body.
+
+| If this happens | Then |
+|---|---|
+| Redis hangs or is gone | Orders, payments and status changes still work (the first request waits about 2.5 s, the next ones do not). Pings and tracking answer `503` with `Retry-After`. Dispatch resumes when Redis is back |
+| Redis comes back empty | Dispatching again within a second; caches and lost jobs are rebuilt from Postgres |
+| A worker dies in the middle of a job, or the API crashes between saving READY and queueing it | The reconcile loop finds the order within about 20 s |
+| Every database connection is busy | Requests wait up to 10 s, then get a `503`, never a half-done change |
+
 ## Bonus features
 
-- **Rate limiting.** Token buckets in Redis (one Lua script), per user, falling back to IP. Strict where abuse
-  costs something: login and register 10 burst / 10 a minute per IP, AI support 10 / 20 per user. Generous on the
-  hot paths, so a load test is never throttled but a runaway client is: location pings 50 / 600 a minute per
-  rider, orders 300 / 1,200 per customer. Returns `429 RATE_LIMITED` with `Retry-After` and `X-RateLimit-*`
-  headers, and fails open if Redis is down.
-- **Surge-aware assignment.** For each dispatch we compare demand (READY orders waiting near the pickup) with
-  supply (free riders within 3 km): normal, busy (up to 2x) or surge (over 2x). An idle rider nearby is preferred
-  over one already carrying an unrelated order, but any rider with a free slot can be chosen. As demand grows, that
-  preference shrinks, batching gets a bigger bonus, and in a surge the search radius widens by 50%. The level is
-  stored on every offer and shown at `GET /api/ops/surge`.
-- **Batching 2 orders on one route.** A rider still heading to their first pickup can be offered a second
-  order when the two pickups are within 1 km, the drops within 3 km, and the detour is small. Their ETA then
-  routes through the nearer drop first.
+- **Rate limiting.** Token buckets in Redis (one Lua script). Strict where abuse costs something: login and sign-up
+  20 a minute per address, 10 login attempts a minute per account, AI support 20 a minute per user. Generous on the hot
+  paths, so a load test is never throttled but a runaway client is: location pings 600 a minute per rider, orders
+  1,200 per customer. Returns `429 RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers.
+- **Surge-aware assignment.** For each dispatch we compare demand (READY orders waiting within 3 km of the restaurant)
+  with supply (riders with a free slot there): normal, busy (up to 2x) or surge (over 2x). Under pressure batching gets a
+  bonus, and in a surge the search radius grows from 8 to 12 km. The level is stored on every offer and shown at
+  `GET /api/ops/surge`.
+- **Batching 2 orders on one route.** Two orders share a bag when the route planner collects the second on the way and
+  it still arrives at most 3 km later than it would alone. The rider app gets the combined stops from
+  `GET /api/riders/{id}`: collect, collect, deliver, deliver.
 
 ## Tests and the load simulator
 
 ```bash
 docker compose up -d postgres redis
-pytest -q          # 49 integration tests against real Postgres and Redis
+pytest -q          # 87 tests, nearly all against real Postgres and Redis
 ```
 
 | File | Covers |
 |---|---|
-| `tests/test_dispatch.py` | nearest rider, 20 parallel dispatches → 1 offer, 10 parallel accepts → 1 winner, late accept, expiry hand-over, capacity (second slot used, never exceeded), offline riders, optional reassignment, 3 workers with doubled accepts |
-| `tests/test_orders.py` | state machine, roles, cancellation rules, 20 concurrent creates with one key → 1 order, error format, auth |
-| `tests/test_payments.py` | forged, tampered, stale, malformed, identical replay, provider retry, 10 simultaneous deliveries, underpayment |
-| `tests/test_tracking.py` | SSE stream end to end, ETA falling as the rider approaches, ownership |
-| `tests/test_support.py` | tool-grounded answers, contradiction guard, no-tool answers rejected, fallback, delay reasons, ops view |
-| `tests/test_ratelimit.py` | per-rider and per-IP limits with `Retry-After` |
+| `tests/test_dispatch.py` | nearest rider, a free rider behind 70 full ones, 20 parallel dispatches → 1 offer, 10 parallel accepts → 1 winner, late accept, expiry hand-over, capacity, batching, waiting orders before new ones, serving the queue the moment a rider is free, test runs kept apart, 24 dispatchers on 8 riders without deadlock, 3 workers with doubled accepts |
+| `tests/test_route.py` | the route planner and scoring; a second order never delays the first customer by more than 1 km per stop |
+| `tests/test_orders.py` | state machine, roles, cancellation rules, 20 concurrent creates with one key → 1 order, prices and menus, error format |
+| `tests/test_payments.py` | forged, tampered, stale, malformed, duplicate, 10 simultaneous deliveries, nonsense amounts, part payments, refunds |
+| `tests/test_tracking.py` | SSE end to end, falling ETA, two orders on one rider, no change missed while connecting |
+| `tests/test_support.py` | each check on Claude's answers, the exact request through the real SDK, fallback, delay reasons |
+| `tests/test_security.py`, `test_ratelimit.py` | no admin from outside, published secrets refused, forged and expired tokens, limits that made-up addresses cannot escape |
+| `tests/test_resilience.py` | working without Redis, lost jobs, oversized bodies, crashes, taking an order back |
 
 `scripts/simulate.py` creates 100 riders who move (time-warped so deliveries finish in a short run), ping,
 poll and accept offers (each accept sent twice in parallel; 15% ignored on purpose to exercise the timeout),
 pick up and deliver, while orders are placed, paid through signed webhooks and marked ready. Three riders go
-silent mid-run. At the end it checks, from both its own records and the server's, that no order was accepted
-twice and no rider ever exceeded capacity, and writes `sim-report.json`.
+silent mid-run. It fails if an order was accepted twice, if a rider ever exceeded capacity, or if **an order was left
+waiting while a rider with a free slot was in range**, checked every second.
 
-Latest run: `python scripts/simulate.py --orders 300 --duration 120` against `docker compose up --scale worker=3`
-(2 API processes, 3 dispatch workers competing for the same jobs):
+Two runs of `python scripts/simulate.py --orders 300 --duration 120`. **A:** `docker compose up --scale worker=3` (2 API
+processes, 3 dispatch workers competing for the same jobs). **B:** the single container a host would start (production
+mode, worker embedded, limited to 512 MB).
 
-| Check | Result |
-|---|---|
-| Orders created / paid / ready | 300 / 300 / 300 |
-| Assigned by the end of the run | 270; the other 30 were still waiting for a rider to free up |
-| **Orders accepted by two riders** | **0** |
-| **Riders over capacity** (client and server view) | **0** (max load seen 2 of 2) |
-| Duplicate parallel accepts rejected | 270 of 270 (`OFFER_ALREADY_ACCEPTED`) |
-| Ready to rider assigned, first offer accepted (175 orders) | median 1.4 s, p95 3.9 s |
-| Ready to rider assigned, all orders | median 3.2 s, p95 68 s: these waited for a free rider or for an ignored offer to time out |
-| Offers that expired and moved on | 60 (57 ignored on purpose) |
-| Live tracking | 560 location events on 20 watched orders, each with an ETA |
-| API response time under load (`/readyz`) | median 12 ms, p95 59 ms |
-| Server warnings, errors, database deadlocks | 0 |
+| Check | A: 3 workers | B: one container |
+|---|---|---|
+| Orders created and paid / assigned by the end | 300 / 299 (the last one had an open offer) | 300 / 300 |
+| **Orders accepted by two riders** | **0** | **0** |
+| **Riders over capacity** (client and server view) | **0** | **0** |
+| **Orders that waited while a free rider was in range** | **0** | **0** |
+| Second copies of an accept, all refused | 299 | 300 |
+| Food ready to first offer | median 37 ms, p95 75 ms, slowest 314 ms | median 31 ms, p95 65 ms, slowest 370 ms |
+| Food ready to rider assigned, first offer accepted | median 0.7 s, p95 2.7 s (261 orders) | median 0.5 s, p95 0.8 s (245 orders) |
+| Food ready to rider assigned, all orders | median 1.1 s, p95 31 s | median 0.6 s, p95 31 s |
+| Server warnings, errors, deadlocks | 0 | 0 |
 
-Measured on a laptop with everything, including the simulator, on the same machine.
+The 31 s are the orders whose first rider ignored the offer on purpose or had gone silent: 30 s of waiting for an answer,
+then the next rider. When every rider is full, orders wait for one to free up; the check above makes sure that is the
+only reason. Killing two of the three workers in the middle of a run (`docker kill`) left 200 of 200 orders assigned, and
+no first offer took longer than 0.1 s.
+
+Measured on a laptop with everything, including the simulator, on the same machine. The container used 325 MB.
+
 ## Deployment
 
 The image runs migrations (guarded by a Postgres advisory lock) and then the API with the dispatch worker
-embedded, so one service plus managed Postgres and Redis is enough.
+embedded, so one service plus managed Postgres and Redis is enough. 512 MB of memory is enough.
 
-**Railway:** create a project from this repo, add the PostgreSQL and Redis plugins, and set the variables below
-(`DATABASE_URL` and `REDIS_URL` come from the plugins; `postgres://` URLs are converted automatically).
-**Render:** a Docker web service plus Render Postgres and Key Value (Redis), same variables. Use an instance
-that does not sleep, because the dispatch worker and live tracking must always be on.
+**Railway:** create a project from this repo, add PostgreSQL and Redis, and set `JWT_SECRET`, `ADMIN_EMAIL`,
+`ADMIN_PASSWORD`, `EVAL_MODE=true` for the graders, and `ANTHROPIC_API_KEY` (`DATABASE_URL` and `REDIS_URL` come from the
+two databases; `postgres://` URLs are converted automatically). **Render:** a Docker web service plus Render Postgres and
+Key Value (Redis), same variables. Use an instance that does not sleep, because the dispatch worker and live tracking
+must always be on.
 
 ## Configuration
 
@@ -354,15 +419,18 @@ that does not sleep, because the dispatch worker and live tracking must always b
 |---|---|---|
 | `DATABASE_URL` | local compose | Postgres URL |
 | `REDIS_URL` | local compose | Redis URL |
-| `JWT_SECRET` | dev value | **Set a long random value in production** |
+| `ENVIRONMENT` | `production` | `development` allows the example secrets (docker compose sets it) |
+| `JWT_SECRET` | none | **Required in production**: at least 32 random characters |
 | `WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | HMAC secret for payment webhooks |
 | `EVAL_MODE` | `false` | Mounts `POST /api/eval/actors` and the mock payment helper |
 | `WORKER_MODE` | `embedded` | `embedded`, `separate` (run `python -m app.worker`) or `off` |
 | `ANTHROPIC_API_KEY` | unset | Enables Claude for `/api/support/ask`; without it, the fallback answers |
-| `SUPPORT_MODEL` | `claude-opus-5-5` | Model for AI support |
+| `SUPPORT_MODEL`, `SUPPORT_JUDGE_MODEL` | `claude-opus-5-5`, `claude-haiku-5-5` | Who answers, and who checks the wording |
 | `OFFER_TIMEOUT_SECONDS` | 30 | How long a rider has to accept |
+| `RIDER_REOFFER_COOLDOWN_SECONDS` | 60 | How long a rider who let an order go is not asked about it again |
 | `RIDER_OFFLINE_AFTER_SECONDS` | 60 | Silence before a rider goes offline |
-| `RIDER_REASSIGN_AFTER_SECONDS` | 0 (off) | Take an accepted order back from a rider silent this long before pickup |
 | `DISPATCH_RADIUS_KM` | 8 | Search radius (×1.5 in a surge) |
 | `RATE_LIMIT_ENABLED` | `true` | Turn rate limiting off for local load tests if needed |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | unset | Creates an admin account on startup |
+| `CLIENT_IP_HEADER` | detected on Railway and Render | The header with the caller's address that your proxy always overwrites |
+| `WEB_CONCURRENCY` | 2 | API processes in the image |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | unset | The admin account, created or updated on startup |
