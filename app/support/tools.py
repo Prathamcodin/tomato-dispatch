@@ -1,0 +1,169 @@
+"""The tools Claude can call. They are bound, on our side, to the one order the asker is allowed
+to see: the model cannot name another order, so a prompt like "show me order X" cannot leak
+someone else's data. Every answer the model gives is built from these results."""
+
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.geo import haversine_km
+from app.core.redis import get_redis
+from app.core.time import iso
+from app.models import Order, OrderEvent, Restaurant
+from app.support.delays import classify
+from app.tracking.eta import compute_eta
+from app.tracking.state import get_rider_location, order_state
+
+STATUS_MEANING = {
+    "PLACED": "Order received; waiting for payment and for the restaurant to confirm.",
+    "ACCEPTED": "The restaurant confirmed the order and is preparing the food.",
+    "READY": "The food is ready at the restaurant; a rider is being assigned or is on the way to collect it.",
+    "PICKED_UP": "The rider has collected the food and is on the way to the customer.",
+    "DELIVERED": "The order has been delivered.",
+    "CANCELLED": "The order was cancelled.",
+}
+
+EMPTY_SCHEMA = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+
+TOOL_DEFINITIONS = [
+    {
+        "name": "get_order_status",
+        "description": "Current status of the customer's order, what the status means, payment state, "
+        "restaurant, items and the time of every step so far.",
+        "input_schema": EMPTY_SCHEMA,
+        "strict": True,
+    },
+    {
+        "name": "get_rider_location",
+        "description": "Whether a rider is assigned, and if so where they are, how far they are from the "
+        "restaurant and from the customer, how fast they are moving and when we last heard from them.",
+        "input_schema": EMPTY_SCHEMA,
+        "strict": True,
+    },
+    {
+        "name": "get_eta",
+        "description": "Estimated time until delivery right now, the delivery time promised when the order "
+        "was placed, and whether the order is late.",
+        "input_schema": EMPTY_SCHEMA,
+        "strict": True,
+    },
+    {
+        "name": "get_delay_analysis",
+        "description": "Why the order is late or at risk of being late: reasons ranked by importance, each "
+        "with the evidence behind it. Use this for questions like 'why is it late?'.",
+        "input_schema": EMPTY_SCHEMA,
+        "strict": True,
+    },
+]
+
+
+@dataclass
+class OrderContext:
+    order: Order
+    restaurant_name: str
+    events: list[OrderEvent]
+    rider: dict | None
+    now: float = field(default_factory=time.time)
+
+
+async def load_context(session: AsyncSession, order: Order) -> OrderContext:
+    restaurant = await session.get(Restaurant, order.restaurant_id)
+    events = list(
+        (
+            await session.scalars(
+                select(OrderEvent).where(OrderEvent.order_id == order.id).order_by(OrderEvent.created_at, OrderEvent.id)
+            )
+        ).all()
+    )
+    rider = await get_rider_location(get_redis(), order.rider_id) if order.rider_id else None
+    return OrderContext(order, restaurant.name if restaurant else "the restaurant", events, rider)
+
+
+class SupportTools:
+    def __init__(self, ctx: OrderContext) -> None:
+        self.ctx = ctx
+        self.used: list[str] = []
+
+    def run(self, name: str) -> dict[str, Any]:
+        handler = getattr(self, f"_{name}", None)
+        if name not in {t["name"] for t in TOOL_DEFINITIONS} or handler is None:
+            return {"error": f"unknown tool {name}"}
+        self.used.append(name)
+        return handler()
+
+    def run_json(self, name: str) -> str:
+        return json.dumps(self.run(name), default=str)
+
+    # ---- tools ----
+
+    def _get_order_status(self) -> dict:
+        o = self.ctx.order
+        return {
+            "status": o.status,
+            "meaning": STATUS_MEANING[o.status],
+            "payment_status": o.payment_status,
+            "restaurant": self.ctx.restaurant_name,
+            "items": [f"{i.get('quantity', 1)} x {i.get('name', 'item')}" for i in (o.items or [])],
+            "total": float(o.total),
+            "currency": o.currency,
+            "times": {
+                "placed": iso(o.created_at),
+                "paid": iso(o.paid_at),
+                "confirmed_by_restaurant": iso(o.accepted_at),
+                "food_ready": iso(o.ready_at),
+                "rider_assigned": iso(o.assigned_at),
+                "picked_up": iso(o.picked_up_at),
+                "delivered": iso(o.delivered_at),
+                "cancelled": iso(o.cancelled_at),
+            },
+            "cancel_reason": o.cancel_reason,
+            "now": iso(self.ctx.now),
+        }
+
+    def _get_rider_location(self) -> dict:
+        o, rider = self.ctx.order, self.ctx.rider
+        if o.rider_id is None:
+            return {"rider_assigned": False, "note": "No rider has been assigned to this order yet."}
+        if rider is None:
+            return {"rider_assigned": True, "location_known": False, "note": "We have no location from the rider yet."}
+        here = (rider["lat"], rider["lng"])
+        return {
+            "rider_assigned": True,
+            "location_known": True,
+            "online": rider["online"],
+            "seconds_since_last_update": rider.get("seconds_since_ping"),
+            "speed_kmh": rider.get("speed_kmh"),
+            "km_to_restaurant": round(haversine_km(*here, o.pickup_lat, o.pickup_lng), 2),
+            "km_to_customer": round(haversine_km(*here, o.dropoff_lat, o.dropoff_lng), 2),
+            "has_picked_up_food": o.status in ("PICKED_UP", "DELIVERED"),
+        }
+
+    def _get_eta(self) -> dict:
+        o = self.ctx.order
+        eta = compute_eta(order_state(o), self.ctx.rider, self.ctx.now)
+        report = classify(o, self.ctx.events, self.ctx.rider, self.ctx.now)
+        return {
+            "status": o.status,
+            "eta_minutes": eta.minutes if eta else None,
+            "eta_stage": eta.stage if eta else None,
+            "estimated_arrival": eta.as_dict()["at"] if eta else None,
+            "promised_by": iso(o.promised_at),
+            "is_late": report["is_late"],
+            "minutes_late": report["minutes_late"],
+            "at_risk_of_being_late": report["at_risk"],
+        }
+
+    def _get_delay_analysis(self) -> dict:
+        report = classify(self.ctx.order, self.ctx.events, self.ctx.rider, self.ctx.now)
+        return {
+            "status": self.ctx.order.status,
+            "is_late": report["is_late"],
+            "at_risk_of_being_late": report["at_risk"],
+            "minutes_late": report["minutes_late"],
+            "reasons": [{"reason": r["label"], "evidence": r["detail"], "severity": r["severity"]} for r in report["reasons"]],
+            "note": None if report["reasons"] else "No delay causes found; the order is moving normally.",
+        }

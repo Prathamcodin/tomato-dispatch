@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tomato ops: live dispatch map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --text:#e7e9ee; --muted:#9aa3b2; --ok:#3ecf8e; --warn:#f5a524; --bad:#f2555a; --accent:#e23744; }
+  * { box-sizing: border-box; }
+  body { margin:0; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); display:flex; height:100vh; }
+  aside { width:320px; padding:16px; background:var(--panel); overflow:auto; border-right:1px solid #262b36; }
+  #map { flex:1; }
+  h1 { font-size:18px; margin:0 0 2px; } h1 span { color:var(--accent); }
+  .sub { color:var(--muted); margin-bottom:14px; font-size:12px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px; }
+  .card { background:#1e222b; border-radius:8px; padding:10px; }
+  .card .v { font-size:22px; font-weight:650; font-variant-numeric: tabular-nums; }
+  .card .k { color:var(--muted); font-size:12px; }
+  .safety { border:1px solid #2a3140; border-radius:8px; padding:10px; margin-bottom:12px; }
+  .safety .row { display:flex; justify-content:space-between; padding:3px 0; }
+  .good { color:var(--ok); font-weight:650; } .badv { color:var(--bad); font-weight:650; }
+  .legend div { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12px; margin:3px 0; }
+  .dot { width:10px; height:10px; border-radius:50%; display:inline-block; }
+  input { width:100%; padding:8px; border-radius:6px; border:1px solid #2a3140; background:#0f1115; color:var(--text); }
+  button { margin-top:6px; width:100%; padding:8px; border:0; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+  .err { color:var(--bad); font-size:12px; margin-top:6px; min-height:16px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; } td { padding:2px 0; } td:last-child { text-align:right; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<aside>
+  <h1><span>Tomato</span> live dispatch</h1>
+  <div class="sub">Refreshes every 2 seconds. Admin token required.</div>
+  <div id="login">
+    <input id="token" placeholder="Paste an admin token (from /api/eval/actors with admins: 1)">
+    <button id="save">Show map</button>
+    <div class="err" id="err"></div>
+  </div>
+  <div class="safety">
+    <div class="row"><span>Orders accepted by two riders</span><span id="dbl">–</span></div>
+    <div class="row"><span>Riders over capacity</span><span id="over">–</span></div>
+  </div>
+  <div class="grid">
+    <div class="card"><div class="v" id="online">–</div><div class="k">riders online</div></div>
+    <div class="card"><div class="v" id="offers">–</div><div class="k">open offers</div></div>
+    <div class="card"><div class="v" id="assign">–</div><div class="k">avg s, ready → rider</div></div>
+    <div class="card"><div class="v" id="queue">–</div><div class="k">jobs queued / retrying</div></div>
+  </div>
+  <table id="statuses"></table>
+  <div class="legend" style="margin-top:12px">
+    <div><span class="dot" style="background:#3ecf8e"></span>rider, free</div>
+    <div><span class="dot" style="background:#f5a524"></span>rider, 1 order</div>
+    <div><span class="dot" style="background:#f2555a"></span>rider, full</div>
+    <div><span class="dot" style="background:#7aa2ff"></span>order waiting for a rider</div>
+    <div><span class="dot" style="background:#c084fc"></span>order on the way</div>
+  </div>
+</aside>
+<div id="map"></div>
+<script>
+const params = new URLSearchParams(location.search);
+let token = params.get("token") || localStorage.getItem("tomato_ops_token") || "";
+document.getElementById("token").value = token;
+document.getElementById("save").onclick = () => {
+  token = document.getElementById("token").value.trim();
+  localStorage.setItem("tomato_ops_token", token);
+  tick();
+};
+
+const map = L.map("map").setView([12.9716, 77.5946], 13);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap" }).addTo(map);
+const riderLayer = L.layerGroup().addTo(map);
+const orderLayer = L.layerGroup().addTo(map);
+let centered = false;
+
+async function api(path) {
+  const r = await fetch(path, { headers: { Authorization: "Bearer " + token } });
+  if (!r.ok) throw new Error((await r.json()).error?.message || r.statusText);
+  return r.json();
+}
+
+function setSafety(id, value) {
+  const el = document.getElementById(id);
+  el.textContent = value;
+  el.className = value === 0 ? "good" : "badv";
+}
+
+async function tick() {
+  if (!token) return;
+  try {
+    const [ov, rd, od] = await Promise.all([api("/api/ops/overview"), api("/api/ops/riders"), api("/api/ops/orders")]);
+    document.getElementById("err").textContent = "";
+    setSafety("dbl", ov.invariants.orders_with_two_accepted_offers);
+    setSafety("over", ov.invariants.riders_over_capacity);
+    document.getElementById("online").textContent = ov.riders_online;
+    document.getElementById("offers").textContent = ov.open_offers;
+    document.getElementById("assign").textContent = ov.avg_seconds_ready_to_assigned ?? "–";
+    document.getElementById("queue").textContent = `${ov.dispatch_queue.pending_jobs} / ${ov.dispatch_queue.delayed_retries}`;
+    const order = ["PLACED", "ACCEPTED", "READY", "PICKED_UP", "DELIVERED", "CANCELLED"];
+    document.getElementById("statuses").innerHTML = order.map(s => `<tr><td>${s}</td><td>${ov.orders_by_status[s] || 0}</td></tr>`).join("");
+
+    riderLayer.clearLayers();
+    const byId = {};
+    for (const r of rd.riders) {
+      byId[r.id] = r;
+      const color = r.active_orders === 0 ? "#3ecf8e" : r.active_orders < r.capacity ? "#f5a524" : "#f2555a";
+      L.circleMarker([r.lat, r.lng], { radius: 6, color, fillColor: color, fillOpacity: 0.9, weight: 1 })
+        .bindTooltip(`${r.name}<br>${r.active_orders}/${r.capacity} orders, ${r.speed_kmh} km/h`).addTo(riderLayer);
+    }
+    orderLayer.clearLayers();
+    for (const o of od.orders) {
+      const onTheWay = o.status === "PICKED_UP";
+      const color = onTheWay ? "#c084fc" : "#7aa2ff";
+      if (o.status === "READY" && !o.rider_id) {
+        L.circleMarker([o.pickup.lat, o.pickup.lng], { radius: 4, color, fillOpacity: 0.6, weight: 1 }).bindTooltip("waiting for a rider").addTo(orderLayer);
+      }
+      const rider = o.rider_id && byId[o.rider_id];
+      if (rider) {
+        const target = onTheWay ? o.dropoff : o.pickup;
+        L.polyline([[rider.lat, rider.lng], [target.lat, target.lng]], { color, weight: 1.5, opacity: 0.6, dashArray: onTheWay ? null : "4 4" }).addTo(orderLayer);
+      }
+    }
+    if (!centered && rd.riders.length) {
+      map.fitBounds(L.latLngBounds(rd.riders.map(r => [r.lat, r.lng])).pad(0.2));
+      centered = true;
+    }
+  } catch (e) {
+    document.getElementById("err").textContent = e.message;
+  }
+}
+tick();
+setInterval(tick, 2000);
+</script>
+</body>
+</html>

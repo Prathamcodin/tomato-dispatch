@@ -1,0 +1,180 @@
+import asyncio
+import contextlib
+import json
+import time
+import uuid
+
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core import keys
+from app.core.db import get_session
+from app.core.ratelimit import rate_limit
+from app.core.redis import get_redis
+from app.core.security import Principal, current_principal, current_principal_stream, require_roles
+from app.models import ORDER_STATUSES
+from app.orders import service
+from app.schemas import ErrorResponse, OrderCreate, OrderList, OrderOut, StatusChange, TimelineOut
+from app.tracking.hub import hub, sse_event
+from app.tracking.state import get_rider_location, order_state, tracking_payload
+
+router = APIRouter(prefix="/api/orders", tags=["Orders"])
+
+ERRORS = {
+    401: {"model": ErrorResponse, "description": "Missing or invalid token"},
+    403: {"model": ErrorResponse, "description": "Not allowed"},
+    404: {"model": ErrorResponse, "description": "Not found"},
+}
+
+
+@router.post(
+    "",
+    status_code=201,
+    response_model=OrderOut,
+    summary="Place an order (idempotent with the Idempotency-Key header)",
+    responses={**ERRORS, 409: {"model": ErrorResponse, "description": "Idempotency-Key reused with a different body"}},
+)
+async def create_order(
+    payload: OrderCreate,
+    response: Response,
+    principal: Principal = Depends(require_roles("customer", "admin")),
+    session: AsyncSession = Depends(get_session),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    _: None = Depends(rate_limit("orders", capacity=300, per_minute=1200)),
+) -> dict:
+    """Sending the same Idempotency-Key again returns the same order (header `Idempotent-Replayed: true`),
+    even when both requests arrive at the same moment. The total is computed by the server from the items."""
+    order, status_code, replayed = await service.create_order(session, principal, payload, idempotency_key)
+    response.status_code = status_code
+    if replayed:
+        response.headers["Idempotent-Replayed"] = "true"
+    response.headers["Location"] = f"/api/orders/{order.id}"
+    return await service.order_view(order)
+
+
+@router.get("", response_model=OrderList, summary="List my orders (admins see all)")
+async def list_orders(
+    status: str | None = Query(default=None, description=f"One of {', '.join(ORDER_STATUSES)}"),
+    limit: int = Query(default=50, ge=1, le=500),
+    principal: Principal = Depends(current_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    orders = await service.list_orders(session, principal, status.upper() if status else None, limit)
+    redis = get_redis()
+    return {"orders": [await service.order_view(o, redis) for o in orders]}
+
+
+@router.get("/{order_id}", response_model=OrderOut, summary="Get one order", responses=ERRORS)
+async def get_order(
+    order_id: uuid.UUID,
+    principal: Principal = Depends(current_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    order = await service.get_order_for(session, principal, order_id)
+    return await service.order_view(order)
+
+
+@router.post(
+    "/{order_id}/status",
+    response_model=OrderOut,
+    summary="Move an order to its next status",
+    responses={**ERRORS, 409: {"model": ErrorResponse, "description": "Illegal transition, or payment / rider missing"}},
+)
+async def change_status(
+    order_id: uuid.UUID,
+    body: StatusChange,
+    principal: Principal = Depends(current_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Legal moves: PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED, plus CANCELLED by the rules in the README.
+    Restaurants accept (only after payment) and mark READY; the assigned rider marks PICKED_UP and DELIVERED."""
+    order, _changed = await service.change_status(session, principal, order_id, body.status, body.reason)
+    return await service.order_view(order)
+
+
+@router.get("/{order_id}/events", response_model=TimelineOut, summary="The order's full timeline", responses=ERRORS)
+async def order_timeline(
+    order_id: uuid.UUID,
+    principal: Principal = Depends(current_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    await service.get_order_for(session, principal, order_id)
+    events = await service.timeline(session, order_id)
+    return {
+        "order_id": str(order_id),
+        "events": [
+            {
+                "type": e.type,
+                "from_status": e.from_status,
+                "to_status": e.to_status,
+                "actor_role": e.actor_role,
+                "data": e.data or {},
+                "created_at": e.created_at,
+            }
+            for e in events
+        ],
+    }
+
+
+HEARTBEAT_SECONDS = 15
+
+
+@router.get(
+    "/{order_id}/track",
+    summary="Live tracking stream (Server-Sent Events)",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "content": {"text/event-stream": {}},
+            "description": "Each event is `data: {json}` with type snapshot | status | location | assigned | dispatch, "
+            "the order status, the rider's position and the ETA.",
+        },
+        **ERRORS,
+    },
+)
+async def track_order(
+    order_id: uuid.UUID,
+    request: Request,
+    principal: Principal = Depends(current_principal_stream),
+    session: AsyncSession = Depends(get_session),
+) -> StreamingResponse:
+    """Open with `Authorization: Bearer <token>` or `?token=<token>` (for browser EventSource).
+    The first event is a full snapshot; then a `location` event arrives with every rider ping (about every 5 s),
+    each carrying a fresh ETA, plus `status` events on every change. The stream ends after DELIVERED or CANCELLED."""
+    order = await service.get_order_for(session, principal, order_id)
+    state = order_state(order)
+    await session.close()  # do not hold a database connection for the life of the stream
+
+    redis = get_redis()
+    channel = keys.order_channel(order_id)
+    queue = hub.subscribe(channel)  # subscribe before the snapshot so nothing falls in between
+
+    async def stream():
+        try:
+            yield "retry: 3000\n\n"
+            rider = await get_rider_location(redis, state["rider_id"]) if state.get("rider_id") else None
+            snapshot = tracking_payload("snapshot", state, rider)
+            yield sse_event(snapshot, event_id=f"{int(time.time() * 1000)}")
+            if state["status"] in ("DELIVERED", "CANCELLED"):
+                return
+            while True:
+                if await request.is_disconnected():
+                    return
+                try:
+                    data = await asyncio.wait_for(queue.get(), timeout=HEARTBEAT_SECONDS)
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                yield sse_event(data, event_id=f"{int(time.time() * 1000)}")
+                with contextlib.suppress(ValueError, TypeError):
+                    if json.loads(data).get("status") in ("DELIVERED", "CANCELLED"):
+                        return
+        finally:
+            hub.unsubscribe(channel, queue)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+    )

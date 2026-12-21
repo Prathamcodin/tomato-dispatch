@@ -1,0 +1,186 @@
+import asyncio
+import time
+import uuid
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import StreamingResponse
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core import keys
+from app.core.db import get_session
+from app.core.errors import Forbidden, NotFound
+from app.core.ratelimit import rate_limit
+from app.core.redis import get_redis
+from app.core.security import Principal, current_principal, current_principal_stream
+from app.core.time import iso
+from app.models import Offer, Rider
+from app.orders.service import order_view
+from app.riders import locations, offers
+from app.schemas import (
+    AcceptOut,
+    DeclineOut,
+    ErrorResponse,
+    LocationPing,
+    OffersOut,
+    PingOut,
+    RiderStatusOut,
+)
+from app.tracking.hub import hub, sse_event
+from app.tracking.state import get_rider_location, public_rider
+
+router = APIRouter(prefix="/api/riders", tags=["Riders"])
+
+ERRORS = {
+    401: {"model": ErrorResponse, "description": "Missing or invalid token"},
+    403: {"model": ErrorResponse, "description": "Not this rider"},
+    404: {"model": ErrorResponse, "description": "Not found"},
+}
+
+
+def ensure_self(principal: Principal, rider_id: uuid.UUID) -> None:
+    if principal.is_admin:
+        return
+    if principal.role != "rider" or principal.id != rider_id:
+        raise Forbidden("You can only act as yourself", code="NOT_THIS_RIDER")
+
+
+@router.get("/{rider_id}", response_model=RiderStatusOut, summary="Rider status: online/offline, load, position", responses=ERRORS)
+async def rider_status(
+    rider_id: uuid.UUID,
+    principal: Principal = Depends(current_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    ensure_self(principal, rider_id)
+    rider = await session.get(Rider, rider_id)
+    if rider is None:
+        raise NotFound("Rider not found", code="RIDER_NOT_FOUND")
+    open_offers = await session.scalar(
+        select(func.count()).select_from(Offer).where(Offer.rider_id == rider_id, Offer.status == "PENDING")
+    )
+    location = await get_rider_location(get_redis(), rider_id)
+    return {
+        "id": str(rider.id),
+        "name": rider.name,
+        "status": "online" if location and location["online"] else "offline",
+        "capacity": rider.capacity,
+        "active_orders": rider.active_orders,
+        "open_offers": open_offers or 0,
+        "location": public_rider(location),
+        "last_seen_seconds_ago": location["seconds_since_ping"] if location else None,
+    }
+
+
+@router.post(
+    "/{rider_id}/location",
+    response_model=PingOut,
+    summary="Location ping (send every ~5 s)",
+    responses={**ERRORS, 429: {"model": ErrorResponse, "description": "Pinging too fast"}},
+)
+async def post_location(
+    rider_id: uuid.UUID,
+    ping: LocationPing,
+    principal: Principal = Depends(current_principal),
+    _: None = Depends(rate_limit("location", capacity=50, per_minute=600)),
+) -> dict:
+    """Stored in Redis only (GEO set + last-seen time); a rider who stays silent for 60 seconds
+    goes offline and stops getting offers. Customers tracking this rider's orders get the new
+    position and ETA immediately."""
+    ensure_self(principal, rider_id)
+    result = await locations.record_ping(get_redis(), rider_id, ping.lat, ping.lng, ping.speed_kmh, ping.heading)
+    return {
+        "rider_id": result.rider_id,
+        "status": "online",
+        "lat": result.lat,
+        "lng": result.lng,
+        "speed_kmh": round(result.speed_kmh, 1),
+        "active_orders": len(result.active_orders),
+        "received_at": iso(result.ts),
+    }
+
+
+@router.get("/{rider_id}/offers", response_model=OffersOut, summary="Open offers for this rider", responses=ERRORS)
+async def list_offers(
+    rider_id: uuid.UUID,
+    principal: Principal = Depends(current_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    ensure_self(principal, rider_id)
+    return {"offers": await offers.list_offers(session, rider_id)}
+
+
+@router.post(
+    "/{rider_id}/offers/{offer_id}/accept",
+    response_model=AcceptOut,
+    summary="Accept an offer (within 30 seconds)",
+    responses={
+        **ERRORS,
+        409: {
+            "model": ErrorResponse,
+            "description": "OFFER_EXPIRED (too late: the order has moved on), OFFER_ALREADY_ACCEPTED, "
+            "OFFER_NOT_AVAILABLE, ORDER_NOT_AVAILABLE or RIDER_AT_CAPACITY",
+        },
+    },
+)
+async def accept_offer(
+    rider_id: uuid.UUID,
+    offer_id: uuid.UUID,
+    principal: Principal = Depends(current_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    ensure_self(principal, rider_id)
+    result = await offers.accept_offer(session, rider_id, offer_id)
+    result["order"] = await order_view(result["order"])
+    return result
+
+
+@router.post(
+    "/{rider_id}/offers/{offer_id}/decline",
+    response_model=DeclineOut,
+    summary="Decline an offer (the order moves to the next rider at once)",
+    responses={**ERRORS, 409: {"model": ErrorResponse, "description": "Offer no longer open"}},
+)
+async def decline_offer(
+    rider_id: uuid.UUID,
+    offer_id: uuid.UUID,
+    principal: Principal = Depends(current_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    ensure_self(principal, rider_id)
+    return await offers.decline_offer(session, rider_id, offer_id)
+
+
+@router.get(
+    "/{rider_id}/stream",
+    summary="Rider's live feed of offers (Server-Sent Events)",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {}}}, **ERRORS},
+)
+async def rider_stream(
+    rider_id: uuid.UUID,
+    request: Request,
+    principal: Principal = Depends(current_principal_stream),
+) -> StreamingResponse:
+    """New offers, assignments and cancellations for this rider, as they happen (`type`: offer | offer_expired
+    | assigned | order_cancelled)."""
+    ensure_self(principal, rider_id)
+    channel = keys.rider_channel(rider_id)
+    queue = hub.subscribe(channel)
+
+    async def stream():
+        try:
+            yield "retry: 3000\n\n"
+            yield sse_event({"type": "connected", "rider_id": str(rider_id)})
+            while not await request.is_disconnected():
+                try:
+                    data = await asyncio.wait_for(queue.get(), timeout=15)
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                yield sse_event(data, event_id=f"{int(time.time() * 1000)}")
+        finally:
+            hub.unsubscribe(channel, queue)
+
+    return StreamingResponse(
+        stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    )

@@ -1,0 +1,41 @@
+"""Every Redis key and channel name in one place."""
+
+# Rider locations: a GEO set of online riders, and when each online rider last pinged.
+RIDERS_GEO = "riders:geo"
+RIDERS_SEEN = "riders:seen"
+
+
+def rider_location(rider_id: object) -> str:
+    return f"rider:{rider_id}:loc"
+
+
+def rider_orders(rider_id: object) -> str:
+    """Orders a rider is currently carrying (used to fan out their pings)."""
+    return f"rider:{rider_id}:orders"
+
+
+def order_track(order_id: object) -> str:
+    """Cached tracking state of an order, so location pings never touch Postgres."""
+    return f"order:{order_id}:track"
+
+
+# Dispatch queue (Redis Stream + consumer group) and delayed retries (sorted set by due time).
+DISPATCH_STREAM = "dispatch:jobs"
+DISPATCH_GROUP = "dispatchers"
+DISPATCH_DELAYED = "dispatch:delayed"
+
+# Realtime pub/sub channels. One pattern subscription per API process covers them all.
+REALTIME_PATTERN = "rt:*"
+OPS_CHANNEL = "rt:ops"
+
+
+def order_channel(order_id: object) -> str:
+    return f"rt:order:{order_id}"
+
+
+def rider_channel(rider_id: object) -> str:
+    return f"rt:rider:{rider_id}"
+
+
+def rate_limit(bucket: str, subject: str) -> str:
+    return f"rl:{bucket}:{subject}"
