@@ -1,0 +1,1210 @@
+{
+ "what": "Dispatch before and after the change that gave free riders and repeated looks lanes of their own (app/dispatch/queue.py).",
+ "setup": "100 moving riders pinging every 5 s, 300 orders in 120 s, capacity 2, 15% of the offers ignored on purpose. API (2 processes), 2 dispatch workers, PostgreSQL 16 and Redis 7 in containers, all of it together on 2 CPUs of a laptop. A fresh database for every run. Both versions at the same time, each on CPUs of its own. 'before' is commit b9bc6fb.",
+ "modes": {
+  "normal": "the load alone",
+  "backlog": "eight times during the load, both workers are stopped for 3 s (docker pause); at that moment all 100 riders come online at once, and new orders go on becoming READY. held_up_* are the orders that had no offer yet when the workers went on"
+ },
+ "ready_to_first_offer_ms": "asked of PostgreSQL, for every order, whatever it waited for",
+ "about_the_rules": "A rider may be asked for the same order again 60 s after being asked; this is the same in both versions. The check first counted from the end of the earlier offer, up to 30 s later, and so reported one order in the run 'normal 2, after': its rider was asked again after 60.7 s. The figures here follow the app's rule and come from the workers' logs; the other eleven rules were counted by PostgreSQL.",
+ "runs": [
+  {
+   "version": "before",
+   "mode": "normal",
+   "run": 1,
+   "simulator_verdict": "passed",
+   "problems": [],
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 349,
+   "ready_to_first_offer_ms": {
+    "p50": 43,
+    "p95": 112,
+    "p99": 195,
+    "max": 361
+   },
+   "ready_to_accepted_ms": {
+    "p50": 618,
+    "p95": 30837,
+    "p99": 60873,
+    "max": 61618
+   },
+   "waiting_on_the_queue_ms": {
+    "p50": 1.1,
+    "p95": 3.3,
+    "max": 13.7
+   },
+   "searches": 408,
+   "searches_that_led_to_no_offer": 59,
+   "lookups_in_the_rider_index": 410,
+   "why_searches_ended": {
+    "offered": 347,
+    "gave_way": 5,
+    "locked": 27,
+    "already_offered": 18,
+    "not_needed": 11
+   },
+   "sql_statements_of_the_workers": 8734,
+   "worker_cpu_seconds": 33.2,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "simulator_share_of_a_core": 0.5
+  },
+  {
+   "version": "after",
+   "mode": "normal",
+   "run": 1,
+   "simulator_verdict": "passed",
+   "problems": [],
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 348,
+   "ready_to_first_offer_ms": {
+    "p50": 41,
+    "p95": 105,
+    "p99": 199,
+    "max": 396
+   },
+   "ready_to_accepted_ms": {
+    "p50": 579,
+    "p95": 30896,
+    "p99": 61243,
+    "max": 91547
+   },
+   "waiting_on_the_queue_ms": {
+    "p50": 1.1,
+    "p95": 4.5,
+    "p99": 9.4,
+    "max": 10.0
+   },
+   "searches": 355,
+   "searches_that_led_to_no_offer": 7,
+   "lookups_in_the_rider_index": 372,
+   "why_searches_ended": {
+    "offered": 347,
+    "already_offered": 5,
+    "gave_way": 3,
+    "locked": 2
+   },
+   "sql_statements_of_the_workers": 8069,
+   "worker_cpu_seconds": 33.5,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "simulator_share_of_a_core": 0.5
+  },
+  {
+   "version": "before",
+   "mode": "normal",
+   "run": 2,
+   "simulator_verdict": "passed",
+   "problems": [],
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 355,
+   "ready_to_first_offer_ms": {
+    "p50": 39,
+    "p95": 106,
+    "p99": 177,
+    "max": 201
+   },
+   "ready_to_accepted_ms": {
+    "p50": 545,
+    "p95": 30967,
+    "p99": 61213,
+    "max": 90763
+   },
+   "waiting_on_the_queue_ms": {
+    "p50": 1.1,
+    "p95": 3.7,
+    "max": 91.8
+   },
+   "searches": 427,
+   "searches_that_led_to_no_offer": 72,
+   "lookups_in_the_rider_index": 432,
+   "why_searches_ended": {
+    "offered": 352,
+    "locked": 35,
+    "already_offered": 19,
+    "not_needed": 14,
+    "gave_way": 7
+   },
+   "sql_statements_of_the_workers": 8788,
+   "worker_cpu_seconds": 29.8,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "simulator_share_of_a_core": 0.49
+  },
+  {
+   "version": "after",
+   "mode": "normal",
+   "run": 2,
+   "simulator_verdict": "passed",
+   "problems": [],
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 353,
+   "ready_to_first_offer_ms": {
+    "p50": 40,
+    "p95": 88,
+    "p99": 160,
+    "max": 225
+   },
+   "ready_to_accepted_ms": {
+    "p50": 560,
+    "p95": 31102,
+    "p99": 61999,
+    "max": 122065
+   },
+   "waiting_on_the_queue_ms": {
+    "p50": 1.1,
+    "p95": 2.9,
+    "p99": 4.0,
+    "max": 9.1
+   },
+   "searches": 355,
+   "searches_that_led_to_no_offer": 2,
+   "lookups_in_the_rider_index": 375,
+   "why_searches_ended": {
+    "offered": 353,
+    "gave_way": 1,
+    "locked": 1,
+    "already_offered": 2
+   },
+   "sql_statements_of_the_workers": 8321,
+   "worker_cpu_seconds": 33.1,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "simulator_share_of_a_core": 0.49
+  },
+  {
+   "version": "before",
+   "mode": "normal",
+   "run": 3,
+   "simulator_verdict": "passed",
+   "problems": [],
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 342,
+   "ready_to_first_offer_ms": {
+    "p50": 38,
+    "p95": 95,
+    "p99": 128,
+    "max": 174
+   },
+   "ready_to_accepted_ms": {
+    "p50": 558,
+    "p95": 31012,
+    "p99": 60686,
+    "max": 91285
+   },
+   "waiting_on_the_queue_ms": {
+    "p50": 1.1,
+    "p95": 3.3,
+    "max": 9.8
+   },
+   "searches": 379,
+   "searches_that_led_to_no_offer": 37,
+   "lookups_in_the_rider_index": 382,
+   "why_searches_ended": {
+    "offered": 342,
+    "locked": 17,
+    "not_needed": 10,
+    "already_offered": 10
+   },
+   "sql_statements_of_the_workers": 8425,
+   "worker_cpu_seconds": 30.0,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "simulator_share_of_a_core": 0.49
+  },
+  {
+   "version": "after",
+   "mode": "normal",
+   "run": 3,
+   "simulator_verdict": "passed",
+   "problems": [],
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 350,
+   "ready_to_first_offer_ms": {
+    "p50": 41,
+    "p95": 97,
+    "p99": 168,
+    "max": 182
+   },
+   "ready_to_accepted_ms": {
+    "p50": 628,
+    "p95": 30997,
+    "p99": 61135,
+    "max": 61418
+   },
+   "waiting_on_the_queue_ms": {
+    "p50": 1.1,
+    "p95": 3.3,
+    "p99": 6.5,
+    "max": 7.4
+   },
+   "searches": 352,
+   "searches_that_led_to_no_offer": 2,
+   "lookups_in_the_rider_index": 358,
+   "why_searches_ended": {
+    "offered": 350,
+    "already_offered": 2,
+    "locked": 2
+   },
+   "sql_statements_of_the_workers": 8096,
+   "worker_cpu_seconds": 33.2,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "simulator_share_of_a_core": 0.5
+  },
+  {
+   "version": "before",
+   "mode": "backlog",
+   "run": 1,
+   "simulator_verdict": "failed",
+   "problems": [
+    "10 orders waited while a free rider was in range"
+   ],
+   "waves": [
+    {
+     "seconds": 3.1,
+     "riders": 100
+    },
+    {
+     "seconds": 3.09,
+     "riders": 100
+    },
+    {
+     "seconds": 3.08,
+     "riders": 100
+    },
+    {
+     "seconds": 3.14,
+     "riders": 100
+    },
+    {
+     "seconds": 3.11,
+     "riders": 100
+    },
+    {
+     "seconds": 3.08,
+     "riders": 100
+    },
+    {
+     "seconds": 3.08,
+     "riders": 100
+    },
+    {
+     "seconds": 3.08,
+     "riders": 100
+    }
+   ],
+   "held_up_orders": 62,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 1414,
+    "p95": 1805,
+    "p99": 2110,
+    "max": 2110
+   },
+   "other_orders_ready_to_first_offer_ms": {
+    "p50": 52,
+    "p95": 1035,
+    "p99": 1744,
+    "max": 1982
+   },
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 350,
+   "ready_to_first_offer_ms": {
+    "p50": 67,
+    "p95": 3862,
+    "p99": 4498,
+    "max": 5180
+   },
+   "ready_to_accepted_ms": {
+    "p50": 797,
+    "p95": 33161,
+    "p99": 62311,
+    "max": 65341
+   },
+   "waiting_on_the_queue_ms": {
+    "p50": 1.1,
+    "p95": 3.8,
+    "max": 11.6
+   },
+   "searches": 1814,
+   "searches_that_led_to_no_offer": 1464,
+   "lookups_in_the_rider_index": 1844,
+   "why_searches_ended": {
+    "offered": 350,
+    "already_offered": 656,
+    "locked": 629,
+    "not_needed": 177,
+    "gave_way": 2
+   },
+   "sql_statements_of_the_workers": 14349,
+   "worker_cpu_seconds": 41.5,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "simulator_share_of_a_core": 0.24
+  },
+  {
+   "version": "after",
+   "mode": "backlog",
+   "run": 1,
+   "simulator_verdict": "failed",
+   "problems": [
+    "1 orders waited while a free rider was in range"
+   ],
+   "waves": [
+    {
+     "seconds": 3.07,
+     "riders": 100
+    },
+    {
+     "seconds": 3.08,
+     "riders": 100
+    },
+    {
+     "seconds": 3.16,
+     "riders": 100
+    },
+    {
+     "seconds": 3.07,
+     "riders": 100
+    },
+    {
+     "seconds": 3.07,
+     "riders": 100
+    },
+    {
+     "seconds": 3.11,
+     "riders": 100
+    },
+    {
+     "seconds": 3.08,
+     "riders": 100
+    },
+    {
+     "seconds": 3.12,
+     "riders": 100
+    }
+   ],
+   "held_up_orders": 62,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 235,
+    "p95": 625,
+    "p99": 632,
+    "max": 632
+   },
+   "other_orders_ready_to_first_offer_ms": {
+    "p50": 45,
+    "p95": 102,
+    "p99": 148,
+    "max": 180
+   },
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 343,
+   "ready_to_first_offer_ms": {
+    "p50": 52,
+    "p95": 3055,
+    "p99": 3364,
+    "max": 3597
+   },
+   "ready_to_accepted_ms": {
+    "p50": 686,
+    "p95": 30999,
+    "p99": 61058,
+    "max": 61172
+   },
+   "waiting_on_the_queue_ms": {
+    "p50": 1.4,
+    "p95": 2565.4,
+    "p99": 3216.5,
+    "max": 3272.3
+   },
+   "searches": 355,
+   "searches_that_led_to_no_offer": 12,
+   "lookups_in_the_rider_index": 367,
+   "why_searches_ended": {
+    "offered": 342,
+    "locked": 5,
+    "gave_way": 5,
+    "already_offered": 11
+   },
+   "sql_statements_of_the_workers": 7984,
+   "worker_cpu_seconds": 31.1,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "simulator_share_of_a_core": 0.24
+  },
+  {
+   "version": "before",
+   "mode": "backlog",
+   "run": 2,
+   "simulator_verdict": "failed",
+   "problems": [
+    "10 orders waited while a free rider was in range"
+   ],
+   "waves": [
+    {
+     "seconds": 3.08,
+     "riders": 100
+    },
+    {
+     "seconds": 3.08,
+     "riders": 100
+    },
+    {
+     "seconds": 3.06,
+     "riders": 100
+    },
+    {
+     "seconds": 3.1,
+     "riders": 100
+    },
+    {
+     "seconds": 3.06,
+     "riders": 100
+    },
+    {
+     "seconds": 3.1,
+     "riders": 100
+    },
+    {
+     "seconds": 3.1,
+     "riders": 100
+    },
+    {
+     "seconds": 3.07,
+     "riders": 100
+    }
+   ],
+   "held_up_orders": 65,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 1372,
+    "p95": 1935,
+    "p99": 1985,
+    "max": 1985
+   },
+   "other_orders_ready_to_first_offer_ms": {
+    "p50": 49,
+    "p95": 942,
+    "p99": 1478,
+    "max": 1734
+   },
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 352,
+   "ready_to_first_offer_ms": {
+    "p50": 61,
+    "p95": 3984,
+    "p99": 4533,
+    "max": 5022
+   },
+   "ready_to_accepted_ms": {
+    "p50": 812,
+    "p95": 33373,
+    "p99": 60977,
+    "max": 65094
+   },
+   "waiting_on_the_queue_ms": {
+    "p50": 1.1,
+    "p95": 3.4,
+    "max": 90.8
+   },
+   "searches": 1770,
+   "searches_that_led_to_no_offer": 1418,
+   "lookups_in_the_rider_index": 1778,
+   "why_searches_ended": {
+    "offered": 351,
+    "locked": 595,
+    "already_offered": 614,
+    "not_needed": 208,
+    "gave_way": 2
+   },
+   "sql_statements_of_the_workers": 13875,
+   "worker_cpu_seconds": 39.2,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "simulator_share_of_a_core": 0.23
+  },
+  {
+   "version": "after",
+   "mode": "backlog",
+   "run": 2,
+   "simulator_verdict": "failed",
+   "problems": [
+    "2 orders waited while a free rider was in range"
+   ],
+   "waves": [
+    {
+     "seconds": 3.1,
+     "riders": 100
+    },
+    {
+     "seconds": 3.05,
+     "riders": 100
+    },
+    {
+     "seconds": 3.07,
+     "riders": 100
+    },
+    {
+     "seconds": 3.07,
+     "riders": 100
+    },
+    {
+     "seconds": 3.17,
+     "riders": 100
+    },
+    {
+     "seconds": 3.06,
+     "riders": 100
+    },
+    {
+     "seconds": 3.09,
+     "riders": 100
+    },
+    {
+     "seconds": 3.06,
+     "riders": 100
+    }
+   ],
+   "held_up_orders": 68,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 202,
+    "p95": 552,
+    "p99": 632,
+    "max": 632
+   },
+   "other_orders_ready_to_first_offer_ms": {
+    "p50": 42,
+    "p95": 124,
+    "p99": 190,
+    "max": 348
+   },
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 355,
+   "ready_to_first_offer_ms": {
+    "p50": 54,
+    "p95": 2508,
+    "p99": 3365,
+    "max": 3398
+   },
+   "ready_to_accepted_ms": {
+    "p50": 712,
+    "p95": 32996,
+    "p99": 61305,
+    "max": 91492
+   },
+   "waiting_on_the_queue_ms": {
+    "p50": 1.3,
+    "p95": 2216.0,
+    "p99": 3221.3,
+    "max": 3246.0
+   },
+   "searches": 379,
+   "searches_that_led_to_no_offer": 24,
+   "lookups_in_the_rider_index": 411,
+   "why_searches_ended": {
+    "offered": 352,
+    "locked": 10,
+    "already_offered": 22,
+    "gave_way": 16
+   },
+   "sql_statements_of_the_workers": 8723,
+   "worker_cpu_seconds": 35.0,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "simulator_share_of_a_core": 0.23
+  },
+  {
+   "version": "before",
+   "mode": "backlog",
+   "run": 3,
+   "simulator_verdict": "failed",
+   "problems": [
+    "6 orders waited while a free rider was in range"
+   ],
+   "waves": [
+    {
+     "seconds": 3.11,
+     "riders": 100
+    },
+    {
+     "seconds": 3.1,
+     "riders": 100
+    },
+    {
+     "seconds": 3.05,
+     "riders": 100
+    },
+    {
+     "seconds": 3.06,
+     "riders": 100
+    },
+    {
+     "seconds": 3.09,
+     "riders": 100
+    },
+    {
+     "seconds": 3.07,
+     "riders": 100
+    },
+    {
+     "seconds": 3.07,
+     "riders": 100
+    },
+    {
+     "seconds": 3.13,
+     "riders": 100
+    }
+   ],
+   "held_up_orders": 70,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 1319,
+    "p95": 1742,
+    "p99": 2022,
+    "max": 2022
+   },
+   "other_orders_ready_to_first_offer_ms": {
+    "p50": 54,
+    "p95": 807,
+    "p99": 1377,
+    "max": 1517
+   },
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 360,
+   "ready_to_first_offer_ms": {
+    "p50": 78,
+    "p95": 3801,
+    "p99": 4508,
+    "max": 4740
+   },
+   "ready_to_accepted_ms": {
+    "p50": 832,
+    "p95": 33711,
+    "p99": 64224,
+    "max": 91057
+   },
+   "waiting_on_the_queue_ms": {
+    "p50": 1.1,
+    "p95": 3.4,
+    "max": 4065.2
+   },
+   "searches": 1712,
+   "searches_that_led_to_no_offer": 1352,
+   "lookups_in_the_rider_index": 1743,
+   "why_searches_ended": {
+    "offered": 359,
+    "locked": 530,
+    "not_needed": 241,
+    "already_offered": 579,
+    "gave_way": 3
+   },
+   "sql_statements_of_the_workers": 13935,
+   "worker_cpu_seconds": 38.4,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "simulator_share_of_a_core": 0.23
+  },
+  {
+   "version": "after",
+   "mode": "backlog",
+   "run": 3,
+   "simulator_verdict": "failed",
+   "problems": [
+    "1 orders waited while a free rider was in range"
+   ],
+   "waves": [
+    {
+     "seconds": 3.1,
+     "riders": 100
+    },
+    {
+     "seconds": 3.08,
+     "riders": 100
+    },
+    {
+     "seconds": 3.06,
+     "riders": 100
+    },
+    {
+     "seconds": 3.14,
+     "riders": 100
+    },
+    {
+     "seconds": 3.06,
+     "riders": 100
+    },
+    {
+     "seconds": 3.1,
+     "riders": 100
+    },
+    {
+     "seconds": 3.08,
+     "riders": 100
+    },
+    {
+     "seconds": 3.08,
+     "riders": 100
+    }
+   ],
+   "held_up_orders": 61,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 185,
+    "p95": 541,
+    "p99": 697,
+    "max": 697
+   },
+   "other_orders_ready_to_first_offer_ms": {
+    "p50": 40,
+    "p95": 116,
+    "p99": 198,
+    "max": 453
+   },
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 350,
+   "ready_to_first_offer_ms": {
+    "p50": 50,
+    "p95": 2755,
+    "p99": 3378,
+    "max": 3590
+   },
+   "ready_to_accepted_ms": {
+    "p50": 678,
+    "p95": 31384,
+    "p99": 61764,
+    "max": 63255
+   },
+   "waiting_on_the_queue_ms": {
+    "p50": 1.3,
+    "p95": 2541.9,
+    "p99": 3106.1,
+    "max": 3147.9
+   },
+   "searches": 363,
+   "searches_that_led_to_no_offer": 13,
+   "lookups_in_the_rider_index": 392,
+   "why_searches_ended": {
+    "offered": 350,
+    "locked": 10,
+    "already_offered": 12,
+    "gave_way": 1,
+    "not_needed": 1
+   },
+   "sql_statements_of_the_workers": 8260,
+   "worker_cpu_seconds": 29.5,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "simulator_share_of_a_core": 0.24
+  }
+ ],
+ "medians": {
+  "normal, before": {
+   "p50": 39,
+   "p95": 106,
+   "p99": 177,
+   "max": 201,
+   "worst_p95": 112,
+   "worst_p99": 195,
+   "searches": 408,
+   "wasted": 59,
+   "sql": 8734,
+   "cpu": 30.0
+  },
+  "normal, after": {
+   "p50": 41,
+   "p95": 97,
+   "p99": 168,
+   "max": 225,
+   "worst_p95": 105,
+   "worst_p99": 199,
+   "searches": 355,
+   "wasted": 2,
+   "sql": 8096,
+   "cpu": 33.2
+  },
+  "backlog, before": {
+   "p50": 67,
+   "p95": 3862,
+   "p99": 4508,
+   "max": 5022,
+   "worst_p95": 3984,
+   "worst_p99": 4533,
+   "searches": 1770,
+   "wasted": 1418,
+   "sql": 13935,
+   "cpu": 39.2
+  },
+  "backlog, after": {
+   "p50": 52,
+   "p95": 2755,
+   "p99": 3365,
+   "max": 3590,
+   "worst_p95": 3055,
+   "worst_p99": 3378,
+   "searches": 363,
+   "wasted": 13,
+   "sql": 8260,
+   "cpu": 31.1
+  }
+ },
+ "workers_stopped_while_100_riders_connect_and_10_orders_become_ready": {
+  "what": "docker pause for about 3 s; milliseconds from the moment the workers go on",
+  "rounds": [
+   {
+    "version": "before",
+    "orders_already_waiting": 0,
+    "first_ms": 1251,
+    "last_ms": 2203,
+    "searches": 144,
+    "orders": 10,
+    "sql_statements": 784
+   },
+   {
+    "version": "before",
+    "orders_already_waiting": 0,
+    "first_ms": 1260,
+    "last_ms": 2166,
+    "searches": 145,
+    "orders": 10,
+    "sql_statements": 764
+   },
+   {
+    "version": "before",
+    "orders_already_waiting": 0,
+    "first_ms": 1444,
+    "last_ms": 2549,
+    "searches": 144,
+    "orders": 10,
+    "sql_statements": 750
+   },
+   {
+    "version": "after",
+    "orders_already_waiting": 0,
+    "first_ms": 183,
+    "last_ms": 712,
+    "searches": 10,
+    "orders": 10,
+    "sql_statements": 210
+   },
+   {
+    "version": "after",
+    "orders_already_waiting": 0,
+    "first_ms": 263,
+    "last_ms": 584,
+    "searches": 10,
+    "orders": 10,
+    "sql_statements": 260
+   },
+   {
+    "version": "after",
+    "orders_already_waiting": 0,
+    "first_ms": 293,
+    "last_ms": 631,
+    "searches": 10,
+    "orders": 10,
+    "sql_statements": 254
+   }
+  ]
+ },
+ "100_riders_connect_at_the_moment_10_orders_become_ready": {
+  "what": "nobody is stopped; milliseconds from READY to the first offer of the new orders",
+  "rounds": [
+   {
+    "version": "before",
+    "orders_already_waiting": 0,
+    "median_ms": 251,
+    "max_ms": 380,
+    "searches": 10,
+    "orders": 10,
+    "sql_statements": 406
+   },
+   {
+    "version": "before",
+    "orders_already_waiting": 20,
+    "median_ms": 1501,
+    "max_ms": 1769,
+    "searches": 322,
+    "orders": 30,
+    "sql_statements": 1641
+   },
+   {
+    "version": "before",
+    "orders_already_waiting": 0,
+    "median_ms": 611,
+    "max_ms": 792,
+    "searches": 62,
+    "orders": 10,
+    "sql_statements": 555
+   },
+   {
+    "version": "before",
+    "orders_already_waiting": 20,
+    "median_ms": 1159,
+    "max_ms": 1375,
+    "searches": 321,
+    "orders": 30,
+    "sql_statements": 1630
+   },
+   {
+    "version": "before",
+    "orders_already_waiting": 0,
+    "median_ms": 764,
+    "max_ms": 830,
+    "searches": 44,
+    "orders": 10,
+    "sql_statements": 509
+   },
+   {
+    "version": "before",
+    "orders_already_waiting": 20,
+    "median_ms": 2609,
+    "max_ms": 3418,
+    "searches": 326,
+    "orders": 30,
+    "sql_statements": 1685
+   },
+   {
+    "version": "before",
+    "orders_already_waiting": 20,
+    "median_ms": 1568,
+    "max_ms": 1730,
+    "searches": 368,
+    "orders": 30,
+    "sql_statements": 1895
+   },
+   {
+    "version": "before",
+    "orders_already_waiting": 20,
+    "median_ms": 838,
+    "max_ms": 941,
+    "searches": 355,
+    "orders": 30,
+    "sql_statements": 1745
+   },
+   {
+    "version": "before",
+    "orders_already_waiting": 20,
+    "median_ms": 2505,
+    "max_ms": 2858,
+    "searches": 338,
+    "orders": 30,
+    "sql_statements": 1757
+   },
+   {
+    "version": "before",
+    "orders_already_waiting": 20,
+    "median_ms": 1630,
+    "max_ms": 1825,
+    "searches": 368,
+    "orders": 30,
+    "sql_statements": 1927
+   },
+   {
+    "version": "after",
+    "orders_already_waiting": 0,
+    "median_ms": 306,
+    "max_ms": 377,
+    "searches": 10,
+    "orders": 10,
+    "sql_statements": 257
+   },
+   {
+    "version": "after",
+    "orders_already_waiting": 20,
+    "median_ms": 946,
+    "max_ms": 1114,
+    "searches": 57,
+    "orders": 30,
+    "sql_statements": 1021
+   },
+   {
+    "version": "after",
+    "orders_already_waiting": 0,
+    "median_ms": 146,
+    "max_ms": 225,
+    "searches": 10,
+    "orders": 10,
+    "sql_statements": 248
+   },
+   {
+    "version": "after",
+    "orders_already_waiting": 20,
+    "median_ms": 845,
+    "max_ms": 979,
+    "searches": 69,
+    "orders": 30,
+    "sql_statements": 1035
+   },
+   {
+    "version": "after",
+    "orders_already_waiting": 0,
+    "median_ms": 251,
+    "max_ms": 358,
+    "searches": 10,
+    "orders": 10,
+    "sql_statements": 257
+   },
+   {
+    "version": "after",
+    "orders_already_waiting": 20,
+    "median_ms": 1262,
+    "max_ms": 1840,
+    "searches": 63,
+    "orders": 30,
+    "sql_statements": 1054
+   },
+   {
+    "version": "after",
+    "orders_already_waiting": 20,
+    "median_ms": 918,
+    "max_ms": 1045,
+    "searches": 70,
+    "orders": 30,
+    "sql_statements": 1064
+   },
+   {
+    "version": "after",
+    "orders_already_waiting": 20,
+    "median_ms": 430,
+    "max_ms": 530,
+    "searches": 53,
+    "orders": 30,
+    "sql_statements": 857
+   },
+   {
+    "version": "after",
+    "orders_already_waiting": 20,
+    "median_ms": 735,
+    "max_ms": 840,
+    "searches": 61,
+    "orders": 30,
+    "sql_statements": 1108
+   },
+   {
+    "version": "after",
+    "orders_already_waiting": 20,
+    "median_ms": 148,
+    "max_ms": 185,
+    "searches": 39,
+    "orders": 30,
+    "sql_statements": 709
+   }
+  ]
+ },
+ "orders_left_behind_by_an_earlier_test_run": {
+  "what": "READY orders whose riders are gone wait in the same database, then 150 orders come within 60 s with 100 riders of their own; milliseconds from READY to the first offer of the new orders",
+  "runs": [
+   {
+    "version": "before",
+    "orders_left_behind": 300,
+    "run": 1,
+    "new_orders": 150,
+    "offered": 150,
+    "ready_to_first_offer_ms": {
+     "p50": 177,
+     "p95": 684,
+     "p99": 1009,
+     "max": 1056
+    },
+    "searches": 4212,
+    "sql_statements_of_the_workers": 51965,
+    "worker_cpu_seconds": 104.2,
+    "orders_accepted_twice": 0
+   },
+   {
+    "version": "before",
+    "orders_left_behind": 600,
+    "run": 1,
+    "new_orders": 150,
+    "offered": 150,
+    "ready_to_first_offer_ms": {
+     "p50": 20729,
+     "p95": 38800,
+     "p99": 41854,
+     "max": 43576
+    },
+    "searches": 4561,
+    "sql_statements_of_the_workers": 55210,
+    "worker_cpu_seconds": 133.4,
+    "orders_accepted_twice": 0
+   },
+   {
+    "version": "before",
+    "orders_left_behind": 900,
+    "run": 1,
+    "new_orders": 150,
+    "offered": 119,
+    "ready_to_first_offer_ms": {
+     "p50": 23245,
+     "p95": 42569,
+     "p99": 43622,
+     "max": 43934
+    },
+    "searches": 4705,
+    "sql_statements_of_the_workers": 54315,
+    "worker_cpu_seconds": 140.5,
+    "orders_accepted_twice": 0
+   },
+   {
+    "version": "after",
+    "orders_left_behind": 300,
+    "run": 1,
+    "new_orders": 150,
+    "offered": 150,
+    "ready_to_first_offer_ms": {
+     "p50": 45,
+     "p95": 107,
+     "p99": 134,
+     "max": 232
+    },
+    "searches": 182,
+    "sql_statements_of_the_workers": 7428,
+    "worker_cpu_seconds": 37.3,
+    "orders_accepted_twice": 0
+   },
+   {
+    "version": "after",
+    "orders_left_behind": 600,
+    "run": 1,
+    "new_orders": 150,
+    "offered": 150,
+    "ready_to_first_offer_ms": {
+     "p50": 86,
+     "p95": 253,
+     "p99": 300,
+     "max": 350
+    },
+    "searches": 177,
+    "sql_statements_of_the_workers": 9690,
+    "worker_cpu_seconds": 62.5,
+    "orders_accepted_twice": 0
+   },
+   {
+    "version": "after",
+    "orders_left_behind": 900,
+    "run": 1,
+    "new_orders": 150,
+    "offered": 150,
+    "ready_to_first_offer_ms": {
+     "p50": 134,
+     "p95": 369,
+     "p99": 824,
+     "max": 1056
+    },
+    "searches": 178,
+    "sql_statements_of_the_workers": 11567,
+    "worker_cpu_seconds": 86.8,
+    "orders_accepted_twice": 0
+   }
+  ]
+ }
+}
