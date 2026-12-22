@@ -196,9 +196,9 @@ async def track_order(
     async def stream():
         nonlocal state
         queue = hub.subscribe(channel, principal.id)
-        await hub.claim(redis, channel, principal.id, queue)
         said_alive = time.monotonic()
-        try:
+        try:  # from here on, whenever the customer leaves, the stream is forgotten again
+            await hub.claim(redis, channel, principal.id, queue)
             yield "retry: 3000\n\n"
             # Look again now that we are listening, so a change made since the first read is not missed.
             latest = await load_order_state(redis, order_id)

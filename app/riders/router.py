@@ -175,9 +175,9 @@ async def rider_stream(
 
     async def stream():
         queue = hub.subscribe(channel, principal.id)  # first listen, then read what is open, so no offer falls in between
-        await hub.claim(redis, channel, principal.id, queue)
         said_alive = time.monotonic()
-        try:
+        try:  # from here on, whenever the rider leaves, the stream is forgotten again
+            await hub.claim(redis, channel, principal.id, queue)
             open_now = await offers.list_offers(rider_id)
             yield "retry: 3000\n\n"
             yield sse_event({"type": "connected", "rider_id": str(rider_id), "offers": open_now})

@@ -201,6 +201,27 @@ async def test_one_person_cannot_pile_up_streams(client):
     await until(lambda: hub.connections == 0)
 
 
+async def test_a_stream_left_while_it_is_being_registered_is_forgotten(client, monkeypatch):
+    """The registration waits for Redis. Somebody who left at that very moment once stayed in the books for ever."""
+    a = await actors(client, riders=1)
+    order = await place(client, a["customers"][0], a["restaurants"][0])
+    registering = asyncio.Event()
+
+    async def slow_claim(*_: object) -> None:
+        registering.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(hub, "claim", slow_claim)
+    for path, who in ((f"/api/orders/{order['id']}/track", a["customers"][0]), (f"/api/riders/{a['riders'][0]['id']}/stream", a["riders"][0])):
+        registering.clear()
+        leaving = asyncio.create_task(client.get(path, headers=auth(who)))
+        await asyncio.wait_for(registering.wait(), 5)
+        assert hub.connections == 1
+        leaving.cancel()
+        await asyncio.gather(leaving, return_exceptions=True)
+        await until(lambda: hub.connections == 0)
+
+
 def test_the_total_number_of_streams_per_person_is_limited_too():
     gateway = RealtimeHub()
     queues = [gateway.subscribe(f"rt:order:{i}", "asha") for i in range(501)]
