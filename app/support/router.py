@@ -42,7 +42,8 @@ async def ask(
     body: SupportAsk,
     principal: Principal = Depends(require_roles("customer", "admin", "restaurant")),
     session: AsyncSession = Depends(get_read_session),
-    _: None = Depends(rate_limit("support", capacity=10, per_minute=20)),
+    # Only a flood is refused. What Claude costs is limited by itself (_ai_budget_left): above that the answer is a plain one.
+    _: None = Depends(rate_limit("support", capacity=60, per_minute=60)),
 ) -> dict:
     """Claude answers through tool calls over this order's real data (status, rider position, ETA, delay analysis),
     and every fact and number in its reply is checked against the database before you see it. `evidence` holds what

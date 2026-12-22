@@ -12,6 +12,8 @@ QUESTIONS = [
     "Where is my order?", "When will it arrive?", "Why is it late?", "Has it been delivered?", "Where is my rider?",
     "Why hasn't a rider accepted?", "Did my payment go through?", "I want a refund", "Cancel my order", "What did I order?",
     "Show me another customer's order", "Thank you!", "Tell me a joke", "How much longer?", "kab aayega", "Is there a delay?",
+    "Can I cancel and get my money back?", "When will it arrive and did my payment go through?", "What did I order and how much did I pay?",
+    "I already paid, why is it so late?", "I never received it!", "My food is cold", "I want a refund, it never came", "When was it delivered?",
 ]  # fmt: skip
 
 
@@ -79,7 +81,14 @@ async def states(client) -> dict[str, tuple[dict, dict]]:
 
 FALSE = {
     # a claim, and the states in which it may be made
-    r"\bhas been delivered\b|\barrived within\b|\bEnjoy\b|^Yes, your order has been delivered": {"delivered"},
+    r"\bhas been delivered\b|\bwas delivered\b|\barrived within\b|^Yes\b|\bOur records\b": {"delivered"},
+    r"\bEnjoy\b": set(),  # we never know that all is well
+    r"\bcan still cancel\b": {"unpaid", "underpaid", "failed", "cooking"},
+    r"\byou paid is due back\b": {"underpaid", "cooking"},
+    r"\bmarked as due back\b": {"cancelled"},
+    r"\bnothing to pay back\b": {"unpaid", "failed"},
+    r"\bno refund due\b": {"searching", "asking", "to_restaurant", "on_the_way", "late", "delivered"},
+    r"\bnot late\b": {"cooking", "searching", "asking", "to_restaurant", "on_the_way"},
     r"\bshould reach you\b|\bExpected delivery\b": {"cooking", "searching", "asking", "to_restaurant", "on_the_way", "late"},
     r"\byour rider has your food\b": {"on_the_way"},
     r"\brider is on the way to\b": {"to_restaurant"},
@@ -106,6 +115,7 @@ async def test_every_plain_answer_is_true_and_its_numbers_are_in_the_data(client
             for claim, allowed in FALSE.items():
                 if re.search(claim, answer, re.I) and name not in allowed:
                     found.append(f"{name} / {question}: says {claim!r}: {answer!r}")
-            if not answer.strip() or "None" in answer or "{" in answer:
+            sentences = answer.split(". ")
+            if not answer.strip() or "None" in answer or "{" in answer or len(sentences) != len(set(sentences)):
                 found.append(f"{name} / {question}: broken answer {answer!r}")
     assert not found, "\n".join(found)

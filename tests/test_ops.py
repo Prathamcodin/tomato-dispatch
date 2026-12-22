@@ -121,7 +121,7 @@ async def test_why_was_it_late_gets_an_answer_after_the_delivery(client):
     assert "delivered about 30 minutes later than we promised" in body["answer"]
     assert "the kitchen was slower than usual" in body["answer"] and "took 64 min" in body["answer"]
     assert "Enjoy" not in body["answer"] and body["delay"]["primary"]["code"] == "KITCHEN_DELAY"
-    assert "has been delivered" in (await ask(late, "Where is my order?"))["answer"]
+    assert "Your order was delivered" in (await ask(late, "Where is my order?"))["answer"]
 
     in_time = await delivered_order(client, a, {"promised": -5})
     assert "within the time we promised" in (await ask(in_time, "Why was it late?"))["answer"]

@@ -16,9 +16,23 @@ from app.core.redis import get_redis
 from app.dispatch.engine import dispatch_order
 from app.models import OrderEvent
 from app.support import agent
-from app.support.fallback import topic_of
+from app.support.fallback import topics_of
 from app.support.grounding import Facts, numbers_in, problems
-from tests.helpers import accept, actors, an_admin, auth, give, pay, ping, place, ready_order, set_status
+from tests.helpers import (
+    accept,
+    actors,
+    an_admin,
+    auth,
+    give,
+    pay,
+    ping,
+    place,
+    ready_order,
+    send_webhook,
+    set_status,
+    sql,
+    webhook_body,
+)
 
 
 def tool_calls(*names: str) -> SimpleNamespace:
@@ -287,7 +301,7 @@ async def test_ops_delay_view_classifies_late_orders(client):
     ],
 )
 def test_what_a_question_is_about(question, topic):
-    assert topic_of(question) == topic
+    assert topics_of(question) == [topic]
 
 
 async def test_each_question_gets_its_own_answer(client):
@@ -404,3 +418,151 @@ async def test_the_reason_given_is_where_the_search_for_a_rider_stands_now(clien
     assert (await accept(client, two, second.offer_id)).status_code == 200
     assigned = await reasons()
     assert not {"WAITING_FOR_RIDER_ANSWER", "ASSIGNMENT_DELAY"} & set(assigned) and assigned.get("NO_RIDER_NEARBY", 1) == 1
+
+
+# ---------- questions that ask two things ----------
+
+
+@pytest.mark.parametrize(
+    ("question", "topics"),
+    [
+        ("Can I cancel and get my money back?", {"cancel", "refund"}),
+        ("cancel karke paisa wapas milega?", {"cancel", "refund"}),
+        ("When will it arrive and did my payment go through?", {"when", "payment"}),
+        ("I already paid, why is nothing happening??", {"payment", "late"}),
+        ("What did I order and how much did I pay?", {"items", "payment"}),
+        ("I want to cancel because it is so late", {"cancel", "late"}),
+        ("Thanks! And where is my rider?", {"rider"}),
+        ("Tell me a joke, and when does it get here?", {"when"}),
+        # One question each, whatever words they share with other topics.
+        ("When will I get my refund?", {"refund"}),
+        ("Why was my payment declined?", {"payment"}),
+        ("Where is my rice and curry?", {"where"}),
+        ("Is it coming or not?", {"other"}),
+    ],
+)
+def test_every_part_of_a_question_counts(question, topics):
+    assert set(topics_of(question)) == topics
+
+
+async def test_both_halves_of_a_question_are_answered(client):
+    order, cust = await picked_up_order(client)
+    halves = {
+        "When will it arrive and did my payment go through?": ("should reach you in about", "Your payment of 100.00 INR went through"),
+        "What did I order, and how much did I pay?": ("1 x Thali", "Your payment of 100.00 INR went through"),
+        "I already paid, why is it so late?": ("Your payment of 100.00 INR went through", "It is not late"),
+        "Can I cancel and get my money back?": ("no longer be cancelled", "no refund due"),
+        "Where is my rider and what did I order?": ("km from you", "1 x Thali"),
+    }
+    for question, parts in halves.items():
+        said = (await ask(client, cust, question, order))["answer"]
+        assert all(part in said for part in parts), (question, said)
+        sentences = said.split(". ")
+        assert len(sentences) == len(set(sentences)), (question, said)  # nothing is said twice
+
+
+async def test_what_support_says_about_cancelling_is_what_happens(client):
+    """ "Can I cancel and get my money back?" was only told that no refund is due, while cancelling was still possible and
+    would have brought all of the money back."""
+    a = await actors(client)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+    question = "Can I cancel and get my money back?"
+
+    unpaid = await place(client, cust, rest)
+    said = (await ask(client, cust, question, unpaid))["answer"]
+    assert "You can still cancel it" in said and "nothing to pay back" in said and "due back" not in said
+
+    half = await place(client, cust, rest)
+    await send_webhook(client, webhook_body(half["id"], 40))
+    said = (await ask(client, cust, question, half))["answer"]
+    assert "You can still cancel it" in said and "the 40.00 INR you paid is due back to you" in said
+
+    cooking = await place(client, cust, rest)
+    await pay(client, cooking)
+    for asked in (question, "I want a refund", "Cancel my order"):
+        body = await ask(client, cust, asked, cooking)
+        assert "You can still cancel it" in body["answer"] and "the 100.00 INR you paid is due back to you" in body["answer"], asked
+    facts = body["evidence"]["get_order_status"]
+    assert facts["customer_can_cancel"] is True and facts["amount_paid"] == 100.0  # Claude is shown the same facts
+    assert (await set_status(client, cooking, cust, "CANCELLED")).json()["refund_due"] == 100.0
+    said = (await ask(client, cust, question, cooking))["answer"]
+    assert "This order was cancelled" in said and "100.00 INR is marked as due back to you" in said
+
+    made = await ready_order(client, cust, rest)
+    body = await ask(client, cust, question, made)
+    assert "no longer be cancelled by you" in body["answer"] and "no refund due" in body["answer"]
+    assert body["evidence"]["get_order_status"]["customer_can_cancel"] is False
+    assert (await set_status(client, made, cust, "CANCELLED")).status_code == 403
+
+
+async def test_a_cancelled_order_is_not_said_to_be_on_time(client):
+    a = await actors(client)
+    order = await place(client, a["customers"][0], a["restaurants"][0])
+    await pay(client, order)
+    await set_status(client, order, a["customers"][0], "CANCELLED")
+    body = await ask(client, a["customers"][0], "Why is it late?", order)
+    assert "cancelled" in body["answer"] and "not late" not in body["answer"] and "promised" not in body["answer"]
+    assert body["evidence"]["get_eta"]["promised_in_minutes"] is None
+
+
+# ---------- after the delivery ----------
+
+
+async def delivered(client, minutes_ago: float = 5) -> tuple[dict, dict]:
+    order, cust = await picked_up_order(client)
+    await sql("UPDATE orders SET status = 'DELIVERED', delivered_at = now() - make_interval(secs => :s) WHERE id = :id",
+              id=uuid.UUID(order["id"]), s=minutes_ago * 60 + 5)  # fmt: skip
+    return order, cust
+
+
+async def test_a_customer_whose_food_never_came_is_not_told_to_enjoy_it(client):
+    order, cust = await delivered(client)
+    for question in (
+        "I never received it!", "I didn't receive my order", "I didn’t get my food", "It says delivered but I got nothing", "Nothing has arrived",
+        "my food never came", "It hasn't been delivered", "Still not here!", "I can't find my order", "My order is missing",
+        "I want a refund, I never received it", "I paid but never got anything", "refund for food that never came",
+        "You gave it to the wrong address", "Somebody else took my order", "Why did I never get my order?",
+        "nahi mila mera khana", "khana abhi tak nahi aaya", "order mila nahi",
+    ):  # fmt: skip
+        said = (await ask(client, cust, question, order))["answer"]
+        assert said.startswith("I am sorry"), (question, said)
+        assert "Our records show" in said and "delivered about 5 minutes ago" in said, (question, said)
+        assert "cannot trace it or refund it" in said, (question, said)
+        assert "Enjoy" not in said and "Yes," not in said and "no refund due" not in said, (question, said)
+
+
+async def test_a_complaint_about_the_food_gets_an_apology_too(client):
+    order, cust = await delivered(client)
+    for question in ("My food is cold", "You sent the wrong food", "an item is missing", "This is not what I ordered", "it was all spilled",
+                     "The food was bad and I want my money back", "khana thanda tha"):  # fmt: skip
+        said = (await ask(client, cust, question, order))["answer"]
+        assert said.startswith("I am sorry") and "refund" in said and "cannot" in said, (question, said)
+        assert "Enjoy" not in said and "no refund due" not in said, (question, said)
+
+
+async def test_plain_questions_after_the_delivery_get_plain_answers(client):
+    order, cust = await delivered(client)
+    expected = {
+        "Where is my order?": "Your order was delivered about 5 minutes ago",
+        "When was it delivered?": "Your order was delivered about 5 minutes ago",
+        "Has it been delivered?": "Yes, your order was delivered about 5 minutes ago",
+        "Thank you!": "Happy to help!",
+        "What did I order?": "1 x Thali",
+        "Did my payment go through?": "Your payment of 100.00 INR went through",
+        "I have not received my refund yet": "There is no refund due on this order",
+        "Can I cancel it?": "can no longer be cancelled",
+        "Why is it late?": "within the time we promised",
+    }
+    for question, part in expected.items():
+        said = (await ask(client, cust, question, order))["answer"]
+        assert part in said and "sorry" not in said and "Enjoy" not in said, (question, said)
+    long_ago, cust = await delivered(client, minutes_ago=200)
+    said = (await ask(client, cust, "Where is my order?", long_ago))["answer"]
+    assert "delivered about 3 hours ago" in said
+
+
+async def test_before_the_delivery_not_received_means_not_yet(client):
+    order, cust = await picked_up_order(client)
+    for question in ("I never received it!", "my food never came", "nahi mila mera khana"):
+        said = (await ask(client, cust, question, order))["answer"]
+        assert "Your rider has your food" in said and "should reach you" in said and "records" not in said, (question, said)

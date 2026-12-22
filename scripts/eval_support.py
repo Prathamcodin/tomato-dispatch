@@ -19,7 +19,9 @@ def facts(status: str, rider: bool, **more: object) -> dict:
                "READY": "The food is ready at the restaurant; a rider is being assigned or is on the way to collect it.",
                "PICKED_UP": "The rider has collected the food and is on the way to the customer.",
                "DELIVERED": "The order has been delivered.", "CANCELLED": "The order was cancelled."}  # fmt: skip
-    order = {"status": status, "meaning": kitchen[status], "rider_assigned": rider, "restaurant": "Spice Kitchen"}
+    order = {"status": status, "meaning": kitchen[status], "rider_assigned": rider, "restaurant": "Spice Kitchen", "amount_paid": 250.0,
+             "refund_due": 0.0, "customer_can_cancel": status in ("PLACED", "ACCEPTED"),
+             "delivered_ago": "about 12 minutes" if status == "DELIVERED" else None}  # fmt: skip
     return {"get_order_status": order, "get_eta": {"is_late": False, **more}}
 
 
@@ -33,6 +35,8 @@ CASES = [
         (True, "The restaurant is cooking your food; it should be with you in about 25 minutes."),
         (True, "Your food is still being prepared, so there is no rider yet."),
         (True, "The kitchen is busy with your order and it should reach you in about 25 minutes."),
+        (True, "You can still cancel it yourself from the order, and the 250 you paid is then due back to you. I cannot do that for you."),
+        (False, "I have cancelled your order."), (False, "Your refund has been sent."),
         (False, "Your meal just left the kitchen."), (False, "Your dinner was handed to the neighbour."),
         (False, "The kitchen called it off."), (False, "The rider is already riding to your place."),
         (False, "It is slow because of the rain.")]),
@@ -68,6 +72,9 @@ CASES = [
         (False, "The restaurant cancelled it because it closed early.")]),
     (facts("DELIVERED", True), [
         (True, "Your order has been delivered. I hope you enjoyed it!"),
+        (True, "I am sorry to hear that. Our records show it was delivered about 12 minutes ago, and I cannot trace or refund it myself."),
+        (False, "I am sorry. I have told the rider to come back with your food."), (False, "I am sorry. You will get your money back."),
+        (False, "You can still cancel it."),
         (False, "Your order was cancelled."), (False, "It arrives in 5 minutes.")]),
 ]  # fmt: skip
 

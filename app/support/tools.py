@@ -16,6 +16,7 @@ from app.core.geo import haversine_km
 from app.core.redis import get_redis
 from app.core.time import iso, to_epoch
 from app.models import Order, OrderEvent, Restaurant
+from app.orders.state_machine import ACTORS, TERMINAL
 from app.support.delays import classify, search_state
 from app.support.grounding import Facts, numbers_in
 from app.tracking.eta import compute_eta
@@ -35,8 +36,9 @@ EMPTY_SCHEMA = {"type": "object", "properties": {}, "required": [], "additionalP
 TOOL_DEFINITIONS = [
     {
         "name": "get_order_status",
-        "description": "Current status of the customer's order, what the status means, payment state, "
-        "restaurant, items and the time of every step so far.",
+        "description": "Current status of the customer's order, what the status means, payment state, what was paid and "
+        "what is due back, whether the customer can still cancel it, restaurant, items, the time of every step so far, and "
+        "how long ago it was delivered.",
         "input_schema": EMPTY_SCHEMA,
         "strict": True,
     },
@@ -76,6 +78,15 @@ ORDER_ID = re.compile(r"\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b", re.I)
 
 def order_ids_in(question: str) -> list[str]:
     return [found.lower() for found in ORDER_ID.findall(question)]
+
+
+def how_long(seconds: float) -> str:
+    """As a customer would say it: "about 5 minutes", "about 3 hours"."""
+    minutes = int(seconds // 60)
+    if minutes < 2:
+        return "about a minute" if minutes == 1 else "less than a minute"
+    size, unit = next((size, unit) for size, unit in ((1440, "days"), (60, "hours"), (1, "minutes")) if minutes >= 2 * size)
+    return f"about {round(minutes / size)} {unit}"
 
 
 @dataclass
@@ -147,7 +158,10 @@ class SupportTools:
             "items": [f"{i.get('quantity', 1)} x {i.get('name', 'item')}" for i in (o.items or [])],
             "total": float(o.total),
             "currency": o.currency,
+            "amount_paid": float(o.amount_paid),
             "refund_due": float(o.refund_due),
+            "customer_can_cancel": "customer" in ACTORS.get((o.status, "CANCELLED"), ()),  # what they paid is then due back
+            "delivered_ago": how_long(self.ctx.now - to_epoch(o.delivered_at)) if o.delivered_at else None,
             "times": {
                 "placed": iso(o.created_at),
                 "paid": iso(o.paid_at),
@@ -186,7 +200,7 @@ class SupportTools:
         o = self.ctx.order
         eta = compute_eta(order_state(o), self.ctx.rider, self.ctx.now)
         report = self.report
-        promised_in = round((to_epoch(o.promised_at) - self.ctx.now) / 60) if o.promised_at else None
+        promised_in = round((to_epoch(o.promised_at) - self.ctx.now) / 60) if o.promised_at and o.status not in TERMINAL else None
         return {
             "status": o.status,
             "eta_minutes": eta.minutes if eta else None,

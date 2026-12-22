@@ -4,7 +4,7 @@
 
 A  Batching        a second order on the same route goes to the rider who already has one; one the other way does not
 B  Surge           a rider 10 km away is out of range, until there are more orders than free riders
-C  Rate limiting   one customer asks support too often and gets 429; another customer is not affected
+C  Rate limiting   one customer floods support and gets 429; another customer is not affected
 
 Every run makes its own riders, restaurants and customers, so it can be repeated at any time. Exit code 1 if a
 scenario did not go as described.
@@ -140,11 +140,11 @@ class Demo:
         await self.ready_order(a, 1.0)
         # The loud customer has no order, so the questions that get through cost no AI call: they answer 404.
         ask = {"url": "/api/support/ask", "json": {"question": "Where is my order?"}}
-        many = await asyncio.gather(*(self.c.post(**ask, headers={"Authorization": f"Bearer {loud['token']}"}) for _ in range(16)))
+        many = await asyncio.gather(*(self.c.post(**ask, headers={"Authorization": f"Bearer {loud['token']}"}) for _ in range(80)))
         codes = Counter(r.status_code for r in many)
         refused = [r for r in many if r.status_code == 429]
-        print(f"  One customer asks support 16 times at once (10 are allowed, then 20 per minute). Answers: {dict(codes)}")
-        show(4 <= len(refused) <= 6, "the questions above the limit get 429")
+        print(f"  One customer asks support 80 times at once (60 are allowed, then one a second). Answers: {dict(codes)}")
+        show(0 < len(refused) <= 20 and codes[404] >= 60, "the questions above the limit get 429")
         show(bool(refused) and all(int(r.headers["Retry-After"]) >= 1 for r in refused), "with a Retry-After header saying when to try again")
         other = await self.c.post(**ask, headers={"Authorization": f"Bearer {quiet['token']}"})
         show(other.status_code == 200, f"another customer is answered as usual: {other.json().get('answer', other.text)!r}")
