@@ -10,3 +10,7 @@ __pycache__
 tests
 docs
 sim-report*.json
+
+**/.env
+deploy
+reports

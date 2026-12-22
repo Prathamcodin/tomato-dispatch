@@ -1,0 +1,24 @@
+# HTTPS in front of the app, with a certificate Caddy gets and renews by itself. SITE is set by setup.sh,
+# e.g. tomato-dispatch.duckdns.org. With an email, Caddy can also use a second provider (ZeroSSL) if Let's Encrypt
+# refuses, as it does for shared free domains that are not on the public suffix list.
+{
+	email {$ADMIN_EMAIL}
+}
+
+{$SITE} {
+	encode {
+		gzip
+		match {
+			header Content-Type application/json*
+		}
+	}
+	reverse_proxy app:8000 {
+		flush_interval -1 # live tracking events go out the moment they arrive
+		header_up X-Real-IP {remote_host} # the caller's address, for rate limits (CLIENT_IP_HEADER)
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+}

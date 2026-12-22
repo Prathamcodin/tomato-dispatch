@@ -1,0 +1,88 @@
+# Everything on one small server: HTTPS (Caddy), the app (API and dispatch worker), Postgres and Redis.
+# On a fresh Ubuntu server, deploy/setup.sh installs Docker, writes deploy/.env with new secrets and starts this.
+# Only ports 80 and 443 are reachable from outside.
+
+name: tomato-prod  # its own name, so that it can never touch the containers or data of a local docker compose up
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    environment:
+      SITE: ${SITE:?set by deploy/setup.sh}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?set by deploy/setup.sh}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+
+  app:
+    build: ..
+    restart: unless-stopped
+    env_file: .env  # JWT_SECRET, ADMIN_EMAIL, ADMIN_PASSWORD, ANTHROPIC_API_KEY ... written on the server only
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+asyncpg://tomato:${POSTGRES_PASSWORD:?set by deploy/setup.sh}@postgres:5432/tomato
+      REDIS_URL: redis://redis:6379/0
+      CLIENT_IP_HEADER: X-Real-IP
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - effective_cache_size=1536MB
+      - -c
+      - max_wal_size=2GB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - random_page_cost=1.1
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: tomato
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato -d tomato"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Everything in Redis can be rebuilt (positions come back with the next ping, the rest from Postgres), so it is not
+  # written to disk: on a small server that would only make it stall.
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
