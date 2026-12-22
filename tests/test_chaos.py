@@ -16,9 +16,8 @@ from sqlalchemy import text
 from app.core import keys
 from app.core.db import session_factory
 from app.core.redis import get_redis
-from app.dispatch import queue
 from app.dispatch.engine import dispatch_order
-from app.dispatch.worker import expire_offers, presence_once, reconcile_once, run_job
+from app.dispatch.worker import expire_offers, presence_once, reconcile_once, retry_once, run_job, serve_riders_once
 from app.tracking.state import load_order_state
 from tests.helpers import actors, an_admin, auth, keyed, send_webhook, set_status, sql, webhook_body
 
@@ -209,12 +208,13 @@ class World:
         await presence_once()
 
     async def jobs(self) -> None:
-        """What the worker would do: every queued job, and the retries that are due."""
+        """What the worker would do: every queued job, the riders who became free, and the retries that are due."""
         redis = get_redis()
-        await queue.move_due(redis, limit=1000)
+        await retry_once()
+        await serve_riders_once()
         for _, job in await redis.xrange(keys.DISPATCH_STREAM):
             await run_job(job)
-        await redis.delete(keys.DISPATCH_STREAM)
+        await redis.delete(keys.DISPATCH_STREAM, keys.DISPATCH_QUEUED)
 
     async def unpaid(self) -> None:
         order_id = self.pick(await self.orders_where("status = 'PLACED' AND payment_status <> 'PAID'"))
@@ -240,7 +240,11 @@ async def test_the_books_stay_straight_whatever_happens(client, run):
         await client.post(f"/api/riders/{rider['id']}/location", json={"lat": a["restaurants"][0]["lat"], "lng": a["restaurants"][0]["lng"]},
                           headers=auth(rider))  # fmt: skip
     names, weights = list(ACTIONS), list(ACTIONS.values())
-    for step in range(STEPS):
+    for step in range(3 * STEPS):
+        if step >= STEPS and step % 25 == 0:  # until enough has happened to prove something: chance decides how fast
+            done = dict(await rows("SELECT status, count(*) FROM orders GROUP BY status"))
+            if done.get("DELIVERED", 0) >= 3 and done.get("CANCELLED", 0) >= 3:
+                break
         chosen = rng.choices(names, weights, k=rng.choice([1, 1, 1, 2, 3]))  # sometimes at the same moment
         world.log.append(f"{step}: {' + '.join(chosen)}")
         await world.phones()

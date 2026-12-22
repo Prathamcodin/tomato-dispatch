@@ -53,7 +53,8 @@ def test_without_an_admin_login_the_run_only_passes_when_that_was_asked_for():
 
 # ---------- --strict
 
-STRICT = {"created_in_time": 300, "paid_in_time": 300, "first_offer_p95": 0.09, "streams": 20, "streams_opened": 20, "placing_seconds": 120.0}
+FAST = {"p50": 0.04, "p95": 0.09, "p99": 0.16, "max": 1.4}
+STRICT = {"created_in_time": 300, "paid_in_time": 300, "first_offer": FAST, "streams": 20, "streams_opened": 20, "placing_seconds": 120.0}
 
 
 def test_a_flawless_run_passes_even_when_nothing_is_forgiven():
@@ -71,8 +72,9 @@ def test_a_flawless_run_passes_even_when_nothing_is_forgiven():
         {"created_in_time": 299},
         {"paid_in_time": 299},
         {"placing_seconds": 121.5},
-        {"first_offer_p95": 1.2},
-        {"first_offer_p95": None},
+        {"first_offer": {**FAST, "p95": 0.6}},
+        {"first_offer": {**FAST, "p99": 1.2}},
+        {"first_offer": None},
         {"streams_opened": 19},
         {"streams_without_updates": 1},
         {"streams": 0, "streams_opened": 0},

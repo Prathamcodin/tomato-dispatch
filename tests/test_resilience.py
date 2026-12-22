@@ -5,8 +5,11 @@ import contextlib
 import json
 import logging
 import socket
+import subprocess
+import sys
 import time
 import uuid
+from collections.abc import AsyncIterator
 from urllib.parse import urlsplit
 
 import httpx
@@ -18,6 +21,7 @@ from app.core.config import settings
 from app.core.db import close_db, get_engine, init_db, session_factory
 from app.core.logging import JsonFormatter
 from app.core.redis import close_redis, get_redis, init_redis
+from app.dispatch import worker
 from app.dispatch.worker import reconcile_once
 from app.main import app
 from app.orders import service
@@ -70,47 +74,100 @@ async def test_orders_and_payments_keep_working_without_redis(client, without_re
     assert (await client.get("/healthz")).status_code == 200
 
 
-async def test_the_app_starts_while_redis_is_away_and_dispatches_once_it_is_back(monkeypatch):
-    real = urlsplit(settings.redis_url)
+class Relay:
+    """Stands between the app and the real Redis, so that Redis can go away and come back, with all it knew."""
+
+    def __init__(self) -> None:
+        self._real = urlsplit(settings.redis_url)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self._port = probe.getsockname()[1]  # nothing listens here until up()
+        self.url = f"redis://127.0.0.1:{self._port}{self._real.path}"
+        self._server: asyncio.Server | None = None
+        self._writers: set[asyncio.StreamWriter] = set()
+
+    async def up(self) -> None:
+        self._server = await asyncio.start_server(self._connect, "127.0.0.1", self._port)
+
+    def down(self) -> None:
+        if self._server:
+            self._server.close()
+        for writer in self._writers:
+            writer.close()
+        self._server, self._writers = None, set()
+
+    async def _connect(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        up_reader, up_writer = await asyncio.open_connection(self._real.hostname, self._real.port)
+        self._writers |= {writer, up_writer}
+        await asyncio.gather(self._pump(reader, up_writer), self._pump(up_reader, writer))
+
+    @staticmethod
+    async def _pump(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> None:
+        with contextlib.suppress(OSError):
+            while data := await source.read(65536):
+                sink.write(data)
+                await sink.drain()
+        sink.close()
+
+
+@pytest.fixture
+async def relay(monkeypatch):
     init_redis()
     await get_redis().flushdb()
     await close_redis()
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]  # nothing listens here until we start the relay below
-    monkeypatch.setattr(settings, "redis_url", f"redis://127.0.0.1:{port}{real.path}")
+    between = Relay()
+    monkeypatch.setattr(settings, "redis_url", between.url)
     monkeypatch.setattr(settings, "worker_mode", "embedded")
+    yield between
+    between.down()
+    redis_module._skip_until = 0.0
 
-    async def relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        up_reader, up_writer = await asyncio.open_connection(real.hostname, real.port)
 
-        async def pump(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> None:
-            with contextlib.suppress(OSError):
-                while data := await source.read(65536):
-                    sink.write(data)
-                    await sink.drain()
-            sink.close()
-
-        await asyncio.gather(pump(reader, up_writer), pump(up_reader, writer))
-
+@contextlib.asynccontextmanager
+async def the_whole_app() -> AsyncIterator[httpx.AsyncClient]:
+    """The API with its dispatch worker, from start to stop."""
     async with app.router.lifespan_context(app):
         async with get_engine().begin() as conn:
             await conn.execute(text(f"TRUNCATE {TABLES} CASCADE"))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=30) as c:
-            a = await actors(c, riders=1)
-            cust, rest, rider = a["customers"][0], a["restaurants"][0], a["riders"][0]
-            order = await ready_order(c, cust, rest)  # placed, paid and cooked without Redis
-            server = await asyncio.start_server(relay, "127.0.0.1", port)  # Redis is back
-            try:
-                await ping(c, rider, rest["lat"], rest["lng"])
-                deadline = time.time() + 15
-                while not (offers := await open_offers(c, rider)):
-                    assert time.time() < deadline, "the worker did not come back to life"
-                    await asyncio.sleep(0.1)
-                assert offers[0]["order_id"] == order["id"]
-            finally:
-                server.close()
-    redis_module._skip_until = 0.0
+            yield c
+
+
+async def offered_orders(c: httpx.AsyncClient, riders: list[dict], count: int, within: float) -> set[str]:
+    deadline = time.time() + within
+    while len(found := {o["order_id"] for rider in riders for o in await open_offers(c, rider)}) < count:
+        assert time.time() < deadline, f"only {len(found)} of {count} orders were offered within {within} s"
+        await asyncio.sleep(0.1)
+    return found
+
+
+async def test_the_app_starts_while_redis_is_away_and_dispatches_once_it_is_back(relay):
+    async with the_whole_app() as c:
+        a = await actors(c, riders=1)
+        cust, rest, rider = a["customers"][0], a["restaurants"][0], a["riders"][0]
+        order = await ready_order(c, cust, rest)  # placed, paid and cooked without Redis
+        await relay.up()
+        await ping(c, rider, rest["lat"], rest["lng"])
+        assert await offered_orders(c, [rider], 1, within=15) == {order["id"]}
+
+
+async def test_orders_that_became_ready_while_redis_was_away_are_offered_once_it_is_back(relay):
+    """Their jobs never reached the queue. The riders were online all along and nobody pings again, so nothing but the
+    READY orders in Postgres says that something is missing. Each of them is still searched for only once."""
+    await relay.up()
+    async with the_whole_app() as c:
+        a = await actors(c, riders=3)
+        cust, rest, riders = a["customers"][0], a["restaurants"][0], a["riders"]
+        for rider in riders:
+            await ping(c, rider, rest["lat"], rest["lng"])
+        before = await ready_order(c, cust, rest)
+        await offered_orders(c, riders, 1, within=5)
+        relay.down()
+        meanwhile = [await ready_order(c, cust, rest) for _ in range(3)]
+        await relay.up()
+        assert await offered_orders(c, riders, 4, within=15) == {o["id"] for o in [before, *meanwhile]}
+        async with session_factory()() as s:
+            assert list(await s.scalars(text("SELECT dispatch_attempts FROM orders"))) == [1] * 4
 
 
 async def test_when_every_database_connection_is_busy_the_answer_is_a_503(client, monkeypatch):
@@ -127,11 +184,20 @@ async def test_when_every_database_connection_is_busy_the_answer_is_a_503(client
     assert (await client.get("/api/orders", headers=auth(a["customers"][0]))).status_code == 200
 
 
+@pytest.mark.parametrize("factory", ["session_factory", "read_session_factory", "worker_session_factory", "worker_read_session_factory"])
+def test_whichever_connection_a_new_process_needs_first_is_there(factory):
+    """In a process of its own: here, something has long connected already. One of them once was a NameError."""
+    code = f"from app.core import db; db.{factory}()"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+
+
 async def test_an_order_whose_job_was_lost_is_found_again(client, monkeypatch):
     a = await actors(client, riders=1)
     order = await ready_order(client, a["customers"][0], a["restaurants"][0])
     await get_redis().flushdb()  # Redis lost everything, the queued job included
-    monkeypatch.setattr(settings, "dispatch_retry_max_seconds", -5.0)  # no need to wait for the quiet period
+    assert await reconcile_once() == 0  # a moment ago it became READY: its job may still be on its way
+    monkeypatch.setattr(worker, "LOST_AFTER_SECONDS", 0.0)  # no need to wait
     assert await reconcile_once() == 1
     assert await get_redis().xlen("dispatch:jobs") == 1
     assert await get_redis().exists(f"order:{order['id']}:track")

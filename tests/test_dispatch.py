@@ -12,9 +12,10 @@ from sqlalchemy import delete, false, func, select, text, update
 from app.core import keys
 from app.core.db import session_factory
 from app.core.redis import get_redis
+from app.dispatch import engine, queue
 from app.dispatch.engine import dispatch_order, retry_delay, work_for
 from app.dispatch.timing import STAGES
-from app.dispatch.worker import expire_offers, reconcile_once, run_job, run_worker
+from app.dispatch.worker import expire_offers, reconcile_once, retry_once, run_job, run_worker, serve_riders_once
 from app.models import Offer, Order, OrderEvent, Rider
 from app.riders.locations import sweep_offline
 from tests.helpers import (
@@ -22,6 +23,7 @@ from tests.helpers import (
     actors,
     an_admin,
     auth,
+    clear_queue,
     give,
     open_offers,
     ping,
@@ -467,6 +469,7 @@ async def test_an_order_that_waits_for_hours_does_not_keep_the_worker_busy(clien
     a = await actors(client, riders=1)
     rest, cust, rider = a["restaurants"][0], a["customers"][0], a["riders"][0]
     order = await ready_order(client, cust, rest)
+    await clear_queue()
     await sql("UPDATE orders SET ready_at = now() - interval '2 hours'")
     result = await dispatch_order(uuid.UUID(order["id"]))
     assert result.outcome == "no_rider" and result.retry_in == 120
@@ -475,11 +478,9 @@ async def test_an_order_that_waits_for_hours_does_not_keep_the_worker_busy(clien
     await sql("UPDATE orders SET last_dispatch_at = now() - interval '140 seconds'")
     assert await reconcile_once() == 1  # now it is
     # A rider who comes online gets it at once, whenever the next retry would have been.
-    await get_redis().delete(keys.DISPATCH_STREAM)
     await ping(client, rider, rest["lat"], rest["lng"])
-    jobs = [fields for _, fields in await get_redis().xrange(keys.DISPATCH_STREAM)]
-    assert [(j.get("rider_id"), j["reason"]) for j in jobs] == [(rider["id"], "came_online")]
-    await run_job(jobs[0])
+    assert await get_redis().zrange(keys.DISPATCH_RIDERS, 0, -1) == [rider["id"]]
+    assert await serve_riders_once() == 1
     assert [o["order_id"] for o in await open_offers(client, rider)] == [order["id"]]
 
 
@@ -530,10 +531,8 @@ async def test_every_way_to_find_a_match_uses_the_same_radius(client, km, surge)
     await get_redis().flushdb()
     for order in orders:
         assert (await dispatch_order(uuid.UUID(order["id"]))).outcome == "no_rider"
-    await get_redis().delete(keys.DISPATCH_STREAM)
     await ping(client, sleeper, KITCHEN[0] + km * KM, KITCHEN[1])
-    for _, job in await get_redis().xrange(keys.DISPATCH_STREAM):
-        await run_job(job)
+    assert await serve_riders_once() == 1
     assert bool(await open_offers(client, sleeper)) == expected
 
 
@@ -562,7 +561,7 @@ async def test_every_stage_of_a_first_offer_is_measured(client, caplog):
     rest, cust = a["restaurants"][0], a["customers"][0]
     for rider in a["riders"]:
         await ping(client, rider, rest["lat"], rest["lng"])
-    await get_redis().delete(keys.DISPATCH_STREAM)
+    await clear_queue()
     for _ in range(3):
         await ready_order(client, cust, rest)
     jobs = [job for _, job in await get_redis().xrange(keys.DISPATCH_STREAM)]
@@ -587,14 +586,13 @@ async def test_a_first_offer_after_waiting_for_a_rider_says_what_it_waited_for(c
     caplog.set_level(logging.INFO, logger="tomato.dispatch")
     a = await actors(client, riders=1)
     rest, cust, rider = a["restaurants"][0], a["customers"][0], a["riders"][0]
-    await get_redis().delete(keys.DISPATCH_STREAM)
+    await clear_queue()
     order = await ready_order(client, cust, rest)
     ((_, job),) = await get_redis().xrange(keys.DISPATCH_STREAM)
     await run_job(job)  # nobody is around
     await sql("UPDATE orders SET ready_at = ready_at - interval '20 seconds' WHERE id = :id", id=uuid.UUID(order["id"]))
-    await ping(client, rider, rest["lat"], rest["lng"])  # comes online: "this rider is free" goes on the queue
-    (wake,) = [job for _, job in await get_redis().xrange(keys.DISPATCH_STREAM) if "rider_id" in job]
-    await run_job(wake)
+    await ping(client, rider, rest["lat"], rest["lng"])  # comes online
+    assert await serve_riders_once() == 1
     assert [o["order_id"] for o in await open_offers(client, rider)] == [order["id"]]
     speed = (await client.get("/api/ops/dispatch", headers=auth(an_admin()))).json()
     assert speed["first_offers"] == 1 and speed["found_at_once"] == 0 and speed["ready_to_first_offer_ms"] is None
@@ -632,10 +630,9 @@ async def test_riders_from_the_hook_can_be_asked_before_their_first_ping(client)
 
 async def test_the_first_ping_of_a_rider_from_the_hook_counts_as_coming_online(client):
     a = await actors(client, riders=1, online=True)
-    await get_redis().delete(keys.DISPATCH_STREAM)
-    for expected in (["came_online"], ["came_online"]):  # the second ping changes nothing
+    for woken in (1, 0):  # the second ping changes nothing
         await ping(client, a["riders"][0], 12.97, 77.59)
-        assert [job["reason"] for _, job in await get_redis().xrange(keys.DISPATCH_STREAM)] == expected
+        assert await serve_riders_once() == woken
 
 
 # ---------- an expired offer is expired everywhere
@@ -656,7 +653,7 @@ async def test_an_offer_past_its_deadline_is_gone_for_every_question_and_every_a
     seen = (await client.get("/api/ops/orders", headers=auth(an_admin()))).json()["orders"]
     assert [o["has_open_offer"] for o in seen] == [False]
 
-    await get_redis().delete(keys.DISPATCH_STREAM)
+    await clear_queue()
     r = await client.post(f"/api/riders/{rider['id']}/offers/{offer.offer_id}/decline", headers=auth(rider))
     assert r.status_code == 409 and r.json()["error"]["code"] == "OFFER_EXPIRED"
     async with session_factory()() as s:
@@ -694,11 +691,88 @@ async def test_an_order_offered_a_moment_ago_by_another_worker_is_not_offered_ag
     await ping(client, free, rest["lat"], rest["lng"])
     new = await ready_order(client, cust, rest)
 
-    from app.dispatch import engine
-
     monkeypatch.setattr(engine, "_has_open_offer", lambda: false())  # blind, as in that moment
     result = await dispatch_order(uuid.UUID(new["id"]))
     assert result.outcome == "offered" and result.order_id == uuid.UUID(new["id"]) and result.rider_id == uuid.UUID(free["id"])
     async with session_factory()() as s:
         pending = (await s.execute(select(Offer.order_id).where(Offer.status == "PENDING"))).scalars().all()
     assert sorted(map(str, pending)) == sorted([waiting["id"], new["id"]])
+
+
+# ---------- the slow lane: orders nobody can take
+
+
+async def waiting_orders(client, a: dict, count: int) -> list[str]:
+    """Orders that were searched for once, found nobody, and are due to be looked at again."""
+    ids = [(await ready_order(client, a["customers"][0], a["restaurants"][0]))["id"] for _ in range(count)]
+    for order_id in ids:
+        await run_job({"order_id": order_id, "reason": "ready", "at": str(time.time())})
+    await clear_queue()
+    await make_due(ids)
+    return ids
+
+
+async def make_due(ids: list[str]) -> None:
+    await get_redis().zadd(keys.DISPATCH_DELAYED, dict.fromkeys(ids, time.time() - 1))
+
+
+async def attempts() -> set[int]:
+    async with session_factory()() as s:
+        return set(await s.scalars(select(Order.dispatch_attempts)))
+
+
+async def test_orders_nobody_can_take_never_stand_in_front_of_a_new_one(client):
+    """Found while testing on a small server: 600 orders left over from a test run were searched for again every 10 s,
+    on the same queue as new orders and with a locked, written transaction each, and a new order waited 20 s for its
+    first offer. Now they are looked at beside the queue, and finding nobody again writes nothing."""
+    a = await actors(client, riders=1)
+    ids = await waiting_orders(client, a, 5)
+    assert await get_redis().xlen(keys.DISPATCH_STREAM) == 0
+    assert await attempts() == {1}
+    assert await retry_once() == 5
+    assert await attempts() == {1}  # a glance, not a search
+    assert await queue.planned(get_redis(), ids) == set(ids) and await queue.due_retries(get_redis()) == []  # all of them later
+
+
+async def test_riders_of_somebody_elses_test_do_not_make_it_search(client):
+    a = await actors(client, riders=1)
+    ids = await waiting_orders(client, a, 2)
+    for rider in (await actors(client, riders=3))["riders"]:  # another fleet, right there
+        await ping(client, rider, a["restaurants"][0]["lat"], a["restaurants"][0]["lng"])
+    assert await retry_once() == 2 and await attempts() == {1}
+    assert await queue.planned(get_redis(), ids) == set(ids)
+
+
+async def test_a_rider_who_rides_into_range_is_found_by_the_next_retry(client):
+    """No event announces this: they were online all the time, only too far away."""
+    a = await actors(client, riders=1)
+    rider, rest = a["riders"][0], a["restaurants"][0]
+    await ping(client, rider, rest["lat"] + 0.4, rest["lng"])  # 44 km away
+    (order_id,) = await waiting_orders(client, a, 1)
+    await retry_once()
+    assert await open_offers(client, rider) == []
+    await ping(client, rider, rest["lat"], rest["lng"])
+    await make_due([order_id])
+    await retry_once()
+    assert [o["order_id"] for o in await open_offers(client, rider)] == [order_id]
+
+
+async def test_a_cancelled_order_is_not_looked_at_for_ever(client):
+    a = await actors(client, riders=1)
+    (order_id,) = await waiting_orders(client, a, 1)
+    assert (await set_status(client, {"id": order_id}, a["restaurants"][0], "CANCELLED")).status_code == 200
+    await retry_once()
+    assert await queue.planned(get_redis(), [order_id]) == set()
+
+
+async def test_the_reconcile_loop_finds_lost_retries_and_leaves_planned_ones_alone(client):
+    a = await actors(client, riders=1)
+    planned, lost = await waiting_orders(client, a, 2)
+    await get_redis().zrem(keys.DISPATCH_DELAYED, lost)  # a worker took it and died
+    await sql("UPDATE orders SET last_dispatch_at = now() - interval '1 minute'")
+    before = await get_redis().zscore(keys.DISPATCH_DELAYED, planned)
+    assert await reconcile_once() == 1
+    # It found nobody before, so it waits in the slow lane again, and not on the queue in front of new orders.
+    assert await get_redis().zscore(keys.DISPATCH_DELAYED, lost) <= time.time() and await get_redis().xlen(keys.DISPATCH_STREAM) == 0
+    assert await get_redis().zscore(keys.DISPATCH_DELAYED, planned) == before
+    assert await reconcile_once() == 0  # once is enough

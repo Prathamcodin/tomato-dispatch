@@ -21,11 +21,19 @@ def order_track(order_id: object) -> str:
     return f"order:{order_id}:track"
 
 
-# Dispatch queue (Redis Stream + consumer group) and delayed retries (sorted set by due time).
+# The dispatch queue (Redis Stream + consumer group) and the lanes beside it, explained in app/dispatch/queue.py.
 DISPATCH_STREAM = "dispatch:jobs"
 DISPATCH_GROUP = "dispatchers"
-DISPATCH_DELAYED = "dispatch:delayed"
+DISPATCH_QUEUED = "dispatch:queued"  # which orders have a job waiting on the queue, and since when
+DISPATCH_WORKING = "dispatch:working"  # which orders a worker is looking at right now, and since when
+DISPATCH_RIDERS = "dispatch:riders"  # riders who can take another order, and since when
+DISPATCH_DELAYED = "dispatch:delayed"  # orders nobody could take, and when to look again: the slow lane
 DISPATCH_TIMINGS = "dispatch:timings"  # how long each stage of the last first offers took
+
+
+def dispatch_counts(day: object) -> str:
+    """How many searches there were on this day, and what came of them."""
+    return f"dispatch:counts:{day}"
 
 
 def turn(task: str) -> str:

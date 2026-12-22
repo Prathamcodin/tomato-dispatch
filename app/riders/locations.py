@@ -139,7 +139,7 @@ async def record_ping(
     if result.active_orders:
         await _fan_out(redis, rider, result.active_orders, now)
     if result.came_online:
-        await queue.wake_rider(redis, rid, "came_online")
+        await queue.wake_rider(redis, rid)
         await publish_ops_event(redis, {"type": "rider_online", "rider_id": rid, "lat": lat, "lng": lng})
     return result
 

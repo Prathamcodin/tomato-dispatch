@@ -26,6 +26,7 @@ _worker_engine: AsyncEngine | None = None
 _sessions: async_sessionmaker[AsyncSession] | None = None
 _read_sessions: async_sessionmaker[AsyncSession] | None = None
 _worker_sessions: async_sessionmaker[AsyncSession] | None = None
+_worker_read_sessions: async_sessionmaker[AsyncSession] | None = None
 
 
 def _create_engine(size: int, name: str, url: str | None) -> AsyncEngine:
@@ -57,13 +58,14 @@ def _create_engine(size: int, name: str, url: str | None) -> AsyncEngine:
 
 
 def init_db(url: str | None = None) -> None:
-    global _engine, _worker_engine, _sessions, _read_sessions, _worker_sessions
+    global _engine, _worker_engine, _sessions, _read_sessions, _worker_sessions, _worker_read_sessions
     _engine = _create_engine(settings.db_pool_size, "tomato-api", url)
     _worker_engine = _create_engine(settings.db_worker_pool_size, "tomato-worker", url)  # connects when first used
     _sessions = async_sessionmaker(_engine, expire_on_commit=False)
     # Reading needs no transaction around it: that saves two round trips each time.
     _read_sessions = async_sessionmaker(_engine.execution_options(isolation_level="AUTOCOMMIT"), expire_on_commit=False)
     _worker_sessions = async_sessionmaker(_worker_engine, expire_on_commit=False)
+    _worker_read_sessions = async_sessionmaker(_worker_engine.execution_options(isolation_level="AUTOCOMMIT"), expire_on_commit=False)
 
 
 def get_engine() -> AsyncEngine:
@@ -87,6 +89,14 @@ def read_session_factory() -> async_sessionmaker[AsyncSession]:
     return _read_sessions
 
 
+def worker_read_session_factory() -> async_sessionmaker[AsyncSession]:
+    """The worker's connections, for a look without a transaction around it."""
+    if _worker_read_sessions is None:
+        init_db()
+    assert _worker_read_sessions is not None
+    return _worker_read_sessions
+
+
 def worker_session_factory() -> async_sessionmaker[AsyncSession]:
     """For everything the dispatch worker does, wherever it runs."""
     if _worker_sessions is None:
@@ -96,11 +106,11 @@ def worker_session_factory() -> async_sessionmaker[AsyncSession]:
 
 
 async def close_db() -> None:
-    global _engine, _worker_engine, _sessions, _read_sessions, _worker_sessions
+    global _engine, _worker_engine, _sessions, _read_sessions, _worker_sessions, _worker_read_sessions
     for engine in (_engine, _worker_engine):
         if engine is not None:
             await engine.dispose()
-    _engine = _worker_engine = _sessions = _read_sessions = _worker_sessions = None
+    _engine = _worker_engine = _sessions = _read_sessions = _worker_sessions = _worker_read_sessions = None
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:

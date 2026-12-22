@@ -15,6 +15,9 @@ longer than a second is logged with its stages.
   scoring         ... -> loads and offers are read, and the riders are ranked
   reservation     ... -> the best one is locked, with a free slot
   commit          ... -> the offer is saved
+
+Beside the times, the work is counted, day by day: how many searches there were and what came of them. One search per
+new order is what it should be; many more mean that workers get in each other's way.
 """
 
 import json
@@ -23,11 +26,17 @@ import time
 from redis.asyncio import Redis
 
 from app.core import keys
+from app.core.time import utcnow
 
 STAGES = ("enqueue", "waited", "rider_job_age", "order_selection", "in_queue", "order_lookup", "riders_nearby", "db_connection",
           "scoring", "reservation", "commit")  # fmt: skip
 SERVER_STAGES = [stage for stage in STAGES if stage != "waited"]  # the server's own work
 KEPT = 1000
+COUNTED = (
+    "searches",  # riders were really looked for; the jobs that ended before that are not among them
+    "offered", "gave_way", "no_rider", "locked", "already_offered", "not_needed", "missing",  # DispatchResult.outcome
+    "riders_woken", "glances", "lost_orders_found",
+)  # fmt: skip
 
 
 # Why the search that made an offer ran. Only "ready" is the server's own speed: the order had just become READY. The
@@ -79,11 +88,22 @@ async def keep(redis: Redis, watch: Stopwatch, total_ms: float) -> None:
         await pipe.execute()
 
 
+async def count(redis: Redis, **numbers: int) -> None:
+    """Add to today's numbers (COUNTED)."""
+    today = keys.dispatch_counts(utcnow().date())
+    async with redis.pipeline(transaction=False) as pipe:
+        for name, number in numbers.items():
+            pipe.hincrby(today, name, number)
+        pipe.expire(today, 48 * 3600)
+        await pipe.execute()
+
+
 def spread(values: list[float]) -> dict[str, float] | None:
     if not values:
         return None
     values = sorted(values)
-    return {"p50": values[len(values) // 2], "p95": values[min(len(values) - 1, int(len(values) * 0.95))], "max": values[-1]}
+    p95, p99 = (values[min(len(values) - 1, int(len(values) * share))] for share in (0.95, 0.99))
+    return {"p50": values[len(values) // 2], "p95": p95, "p99": p99, "max": values[-1]}
 
 
 def _stages(rows: list[dict]) -> dict[str, dict[str, float] | None]:
@@ -96,8 +116,10 @@ async def summary(redis: Redis) -> dict:
     found_at_once: found by the search that started when the order became READY. That is our own speed.
     found_after_waiting: found later, by what ended the wait (a rider freeing up, an offer running out, a retry, a handoff
     from another order's search). waited_ms is the time before that search began; search_ms is ours again.
-    all_first_offers_ms: every first offer, whatever it waited for. The simulator reports the same names."""
+    all_first_offers_ms: every first offer, whatever it waited for. The simulator reports the same names.
+    today: the work of this day (UTC), counted (COUNTED)."""
     rows = [json.loads(row) for row in await redis.lrange(keys.DISPATCH_TIMINGS, 0, KEPT - 1)]
+    counts = await redis.hgetall(keys.dispatch_counts(utcnow().date()))
     at_once = [row for row in rows if row.get("trigger", "ready") == "ready"]
     later = [row for row in rows if row.get("trigger", "ready") != "ready"]
     return {
@@ -112,4 +134,5 @@ async def summary(redis: Redis) -> dict:
                       "search_ms": spread([row["total"] - row.get("waited", 0.0) for row in found]), "stages_ms": _stages(found)}
             for trigger in TRIGGERS if (found := [row for row in later if row.get("trigger") == trigger])
         },
+        "today": {name: int(counts.get(name, 0)) for name in COUNTED},
     }  # fmt: skip

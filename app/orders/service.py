@@ -374,7 +374,7 @@ async def apply_transition(
 
         async def free_the_rider() -> None:
             await redis.srem(keys.rider_orders(rider_id), str(order.id))
-            await queue.wake_rider(redis, rider_id, target.lower())
+            await queue.wake_rider(redis, rider_id)
             if target == "CANCELLED":
                 await publish_rider_event(redis, rider_id, {"type": "order_cancelled", "order_id": str(order.id)})
 
@@ -391,7 +391,7 @@ async def apply_transition(
 
             async def withdraw_offer(offer_id: uuid.UUID = offer_id, asked: uuid.UUID = asked_rider) -> None:
                 gone = {"type": "offer_withdrawn", "offer_id": str(offer_id), "order_id": str(order.id)}
-                await queue.wake_rider(redis, asked, "order_cancelled")
+                await queue.wake_rider(redis, asked)
                 await publish_rider_event(redis, asked, gone)
 
             after.append(withdraw_offer)

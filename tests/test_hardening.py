@@ -13,7 +13,7 @@ from app.core.redis import get_redis
 from app.dispatch import worker
 from app.dispatch.engine import dispatch_order
 from app.models import Offer
-from tests.helpers import actors, an_admin, auth, keyed, pay, ping, place, ready_order, set_status, sql
+from tests.helpers import accept, actors, an_admin, auth, keyed, open_offers, pay, ping, place, ready_order, set_status, sql
 
 
 async def offer_status(offer_id) -> str:
@@ -92,9 +92,8 @@ async def test_a_rider_job_measures_its_own_age_and_the_order_choice(client):
     rider, rest, cust = a["riders"][0], a["restaurants"][0], a["customers"][0]
     order = await ready_order(client, cust, rest)
     await dispatch_order(uuid.UUID(order["id"]))
-    job = {"rider_id": rider["id"], "reason": "came_online", "at": f"{time.time() - 5:.3f}"}
     await ping(client, rider, rest["lat"], rest["lng"])
-    await worker.run_job(job)
+    await worker.find_work(uuid.UUID(rider["id"]), free_since=time.time() - 5)
     speed = (await client.get("/api/ops/dispatch", headers=auth(an_admin()))).json()
     found = speed["found_after_waiting"]["rider_free"]
     assert found["stages_ms"]["rider_job_age"]["max"] >= 4900 and found["stages_ms"]["order_selection"] is not None, found
@@ -103,7 +102,21 @@ async def test_a_rider_job_measures_its_own_age_and_the_order_choice(client):
 
 async def test_dispatch_speed_covers_every_order(client):
     speed = (await client.get("/api/ops/dispatch", headers=auth(an_admin()))).json()
-    assert "all_first_offers_ms" in speed and "ready_to_assigned_ms" in speed, list(speed)
+    assert "all_first_offers_ms" in speed and speed["ready_to_assigned_ms"] == {"orders": 0}, speed
+
+
+async def test_the_time_until_a_rider_accepts_is_measured_apart_from_the_first_offer(client):
+    a = await actors(client, riders=1)
+    rider, rest, cust = a["riders"][0], a["restaurants"][0], a["customers"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    order = await ready_order(client, cust, rest)
+    await dispatch_order(uuid.UUID(order["id"]))
+    [offer] = await open_offers(client, rider)
+    assert (await accept(client, rider, offer["offer_id"])).status_code == 200
+    await sql("UPDATE orders SET ready_at = assigned_at - interval '7 seconds' WHERE id = :id", id=uuid.UUID(order["id"]))
+    speed = (await client.get("/api/ops/dispatch", headers=auth(an_admin()))).json()
+    assert speed["ready_to_assigned_ms"] == {"orders": 1, "p50": 7000, "p95": 7000, "p99": 7000, "max": 7000}, speed
+    assert speed["all_first_offers_ms"]["max"] < 7000, speed
 
 
 async def test_delay_reasons_say_whether_they_are_over(client):
@@ -153,6 +166,7 @@ async def test_the_stream_limit_holds_over_all_api_processes(client):
             queue = hub.subscribe(channel, person)
             await hub.claim(redis, channel, person, queue)
             opened.append(queue)
+            await asyncio.sleep(0.02)  # the oldest goes first: they need different times, also by a clock with coarse ticks (Windows)
         assert all(q.empty() for q in opened)  # five are allowed
         newest = second.subscribe(channel, person)
         await second.claim(redis, channel, person, newest)

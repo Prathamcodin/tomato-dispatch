@@ -18,6 +18,9 @@ somebody further out could still be the better choice.
 No order is starved: before a new order takes a rider, an order that already went without one is considered
 for the same rider, and waiting counts in its favour (scoring.rank).
 
+No order is searched for twice without a reason: a new one has a job of its own, so free riders leave it alone
+(_left_waiting), and a job looks at the order before it looks for riders (_find_a_rider).
+
 The rider's accept (app/riders/offers.py) does the final, atomic assignment.
 """
 
@@ -33,7 +36,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.db import worker_session_factory
+from app.core.db import worker_read_session_factory, worker_session_factory
 from app.core.geo import haversine_km
 from app.core.redis import get_redis
 from app.core.time import iso, to_epoch, utcnow
@@ -42,7 +45,7 @@ from app.dispatch.route import ACTIVE
 from app.dispatch.timing import Stopwatch
 from app.models import TAKEN_BACK, Offer, Order, OrderEvent, Rider
 from app.riders.locations import NearbyRider, nearby_online_riders
-from app.tracking.state import get_rider_location, order_state, publish_order_event, publish_rider_event
+from app.tracking.state import get_rider_location, load_order_state, order_state, publish_order_event, publish_rider_event
 
 log = logging.getLogger("tomato.dispatch")
 
@@ -64,6 +67,7 @@ class DispatchResult:
     state: dict | None = None  # the order's, for the people who follow it
     ready_at: float | None = None
     first_offer: bool = False  # the order's very first offer, however many searches came before it
+    searched: bool = False  # we really looked for riders; without it, one look at the order was enough
 
 
 def _state(order: Order) -> dict:
@@ -111,6 +115,13 @@ def _has_open_offer():
     return exists().where(Offer.order_id == Order.id, Offer.status == "PENDING")
 
 
+def _left_waiting() -> tuple:
+    """Orders we have looked for a rider for already, and that nobody has or is being asked about. The others have a job
+    of their own on the queue, which will see every rider there is by then. When a hundred riders came online together,
+    each of them once searched for those too: 145 searches for ten new orders."""
+    return Order.dispatch_attempts > 0, ~_has_open_offer()
+
+
 def _let_go() -> ColumnElement[bool]:
     """Offers that rule their rider out for that order: let go recently, or taken back by ops at any time.
     Losing an offer by going offline does not count."""
@@ -129,13 +140,15 @@ def _waited(order: Order, now: float) -> float:
     return now - (to_epoch(order.ready_at) or now)
 
 
-def retry_delay(attempt: int, waited: float) -> float:
-    """When to look again for an order that nobody could take: after 2 s, 3 s, ... then every 10 s.
+def retry_delay(attempt: int | None, waited: float) -> float:
+    """When to look again for an order that nobody could take: after 2 s, 3 s, ... then every 10 s. Without the number of
+    attempts, by the time it has waited, which comes to the same steps.
 
     Retries only have to catch riders who ride into range. Everything else (coming online, delivering, letting an
     offer go) wakes the waiting orders at once. So after five minutes an order is looked at less and less often, down
     to every two minutes: one that never finds a rider must not keep the worker busy for ever."""
-    delay = min(settings.dispatch_retry_max_seconds, settings.dispatch_retry_seconds * 1.5 ** min(attempt - 1, 6))
+    steps = settings.dispatch_retry_seconds + waited / 2 if attempt is None else settings.dispatch_retry_seconds * 1.5 ** min(attempt - 1, 6)
+    delay = min(settings.dispatch_retry_max_seconds, steps)
     return max(delay, min(waited / 30, 120.0)) if waited > 300 else delay
 
 
@@ -261,7 +274,7 @@ async def _needier_order(session: AsyncSession, order: Order, choice: Choice) ->
     rows = await session.scalars(
         select(Order)
         .where(*_waiting_near(rider.lat, rider.lng, reach_km("surge"), choice.fleet), Order.id != order.id)
-        .where(Order.dispatch_attempts > 0, ~_has_open_offer(), ~_asked_lately(rider.id))
+        .where(*_left_waiting(), ~_asked_lately(rider.id))
         .order_by(Order.ready_at)
         .limit(100)
     )
@@ -297,6 +310,12 @@ async def _needier_order(session: AsyncSession, order: Order, choice: Choice) ->
     return True, locked, best[2]
 
 
+async def anybody_left_waiting() -> bool:
+    """Is there any order at all that a free rider could help? The one question worth asking before looking at each rider."""
+    async with worker_read_session_factory()() as session:
+        return await session.scalar(select(Order.id).where(Order.status == "READY", Order.rider_id.is_(None), *_left_waiting()).limit(1)) is not None
+
+
 async def work_for(rider_id: uuid.UUID) -> tuple[int, list[uuid.UUID]]:
     """How many more orders this rider can take, and the orders waiting for somebody like them, neediest first."""
     location = await get_rider_location(get_redis(), rider_id)
@@ -307,7 +326,7 @@ async def work_for(rider_id: uuid.UUID) -> tuple[int, list[uuid.UUID]]:
         fleet = await session.scalar(select(Rider.fleet).where(Rider.id == rider_id))
         waiting = await session.scalars(
             select(Order)
-            .where(*_waiting_near(lat, lng, reach_km("surge"), fleet), ~_has_open_offer(), ~_asked_lately(rider_id))
+            .where(*_waiting_near(lat, lng, reach_km("surge"), fleet), *_left_waiting(), ~_asked_lately(rider_id))
             .order_by(Order.ready_at)
             .limit(100)
         )
@@ -321,30 +340,84 @@ async def work_for(rider_id: uuid.UUID) -> tuple[int, list[uuid.UUID]]:
     return slots, [o.id for o in reachable[:MAX_ORDERS_PER_WAKE]]
 
 
+# ---------- is it worth looking again? ----------
+
+Nobody = set[tuple]  # (place, fleet) where nobody is free
+
+
+@dataclass(frozen=True)
+class Glance:
+    waiting: bool  # still READY, and without a rider
+    somebody: bool = False  # a full search might find somebody
+    retry_in: float = 0.0
+
+
+async def glance(order_id: uuid.UUID | str, nobody_at: Nobody) -> Glance:
+    """A quick look before searching again for an order that went without a rider last time: is it still waiting, and is
+    anybody of its fleet free within the widest radius? A full search locks the order and writes to the database even
+    when it finds nobody. With hundreds of orders waiting, that kept a small server too busy to serve new ones. This
+    needs two questions to Redis, and one light read when riders are around at all. When in doubt, it says: search.
+
+    nobody_at: what this round of the slow lane has found out so far, for the other orders of the same restaurant. A
+    round is over in a moment, so the answer is always newer than the order's own last search."""
+    redis = get_redis()
+    state = await load_order_state(redis, order_id)
+    if state is None or "fleet" not in state:  # not cached, or by an older version
+        return Glance(waiting=True, somebody=True)
+    if state["status"] != "READY" or state["rider_id"] is not None:
+        return Glance(waiting=False)
+    now = time.time()
+    lat, lng, fleet = state["pickup_lat"], state["pickup_lng"], state["fleet"]
+    nobody = Glance(waiting=True, retry_in=retry_delay(None, max(0.0, now - (state["ready_at"] or now))))
+    here = (round(lat, 4), round(lng, 4), fleet)
+    if here in nobody_at:
+        return nobody
+    nearby = await nearby_online_riders(redis, lat, lng, reach_km("surge"))
+    if nearby:
+        async with worker_read_session_factory()() as session:
+            if await free_riders(session, [r.id for r in nearby], fleet):
+                return Glance(waiting=True, somebody=True)
+    nobody_at.add(here)
+    return nobody
+
+
 # ---------- one dispatch ----------
 
 
 async def dispatch_order(order_id: uuid.UUID, watch: Stopwatch | None = None) -> DispatchResult:
     watch = watch or Stopwatch()
-    async with worker_session_factory()() as session:
-        where = (await session.execute(select(Order.pickup_lat, Order.pickup_lng).where(Order.id == order_id))).one_or_none()
-    if where is None:
-        return DispatchResult("missing")
+    result = await _find_a_rider(order_id, watch)
+    await _announce(result, order_id, watch)
+    return result
+
+
+async def _find_a_rider(order_id: uuid.UUID, watch: Stopwatch) -> DispatchResult:
+    # One light look first. If somebody else was quicker, there is nothing to search for. (Without a lock this is only a
+    # hint: _decide checks again when it has one.)
+    async with worker_read_session_factory()() as session:
+        seen = select(Order.pickup_lat, Order.pickup_lng, Order.status, Order.rider_id, _has_open_offer().label("asked"))
+        order = (await session.execute(seen.where(Order.id == order_id))).one_or_none()
     watch.lap("order_lookup")
+    if order is None:
+        return DispatchResult("missing")
+    if order.status != "READY" or order.rider_id is not None:
+        return DispatchResult("not_needed")
+    if order.asked:
+        return DispatchResult("already_offered")
 
     # Redis is asked before any lock is taken: no network call happens while rows are locked.
     redis = get_redis()
     widest = reach_km("surge")
     result: DispatchResult | None = None
     for radius in sorted({min(scoring.SURGE_AREA_KM, widest), widest}):
-        nearby = await nearby_online_riders(redis, where.pickup_lat, where.pickup_lng, radius)
+        nearby = await nearby_online_riders(redis, order.pickup_lat, order.pickup_lng, radius)
         watch.lap("riders_nearby")
         result = await _decide(order_id, nearby, radius, everyone=radius == widest, watch=watch)
         watch.lap("commit")
         if result is not None:
             break
     assert result is not None
-    await _announce(result, order_id, watch)
+    result.searched = True
     return result
 
 
@@ -360,7 +433,7 @@ async def _decide(
         )
         if order is None:
             # Locked by someone else (another worker, an accept, a status change): look again shortly.
-            return DispatchResult("locked", retry_in=0.5)
+            return DispatchResult("locked", retry_in=STEP_BACK_SECONDS)
         if order.status != "READY" or order.rider_id is not None:
             return DispatchResult("not_needed")
         if await session.scalar(select(Offer.id).where(Offer.order_id == order.id, Offer.status == "PENDING").limit(1)):
@@ -371,9 +444,9 @@ async def _decide(
             return None
         surge = choice.surge.as_dict()
         attempt = order.dispatch_attempts + 1
+        order.dispatch_attempts, order.last_dispatch_at = attempt, utcnow()  # from here on, free riders look at it too
 
         if choice.candidate is None or choice.rider is None:
-            order.dispatch_attempts, order.last_dispatch_at = attempt, utcnow()
             delay = retry_delay(attempt, _waited(order, time.time()))
             if attempt & (attempt - 1) == 0:  # searches 1, 2, 4, 8, ...: enough history without flooding the table
                 session.add(OrderEvent(order_id=order.id, type="no_rider_available", data={"attempt": attempt, "surge": surge}))
@@ -383,7 +456,6 @@ async def _decide(
         needier, other, other_candidate = await _needier_order(session, order, choice)
         if needier and (other is None or other_candidate is None):
             return DispatchResult("gave_way", retry_in=STEP_BACK_SECONDS, surge=surge, attempt=attempt)
-        order.dispatch_attempts, order.last_dispatch_at = attempt, utcnow()
         if other is not None and other_candidate is not None:
             target, candidate = other, other_candidate
             if (other.reach_km or 0) > reach_km("normal"):  # it waits in an area of its own, and there it is a surge
@@ -461,9 +533,8 @@ async def _announce(result: DispatchResult, order_id: uuid.UUID, watch: Stopwatc
                 watch.trigger = "handoff"
             total_ms = watch.since_ready(result.ready_at) if first else 0.0
             await publish_rider_event(redis, result.rider_id, result.offer)
-            if result.attempt == 1:
-                await publish_order_event(redis, result.order_id, "dispatch", state=result.state, extra={"dispatch": "offered_to_rider"})
             if first:
+                await publish_order_event(redis, result.order_id, "dispatch", state=result.state, extra={"dispatch": "offered_to_rider"})
                 await timing.keep(redis, watch, total_ms)
                 ours = total_ms - watch.ms.get("waited", 0.0)  # waiting for a rider to free up is not slowness
                 if ours > SLOW_FIRST_OFFER_MS:
@@ -471,6 +542,7 @@ async def _announce(result: DispatchResult, order_id: uuid.UUID, watch: Stopwatc
                     log.warning("slow first offer", extra={"data": slow})
         elif result.outcome == "no_rider" and result.attempt in (1, 4, 16):
             await publish_order_event(redis, order_id, "dispatch", state=result.state, extra={"dispatch": "waiting_for_rider"})
+        await timing.count(redis, **{result.outcome: 1, "searches": int(result.searched)})
     except Exception:
         log.warning("dispatch notification failed", exc_info=True)
     if result.outcome in ("offered", "no_rider", "gave_way"):

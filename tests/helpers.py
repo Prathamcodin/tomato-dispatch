@@ -5,8 +5,10 @@ import uuid
 import httpx
 from sqlalchemy import text, update
 
+from app.core import keys
 from app.core.config import settings
 from app.core.db import session_factory
+from app.core.redis import get_redis
 from app.core.security import create_token
 from app.dispatch.engine import dispatch_order
 from app.models import Restaurant
@@ -111,6 +113,11 @@ async def give(c: httpx.AsyncClient, order: dict, rider: dict) -> None:
     result = await dispatch_order(uuid.UUID(order["id"]))
     assert str(result.rider_id) == rider["id"], f"went to {result.rider_id} ({result.outcome}), not to the expected rider"
     assert (await accept(c, rider, result.offer_id)).status_code == 200
+
+
+async def clear_queue() -> None:
+    """As if a worker had taken every job."""
+    await get_redis().delete(keys.DISPATCH_STREAM, keys.DISPATCH_QUEUED)
 
 
 def stale_header(raw: bytes, age_seconds: int) -> str:

@@ -1,14 +1,15 @@
 """The dispatch worker: background loops, never inside an HTTP request.
 
-  consume     read jobs from the Redis Stream, many at once: find a rider for an order, or find an order
-              for a rider who just got a free slot
-  reclaim     take over jobs a dead worker read but never acknowledged
-  delayed     move due retries ("no rider yet, try again in 2 s") back onto the stream
+  consume     read jobs from the Redis Stream, several at once: find a rider for an order
+  riders      beside the queue: find an order for riders who just got a free slot, if any order is left waiting
+  retry       beside the queue: look again for the orders that went without a rider
   expiry      expire offers past their 30-second deadline and re-dispatch those orders
   presence    take riders silent for 60 s offline; their open offers move on at once
-  reconcile   safety net, run by one worker at a time: a READY order that somehow has no rider, no offer and
-              no retry is queued again, cached order states that are lost or out of date are repaired, and orders
-              nobody paid for are cancelled
+  recover     safety net 1, every second, one worker at a time: a READY order that nobody has and nobody is going to
+              look at was lost on the way (Redis was away, a worker died), and is queued again
+  reconcile   safety net 2, every five seconds, one worker at a time: cached order states that are lost or out of date
+              are repaired, and orders nobody paid for are cancelled
+  reclaim     take over jobs a dead worker read but never acknowledged
 
 Run it as its own process (python -m app.worker) or inside the API process (WORKER_MODE=embedded).
 Running several copies is safe; that is how the race tests exercise it.
@@ -21,19 +22,20 @@ import os
 import socket
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 
 from redis.exceptions import RedisError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import Row, or_, select, text
 
 from app.core import keys
 from app.core.config import settings
-from app.core.db import worker_session_factory
+from app.core.db import worker_read_session_factory, worker_session_factory
 from app.core.redis import get_redis
 from app.core.time import utcnow
-from app.dispatch import queue
-from app.dispatch.engine import DispatchResult, dispatch_order, work_for
+from app.dispatch import queue, timing
+from app.dispatch.engine import DispatchResult, Nobody, anybody_left_waiting, dispatch_order, glance, work_for
 from app.dispatch.route import ACTIVE
 from app.dispatch.timing import Stopwatch, trigger_of
 from app.models import Order, OrderEvent
@@ -49,6 +51,9 @@ from app.tracking.state import (
 )
 
 log = logging.getLogger("tomato.worker")
+
+SECOND_LOOK_SECONDS = 0.5
+LOST_AFTER_SECONDS = 2.0  # an order nobody has looked at: normally that takes milliseconds
 
 EXPIRE_SQL = text(
     """
@@ -73,63 +78,129 @@ async def _dispatch_and_follow_up(order_id: uuid.UUID, watch: Stopwatch | None =
     redis = get_redis()
     try:
         result = await dispatch_order(order_id, watch)
-    except Exception:
+    except Exception:  # most likely a connection that died, so the first time we try again soon
         log.exception("dispatch failed for %s; retrying shortly", order_id)
-        result = DispatchResult("failed", retry_in=settings.dispatch_retry_seconds)
-    if result.retry_in == 0:
-        await queue.enqueue(redis, order_id, result.outcome)
-    elif result.retry_in is not None:
-        await queue.schedule(redis, order_id, result.retry_in)
+        again = watch is not None and watch.trigger == "retry"
+        result = DispatchResult("failed", retry_in=settings.dispatch_retry_seconds if again else SECOND_LOOK_SECONDS)
+    if result.retry_in is not None:
+        # A rider may have become free during the order's first search. We did not see them, and they did not see this
+        # order: it only counts as left waiting now. So the second look comes soon (then see engine.retry_delay).
+        first = result.outcome == "no_rider" and result.attempt == 1
+        await queue.schedule(redis, order_id, SECOND_LOOK_SECONDS if first else result.retry_in)
     return result
 
 
+async def retry_once() -> int:
+    """The slow lane: orders that went without a rider, one at a time and beside the queue, so that however many there are,
+    a new order never waits behind them. Most of them cost one quick glance and are put back."""
+    redis = get_redis()
+    due = await queue.due_retries(redis)
+    nobody_at: Nobody = set()
+    for order_id in due:
+        try:
+            look = await glance(order_id, nobody_at)
+            if look.somebody:
+                await _dispatch_and_follow_up(uuid.UUID(order_id), Stopwatch(time.time(), "retry"))
+            elif look.waiting:
+                await queue.schedule(redis, order_id, look.retry_in)
+        except (RedisError, OSError):
+            raise
+        except Exception:
+            log.exception("retry failed for %s", order_id)
+            await queue.schedule(redis, order_id, settings.dispatch_retry_max_seconds)
+    if due:
+        await queue.done(redis, *due)
+        await timing.count(redis, glances=len(due))
+    return len(due)
+
+
 async def run_job(fields: dict) -> None:
-    if "order_id" in fields:
-        watch = Stopwatch(float(fields["at"]), trigger_of(fields.get("reason")))
-        await _dispatch_and_follow_up(uuid.UUID(fields["order_id"]), watch)
-        return
-    rider_id = uuid.UUID(fields["rider_id"])
-    started, queued_at = time.perf_counter(), float(fields["at"])
-    job_age = max(0.0, time.time() - queued_at) * 1000
+    """Find a rider for one order."""
+    redis, order_id = get_redis(), fields["order_id"]
+    watch = Stopwatch(float(fields["at"]), trigger_of(fields.get("reason")))
+    # Before anything about the order is read: whatever changes from now on must be able to queue it again.
+    await queue.begin(redis, order_id)
+    await _dispatch_and_follow_up(uuid.UUID(order_id), watch)
+    await queue.done(redis, order_id)
+
+
+async def _handle_job(message_id: str, fields: dict) -> None:
+    try:
+        await run_job(fields)
+    except Exception:  # Redis or Postgres is away, or the job is malformed: the recover loop covers the order
+        log.warning("dispatch job failed: %s", fields, exc_info=True)
+    with contextlib.suppress(Exception):
+        await queue.done(get_redis(), job=message_id)
+
+
+async def consume_loop(stop: asyncio.Event, consumer: str) -> None:
+    """Takes only as many jobs as it can start at once. The rest stays on the queue, for whichever worker is free first.
+
+    When a read breaks off, there may have been jobs in the answer that never arrived, and nobody else will get them. So
+    the next question is what we were given already."""
+    redis = get_redis()
+    running: dict[str, asyncio.Task] = {}
+    broke_off = False
+    while not stop.is_set():
+        free = settings.worker_concurrency - len(running)
+        if free <= 0:
+            await asyncio.wait(running.values(), return_when=asyncio.FIRST_COMPLETED)
+            continue
+        try:
+            jobs = await queue.read_jobs(redis, consumer, count=100 if broke_off else free, again=broke_off)
+            broke_off = False
+        except Exception as exc:
+            broke_off = True
+            await _trouble(stop, "could not read dispatch jobs", exc)
+            continue
+        for message_id, fields in jobs:
+            if message_id not in running:
+                running[message_id] = asyncio.create_task(_handle_job(message_id, fields))
+                running[message_id].add_done_callback(lambda _task, job=message_id: running.pop(job))
+    if running:
+        await asyncio.gather(*running.values(), return_exceptions=True)
+
+
+async def find_work(rider_id: uuid.UUID, free_since: float) -> None:
+    """Find orders for a rider who can take one or more."""
+    began, job_age = time.perf_counter(), max(0.0, time.time() - free_since) * 1000
     slots, waiting = await work_for(rider_id)
-    selection = (time.perf_counter() - started) * 1000
+    selection = (time.perf_counter() - began) * 1000
     for order_id in waiting:
         if slots <= 0:
             break
-        watch = Stopwatch(queued_at, trigger_of(None, rider_job=True), rider_job={"rider_job_age": job_age, "order_selection": selection})
+        watch = Stopwatch(free_since, trigger_of(None, rider_job=True), rider_job={"rider_job_age": job_age, "order_selection": selection})
         result = await _dispatch_and_follow_up(order_id, watch)
         slots -= result.rider_id == rider_id
 
 
-async def _handle_job(message_id: str, fields: dict, semaphore: asyncio.Semaphore) -> None:
+async def serve_riders_once() -> int:
+    """Riders who can take another order, beside the queue and many at a time, so that a crowd coming online together
+    holds nobody up. One question answers for all of them, nearly always with no: is any order left waiting?"""
     redis = get_redis()
-    try:
-        await run_job(fields)
-    except Exception:  # Redis or Postgres is away, or the job is malformed: the reconcile loop covers the order
-        log.warning("dispatch job failed: %s", fields, exc_info=True)
-    finally:
-        with contextlib.suppress(Exception):
-            await queue.ack(redis, message_id)
-        semaphore.release()
+    riders = await queue.woken_riders(redis)
+    if not riders:
+        return 0
+    if await anybody_left_waiting():
+        for rider_id, free_since in riders:
+            try:
+                await find_work(uuid.UUID(rider_id), free_since)
+            except (RedisError, OSError):
+                raise
+            except Exception:
+                log.exception("finding work for rider %s failed", rider_id)
+    await timing.count(redis, riders_woken=len(riders))
+    return len(riders)
 
 
-async def consume_loop(stop: asyncio.Event, consumer: str) -> None:
-    redis = get_redis()
-    semaphore = asyncio.Semaphore(settings.worker_concurrency)
-    running: set[asyncio.Task] = set()
+async def beside_the_queue(stop: asyncio.Event, what: str, once: Callable[[], Awaitable[int]]) -> None:
+    """Again at once as long as there is something to do, and ten times a second when there is not."""
     while not stop.is_set():
         try:
-            jobs = await queue.read_jobs(redis, consumer, count=settings.worker_concurrency, block_ms=1000)
+            if not await once():
+                await _sleep(stop, 0.1)
         except Exception as exc:
-            await _trouble(stop, "could not read dispatch jobs", exc)
-            continue
-        for message_id, fields in jobs:
-            await semaphore.acquire()
-            task = asyncio.create_task(_handle_job(message_id, fields, semaphore))
-            running.add(task)
-            task.add_done_callback(running.discard)
-    if running:
-        await asyncio.gather(*running, return_exceptions=True)
+            await _trouble(stop, f"{what} failed", exc)
 
 
 async def reclaim_loop(stop: asyncio.Event, consumer: str) -> None:
@@ -138,23 +209,11 @@ async def reclaim_loop(stop: asyncio.Event, consumer: str) -> None:
         await _sleep(stop, 15)
         try:
             for message_id, fields in await queue.claim_stale(redis, consumer):
-                if "rider_id" in fields:
-                    await queue.wake_rider(redis, fields["rider_id"], "reclaimed")
-                elif "order_id" in fields:
+                if "order_id" in fields:
                     await queue.enqueue(redis, fields["order_id"], "reclaimed")
-                await queue.ack(redis, message_id)
+                await queue.done(redis, job=message_id)
         except Exception as exc:
             await _trouble(stop, "reclaim failed", exc)
-
-
-async def delayed_loop(stop: asyncio.Event) -> None:
-    redis = get_redis()
-    while not stop.is_set():
-        try:
-            await queue.move_due(redis)
-        except Exception as exc:
-            await _trouble(stop, "moving delayed jobs failed", exc)
-        await _sleep(stop, 0.25)
 
 
 async def expire_offers(condition: str, reason: str, params: dict | None = None) -> list:
@@ -175,7 +234,7 @@ async def expire_offers(condition: str, reason: str, params: dict | None = None)
     for row in rows:
         await queue.enqueue(redis, row.order_id, "offer_expired")
         if reason != "rider_offline":
-            await queue.wake_rider(redis, row.rider_id, "offer_expired")
+            await queue.wake_rider(redis, row.rider_id)
         with contextlib.suppress(Exception):
             await publish_rider_event(
                 redis, row.rider_id, {"type": "offer_expired", "offer_id": str(row.id), "order_id": str(row.order_id)}
@@ -225,32 +284,77 @@ async def presence_loop(stop: asyncio.Event) -> None:
         await _sleep(stop, 2)
 
 
-# Quiet for longer than its retry delay (engine.retry_delay), so an order that merely waits for its retry is left alone.
-FORGOTTEN = text(
+# READY orders that nobody has or is being asked about, and that nobody has searched for lately: never, 2 s after they
+# became READY; or not for longer than any retry delay (engine.retry_delay).
+OVERDUE = text(
     """
-    SELECT o.id FROM orders o
+    SELECT o.id::text AS id, o.dispatch_attempts > 0 AS searched FROM orders o
     WHERE o.status = 'READY' AND o.rider_id IS NULL
       AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING')
-      AND coalesce(o.last_dispatch_at, o.ready_at) < clock_timestamp()
-          - make_interval(secs => :quiet + least(extract(epoch FROM clock_timestamp() - o.ready_at) / 30, 120))
+      AND CASE WHEN o.dispatch_attempts = 0 THEN o.ready_at < clock_timestamp() - make_interval(secs => :unsearched)
+          ELSE coalesce(o.last_dispatch_at, o.ready_at) < clock_timestamp()
+               - make_interval(secs => :quiet + least(extract(epoch FROM clock_timestamp() - o.ready_at) / 30, 120)) END
     ORDER BY o.ready_at
-    LIMIT 500
+    LIMIT 5000
     """
 )
+
+
+async def _overdue() -> dict[str, bool]:
+    """order -> has anybody ever searched for it?"""
+    async with worker_read_session_factory()() as session:
+        found = await session.execute(OVERDUE, {"unsearched": LOST_AFTER_SECONDS, "quiet": settings.dispatch_retry_max_seconds + 5})
+        return {row.id: row.searched for row in found}
+
+
+async def recover_once() -> int:
+    """Queue the orders again that got lost: READY was saved in Postgres, but Redis was away when the job should have gone
+    onto the queue, or lost its data, or the worker who had the job died. So the READY row itself is the record that
+    cannot get lost, and the queue is only the quick way to a worker.
+
+    Overdue is not lost: in a long queue each order still has its job, and when riders are short its retry. Those are
+    left alone. Queueing them again would make a busy evening worse."""
+    redis = get_redis()
+    await queue.drop_abandoned(redis)
+    overdue = await _overdue()
+    if missing := overdue.keys() - await queue.planned(redis, list(overdue)):
+        # A search may have ended between the two questions, so the first one is asked again: who is left was lost.
+        missing &= (await _overdue()).keys()
+    lost = {order_id: searched for order_id, searched in overdue.items() if order_id in missing}
+    for order_id, searched in lost.items():
+        if searched:  # it is a retry, so it must not stand in front of new orders
+            await queue.schedule(redis, order_id, 0)
+        else:
+            await queue.enqueue(redis, order_id, "reconcile")
+    if lost:
+        log.warning("orders without a job: queued again", extra={"data": {"count": len(lost), "first": next(iter(lost))}})
+        await timing.count(redis, lost_orders_found=len(lost))
+    return len(lost)
+
+
+async def recover_loop(stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        await _sleep(stop, 1)
+        try:
+            if await queue.take_turn(get_redis(), "recover", 0.9):
+                await recover_once()
+        except Exception as exc:
+            await _trouble(stop, "looking for lost orders failed", exc)
 
 
 RECONCILED_AT = "reconcile:at"
 
 
 async def reconcile_once() -> int:
+    """Bring everything back in line with Postgres. Returns how many orders had lost their job."""
     await cancel_unpaid()
+    lost = await recover_once()
     redis = get_redis()
     started = time.time()
     # Everything that changed since the last good run, finished orders included, however long Redis was away.
     # A minute of overlap covers changes that were being committed at the time.
     since = datetime.fromtimestamp(float(await redis.get(RECONCILED_AT) or started - 600) - 60, UTC)
     async with worker_session_factory()() as session:
-        forgotten = (await session.scalars(FORGOTTEN, {"quiet": settings.dispatch_retry_max_seconds + 5})).all()
         current = (
             await session.execute(
                 select(Order.id, Order.rider_id, Order.status, Order.version).where(
@@ -258,12 +362,10 @@ async def reconcile_once() -> int:
                 )
             )
         ).all()
-    for order_id in forgotten:
-        await queue.enqueue(redis, order_id, "reconcile")
     if current:
         await _repair_caches(current)
     await redis.set(RECONCILED_AT, started)
-    return len(forgotten)
+    return lost
 
 
 async def _repair_caches(current: Sequence[Row]) -> None:
@@ -302,7 +404,10 @@ async def _trouble(stop: asyncio.Event, what: str, exc: Exception) -> None:
     """A loop never ends because something around it is away, not even at the very start: say so, wait a moment, go on."""
     away = isinstance(exc, (RedisError, OSError))  # expected during an outage: one line is enough
     log.warning("%s: %s: %s", what, type(exc).__name__, exc, exc_info=None if away else exc)
-    await _sleep(stop, 1)
+    # Whoever ran into a timeout has waited for seconds already. Most of all after this process stood still for a while (a
+    # paused container, a sleeping machine): its connections are dead then, and everything on the queue is late as it is.
+    if not isinstance(exc, (RedisTimeoutError, TimeoutError)):
+        await _sleep(stop, 1)
 
 
 async def _sleep(stop: asyncio.Event, seconds: float) -> None:
@@ -315,11 +420,13 @@ async def run_worker(stop: asyncio.Event) -> None:
     log.info("dispatch worker started", extra={"data": {"consumer": consumer, "t": time.time()}})
     loops = [
         consume_loop(stop, consumer),
-        reclaim_loop(stop, consumer),
-        delayed_loop(stop),
+        beside_the_queue(stop, "finding work for free riders", serve_riders_once),
+        beside_the_queue(stop, "retrying waiting orders", retry_once),
         expiry_loop(stop),
         presence_loop(stop),
+        recover_loop(stop),
         reconcile_loop(stop),
+        reclaim_loop(stop, consumer),
     ]
     await asyncio.gather(*loops)
     log.info("dispatch worker stopped")

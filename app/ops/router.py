@@ -125,7 +125,10 @@ async def delays(
 async def dispatch_speed(_: Principal = Depends(admin_only), session: AsyncSession = Depends(get_read_session)) -> dict:
     """First offers of the last thousand orders, in milliseconds, explained in app/dispatch/timing.py: the stage with the
     largest p95 is where to look first. ready_to_assigned_ms covers every order a rider took in the last 24 hours,
-    however long it waited, from the food being ready to a rider accepting it."""
+    however long it waited, from the food being ready to a rider accepting it: the time riders take to answer is in it.
+
+    today counts the work. About one search per order is what it should be; many more mean that workers get in each
+    other's way. queue says what waits right now, and for how long: if oldest_queued_seconds grows, add a worker."""
     redis = get_redis()
     waits = (
         select(func.extract("epoch", Order.assigned_at - Order.ready_at).label("seconds"))
@@ -134,17 +137,10 @@ async def dispatch_speed(_: Principal = Depends(admin_only), session: AsyncSessi
         .limit(5000)
         .subquery()
     )
-    count, p50, p95, longest = (
-        await session.execute(
-            select(
-                func.count(),
-                func.percentile_cont(0.5).within_group(waits.c.seconds),
-                func.percentile_cont(0.95).within_group(waits.c.seconds),
-                func.max(waits.c.seconds),
-            )
-        )
-    ).one()
-    assigned = {"orders": count, **({"p50": round(p50 * 1000), "p95": round(p95 * 1000), "max": round(float(longest) * 1000)} if count else {})}
+    shares = {f"p{round(share * 100)}": func.percentile_cont(share).within_group(waits.c.seconds) for share in (0.5, 0.95, 0.99)}
+    columns = {"orders": func.count(), **shares, "max": func.max(waits.c.seconds)}
+    row = (await session.execute(select(*(column.label(name) for name, column in columns.items())))).one()._mapping
+    assigned = {name: row[name] if name == "orders" else round(float(row[name]) * 1000) for name in columns if row[name] is not None}
     return {**await timing.summary(redis), "ready_to_assigned_ms": assigned, "queue": await queue.stats(redis)}
 
 

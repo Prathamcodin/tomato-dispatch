@@ -195,7 +195,7 @@ async def accept_offer(session: AsyncSession, rider_id: uuid.UUID, offer_id: uui
         reason = redispatch_reason or "offer_closed"
         await run_after_commit(
             "late accept",
-            [lambda: queue.enqueue(redis, order.id, reason), lambda: queue.wake_rider(redis, rider_id, reason)],
+            [lambda: queue.enqueue(redis, order.id, reason), lambda: queue.wake_rider(redis, rider_id)],
         )
         raise error
 
@@ -241,7 +241,7 @@ async def decline_offer(session: AsyncSession, rider_id: uuid.UUID, offer_id: uu
         data = {"offer_id": str(offer_id)} | ({"reason": "answered_after_deadline"} if late else {})
         session.add(OrderEvent(order_id=order_id, type=event, actor_role="rider", actor_id=rider_id, data=data))
     await run_after_commit(
-        "decline", [lambda: queue.enqueue(redis, order_id, reason), lambda: queue.wake_rider(redis, rider_id, reason)]
+        "decline", [lambda: queue.enqueue(redis, order_id, reason), lambda: queue.wake_rider(redis, rider_id)]
     )
     if late is not None:
         raise late

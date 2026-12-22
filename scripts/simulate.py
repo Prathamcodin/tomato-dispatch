@@ -24,7 +24,8 @@ The report shows the state at the end of --duration apart from the state after t
 --strict forgives nothing. On top of all that:
   - every order was created and paid before the time was up
   - every order without a rider at the end has a reason: somebody is deciding about it, or nobody in reach is free
-  - an order that finds a free rider at once gets its first offer within a second (95 of 100), by the server's own clock
+  - an order that finds a free rider at once gets its first offer within half a second (95 of 100), or at least within a
+    second (99 of 100), by the server's own clock
   - every live stream opened, and every customer who was followed saw the rider move and the ETA change
 
 --listen makes the riders follow their live feed instead of asking for offers again and again.
@@ -54,7 +55,7 @@ from app.dispatch.route import plan_route  # noqa: E402
 # The server's rule, for judging whether an order waited for a good reason. (How far a rider may be, it says itself.)
 ASK_AGAIN_AFTER_SECONDS = 60
 LAST_ORDER_SECONDS_BEFORE_THE_END = 3.0  # --strict: a slightly higher rate, and time to create and pay the last one
-FIRST_OFFER_WITHIN_SECONDS = 1.0  # --strict: 95 of 100 orders for which somebody was free
+FIRST_OFFER_WITHIN = {"p95": 0.5, "p99": 1.0}  # --strict: seconds from READY, for orders for which somebody was free
 
 
 # How a rider may lose an accept: everything else is an error.
@@ -87,7 +88,7 @@ class Outcome:
     # for --strict
     created_in_time: int | None = None  # before the time was up
     paid_in_time: int | None = None
-    first_offer_p95: float | None = None  # seconds from READY, for orders that found somebody at once
+    first_offer: dict | None = None  # p50, p95, p99 and max in seconds from READY, for orders that found somebody at once
     unexplained: list = field(default_factory=list)  # orders without a rider at the end, and no reason why
     explained: int = 0
     streams: int = 0  # orders followed live
@@ -106,8 +107,9 @@ def _strictly(o: Outcome) -> list[str]:
         found.append(f"{len(o.unexplained)} orders have no rider although somebody was free, first: {o.unexplained[0]}")
     if o.assigned + o.explained + len(o.unexplained) < o.expected:
         found.append(f"{o.expected - o.assigned} orders have no rider at the end, and only {o.explained} of them a known reason")
-    if o.first_offer_p95 is None or o.first_offer_p95 > FIRST_OFFER_WITHIN_SECONDS:
-        found.append(f"first offers were too slow: p95 {o.first_offer_p95} s, allowed {FIRST_OFFER_WITHIN_SECONDS} s")
+    for share, allowed in FIRST_OFFER_WITHIN.items():
+        if o.first_offer is None or o.first_offer[share] > allowed:
+            found.append(f"first offers were too slow: {share} {o.first_offer and o.first_offer[share]} s, allowed {allowed} s")
     if not o.streams or o.streams_opened != o.streams or o.streams_without_updates:
         found.append(f"live tracking: {o.streams_opened} of {o.streams} streams opened, {o.streams_without_updates} never showed a moving rider with an ETA")
     if o.client_only:
@@ -141,11 +143,12 @@ def problems(o: Outcome, strict: bool = False) -> list[str]:
 
 
 def spread_ms(values: list[float]) -> dict[str, float] | None:
-    """p50, p95 and max, as app/dispatch/timing.spread computes them."""
+    """p50, p95, p99 and max, as app/dispatch/timing.spread computes them."""
     if not values:
         return None
     values = sorted(values)
-    return {"p50": round(values[len(values) // 2], 1), "p95": round(values[min(len(values) - 1, int(len(values) * 0.95))], 1), "max": round(values[-1], 1)}
+    p95, p99 = (values[min(len(values) - 1, int(len(values) * share))] for share in (0.95, 0.99))
+    return {"p50": round(values[len(values) // 2], 1), "p95": round(p95, 1), "p99": round(p99, 1), "max": round(values[-1], 1)}
 
 
 def _write_json(path: str, data: dict) -> None:
@@ -549,8 +552,10 @@ class Sim:
             "all_first_offers_ms": spread_ms([row["first_offer_s"] * 1000 for row in firsts]),
             "ready_to_assigned_ms": spread_ms([seconds * 1000 for seconds in s.assigned_after]),
         }
-        server_p95 = (speed.get("ready_to_first_offer_ms") or {}).get("p95")
-        first_offer_p95 = server_p95 / 1000 if server_p95 is not None else (client["ready_to_first_offer_ms"] or {}).get("p95", 0) / 1000 or None
+        # Judged by our own orders. The server's numbers cover its last thousand first offers, so on a server that others
+        # use too (or that ran something else before) they include orders that are not ours.
+        own = client["ready_to_first_offer_ms"]
+        first_offer = {share: ms / 1000 for share, ms in own.items()} if own else None
 
         assigned = sum(1 for v in server_assignment.values() if v)
         found = problems(Outcome(
@@ -559,7 +564,7 @@ class Sim:
             double=len(double), mismatched=len(mismatched), over_capacity=len(over), errors=dict(s.errors), crashed=s.crashed,
             server_invariants=server_inv, waiting_checks=s.waiting_checks, needless_waits=len(s.needless_waits),
             client_only=self.a.client_only,
-            created_in_time=self.at_the_end_of_duration["created"], paid_in_time=self.at_the_end_of_duration["paid"], first_offer_p95=first_offer_p95,
+            created_in_time=self.at_the_end_of_duration["created"], paid_in_time=self.at_the_end_of_duration["paid"], first_offer=first_offer,
             unexplained=self.unexplained, explained=len(self.reasons), streams=len(s.streams), streams_opened=sum(x["opened"] for x in s.streams.values()),
             streams_without_updates=sum(x["last_status"] == "DELIVERED" and not x["moves_with_eta"] for x in s.streams.values()),
         ), self.a.strict)
@@ -572,7 +577,8 @@ class Sim:
             f"after_{self.a.duration:.0f}_seconds": self.at_the_end_of_duration,
             "after_the_extra_time": {"created": s.created, "paid": s.paid, "ready": s.ready, "assigned": assigned, "picked_up": s.picked, "delivered": s.delivered},
             "accepts": {"won": s.accepts_won, "rejected_by_code": dict(s.accepts_lost), "offers_ignored_on_purpose": s.offers_ignored},
-            # The same numbers by the same names, as the server measured them (GET /api/ops/dispatch) and as we saw them.
+            # The same numbers by the same names: for our orders, as we saw them (--strict judges these), and for the
+            # server's last thousand first offers, whoever ordered (GET /api/ops/dispatch).
             "dispatch_ms": {"server": speed or None, "client": client},
             "without_a_rider_at_the_end": {"explained": self.reasons, "unexplained": self.unexplained},
             "bonus": {"batched_orders": sum(row["batched"] for row in rows), "orders_by_surge_level": dict(Counter(row["surge"] for row in rows if row["surge"]))},

@@ -52,6 +52,7 @@ def order_state(order: Order) -> dict[str, Any]:
         "dropoff_lat": order.dropoff_lat,
         "dropoff_lng": order.dropoff_lng,
         "prep_minutes": order.prep_minutes,
+        "fleet": order.fleet,
         "created_at": to_epoch(order.created_at),
         "accepted_at": to_epoch(order.accepted_at),
         "ready_at": to_epoch(order.ready_at),
