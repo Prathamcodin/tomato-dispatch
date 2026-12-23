@@ -32,7 +32,7 @@ from app.core.redis import get_redis  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base  # noqa: E402
 
-TABLES = "payment_events, idempotency_keys, order_events, offers, orders, riders, restaurants, customers, users"
+TABLES = "refresh_tokens, payment_events, idempotency_keys, order_events, offers, orders, riders, restaurants, customers, users"
 
 
 @pytest.fixture(scope="session", autouse=True)

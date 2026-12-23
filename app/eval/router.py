@@ -20,12 +20,16 @@ from app.core.db import get_session
 from app.core.geo import random_point_near
 from app.core.ratelimit import rate_limit
 from app.core.redis import get_redis
-from app.core.security import create_token
+from app.core.security import create_token as sign_token
 from app.models import Customer, Restaurant, Rider, User
 from app.riders.locations import place_at_start
 from app.schemas import ActorsIn, ActorsOut
 
 router = APIRouter(prefix="/api/eval", tags=["Eval (test hook)"])
+
+
+def create_token(user_id: uuid.UUID, role: str) -> str:
+    return sign_token(user_id, role, settings.eval_token_ttl_seconds)
 
 
 @router.post("/actors", response_model=ActorsOut, summary="Create riders, restaurants and customers near a point")

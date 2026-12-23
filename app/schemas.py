@@ -103,8 +103,14 @@ class LoginIn(BaseModel):
 class TokenOut(BaseModel):
     access_token: str
     token_type: str = "bearer"
+    expires_in: int  # seconds; renew before that with POST /api/auth/refresh
+    refresh_token: str
     user_id: str
     role: str
+
+
+class RefreshIn(BaseModel):
+    refresh_token: str = Field(min_length=20, max_length=200)
 
 
 class MeOut(BaseModel):

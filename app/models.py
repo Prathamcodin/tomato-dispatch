@@ -66,6 +66,18 @@ class User(Base):
     __table_args__ = (CheckConstraint(_one_of("role", ROLES), name="ck_users_role"),)
 
 
+class RefreshToken(Base):
+    """One per login and renewal. Only the hash: see app/auth/sessions.py."""
+
+    __tablename__ = "refresh_tokens"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    family: Mapped[uuid.UUID] = mapped_column(index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class Restaurant(Base):
     __tablename__ = "restaurants"
 

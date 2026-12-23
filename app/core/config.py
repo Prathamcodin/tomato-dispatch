@@ -42,7 +42,10 @@ class Settings(BaseSettings):
 
     # Auth
     jwt_secret: str = ""
-    jwt_ttl_seconds: int = 7 * 24 * 3600
+    # A login lasts half a day, and is renewed with its refresh token (app/auth/sessions.py) without a password for a month.
+    jwt_ttl_seconds: int = 12 * 3600
+    refresh_ttl_days: int = 30
+    eval_token_ttl_seconds: int = 7 * 24 * 3600  # the test hook hands out no refresh tokens
     admin_email: str | None = None
     admin_password: str | None = None
 
@@ -88,6 +91,15 @@ class Settings(BaseSettings):
     # enough), and from everybody together. Above either, the plain answer built from the same data is given instead.
     support_ai_per_address_per_minute: int = 30
     support_ai_per_minute: int = 600
+
+    # Watching over it (app/watch.py, docs/RUNBOOK.md); empty means off
+    metrics_token: str = ""  # lets Prometheus read GET /metrics; admins always can
+    alert_url: str = ""  # where problems are sent: an ntfy.sh topic, or a Slack or Discord webhook
+    heartbeat_url: str = ""  # called while all is well: whoever is called notices when the whole server is gone
+    watch_api_url: str = "http://localhost:8000"
+    backup_dir: str = ""  # where deploy/backup.sh writes
+    backup_max_age_hours: float = 3.0
+    backup_upload_url: str = ""
 
     # Rate limiting
     rate_limit_enabled: bool = True

@@ -97,11 +97,11 @@ def _decode(token: str, secret: str) -> tuple[Principal, float]:
     return Principal(id=user_id, role=role), float(data["exp"])
 
 
-_bearer = HTTPBearer(auto_error=False, description="JWT from /api/auth/login or /api/eval/actors")
+bearer = HTTPBearer(auto_error=False, description="JWT from /api/auth/login or /api/eval/actors")
 
 
 async def current_principal(
-    creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    creds: HTTPAuthorizationCredentials | None = Depends(bearer),
 ) -> Principal:
     if creds is None or not creds.credentials:
         raise Unauthorized("Missing bearer token", code="AUTH_REQUIRED")
@@ -110,7 +110,7 @@ async def current_principal(
 
 async def current_principal_stream(
     request: Request,
-    creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    creds: HTTPAuthorizationCredentials | None = Depends(bearer),
 ) -> Principal:
     """For SSE endpoints: browsers' EventSource cannot send headers, so ?token= is accepted too."""
     token = creds.credentials if creds else None
