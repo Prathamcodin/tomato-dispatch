@@ -315,6 +315,20 @@ async def test_a_worker_that_dies_with_its_jobs_loses_no_order(client):
     assert await searches_per_order() == [1, 1, 1]
 
 
+async def test_the_name_of_a_worker_that_is_gone_is_forgotten_but_not_with_a_job_in_its_hands(client):
+    """Every restart brings a new name, and nobody else would ever take the old ones off the list."""
+    redis = get_redis()
+    await queue.ensure_group(redis)
+    await queue.read_jobs(redis, "gone", count=1, block_ms=1)
+    await queue.enqueue(redis, uuid.uuid4(), "ready")
+    assert len(await queue.read_jobs(redis, "gone with a job", count=1)) == 1
+    await asyncio.sleep(1)
+    await queue.read_jobs(redis, "alive", count=1, block_ms=1)
+    await queue.forget_gone_workers(redis, idle_ms=900)
+    left = await redis.xinfo_consumers(keys.DISPATCH_STREAM, keys.DISPATCH_GROUP)
+    assert {worker["name"] for worker in left} == {"gone with a job", "alive"}
+
+
 async def test_jobs_wait_for_a_worker_to_come_back(client):
     a = await actors(client, riders=6)
     await everybody_online(client, a)
@@ -334,20 +348,24 @@ async def test_a_worker_that_stood_still_loses_nothing_and_goes_on_at_once(clien
     a = await actors(client, riders=3)
     await everybody_online(client, a)
     orders = await orders_at_once(client, a, 2)
-    read_jobs, never_heard_of = queue.read_jobs, []
+    read_jobs, never_heard_of, at = queue.read_jobs, [], {}
 
     async def standing_still(*args: object, **more: object) -> list:
+        if never_heard_of:
+            at.setdefault("asked again", time.perf_counter())
         jobs = await read_jobs(*args, **more)
         if jobs and not never_heard_of:
             never_heard_of.extend(jobs)
+            at["broke off"] = time.perf_counter()
             raise RedisTimeoutError("Timeout reading from redis:6379")
         return jobs
 
     monkeypatch.setattr(queue, "read_jobs", standing_still)
     async with workers(1):
-        assert await seconds_until_offered(orders, within=5) < 1
+        await seconds_until_offered(orders, within=5)
         later = await ready_order(client, a["customers"][0], a["restaurants"][0])
-        assert await seconds_until_offered([later], within=5) < 1
+        await seconds_until_offered([later], within=5)
+    assert at["asked again"] - at["broke off"] < 0.5
     assert len(never_heard_of) == 2 and await searches_per_order() == [1, 1, 1]
     assert (await get_redis().xpending(keys.DISPATCH_STREAM, keys.DISPATCH_GROUP))["pending"] == 0
 

@@ -120,6 +120,13 @@ async def claim_stale(redis: Redis, consumer: str, min_idle_ms: int = 60_000, co
     return [(message_id, fields) for message_id, fields in messages if fields]
 
 
+async def forget_gone_workers(redis: Redis, idle_ms: int = 3_600_000) -> None:
+    """A worker that restarts comes back under a new name. The old one goes after an hour, once its jobs are taken over."""
+    for worker in await redis.xinfo_consumers(keys.DISPATCH_STREAM, keys.DISPATCH_GROUP):
+        if worker["idle"] > idle_ms and not worker["pending"]:
+            await redis.xgroup_delconsumer(keys.DISPATCH_STREAM, keys.DISPATCH_GROUP, worker["name"])
+
+
 # ---------- beside the queue: riders
 
 

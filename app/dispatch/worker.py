@@ -8,7 +8,7 @@
   recover     safety net 1, every second, one worker at a time: a READY order that nobody has and nobody is going to
               look at was lost on the way (Redis was away, a worker died), and is queued again
   reconcile   safety net 2, every five seconds, one worker at a time: cached order states that are lost or out of date
-              are repaired, and orders nobody paid for are cancelled
+              are repaired, orders nobody paid for are cancelled, and once an hour what nobody needs any more is deleted
   reclaim     take over jobs a dead worker read but never acknowledged
 
 Run it as its own process (python -m app.worker) or inside the API process (WORKER_MODE=embedded).
@@ -29,6 +29,7 @@ from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import Row, or_, select, text
 
+from app.auth import sessions
 from app.core import keys
 from app.core.config import settings
 from app.core.db import worker_read_session_factory, worker_session_factory
@@ -212,6 +213,7 @@ async def reclaim_loop(stop: asyncio.Event, consumer: str) -> None:
                 if "order_id" in fields:
                     await queue.enqueue(redis, fields["order_id"], "reclaimed")
                 await queue.done(redis, job=message_id)
+            await queue.forget_gone_workers(redis)
         except Exception as exc:
             await _trouble(stop, "reclaim failed", exc)
 
@@ -396,6 +398,9 @@ async def reconcile_loop(stop: asyncio.Event) -> None:
         try:
             if await queue.take_turn(get_redis(), "reconcile", 4.5):
                 await reconcile_once()
+            if await queue.take_turn(get_redis(), "housekeeping", 3600):
+                async with worker_session_factory()() as session:
+                    await sessions.forget_old(session)
         except Exception as exc:
             await _trouble(stop, "reconcile failed", exc)
 
