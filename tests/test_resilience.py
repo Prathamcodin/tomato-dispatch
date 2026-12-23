@@ -16,6 +16,7 @@ import httpx
 import pytest
 from sqlalchemy import text
 
+from app.core import db
 from app.core import redis as redis_module
 from app.core.config import settings
 from app.core.db import close_db, get_engine, init_db, session_factory
@@ -170,6 +171,46 @@ async def test_orders_that_became_ready_while_redis_was_away_are_offered_once_it
             assert list(await s.scalars(text("SELECT dispatch_attempts FROM orders"))) == [1] * 4
 
 
+@pytest.fixture
+async def one_connection():
+    """A pool with a single connection in it, like the app's."""
+    engine = db._create_engine(1, "tomato-test", None)
+    yield engine
+    await engine.dispose()
+
+
+async def test_whoever_waits_longest_gets_the_next_database_connection(one_connection):
+    """And not somebody who asks in the moment it comes back. Some requests were overtaken for 10 seconds, and then told
+    that we are busy."""
+    served = []
+
+    async def ask(name: str) -> None:
+        async with one_connection.connect():
+            served.append(name)
+
+    async with one_connection.connect():
+        waiting = []
+        for name in ("first", "second"):
+            waiting.append(asyncio.create_task(ask(name)))
+            await asyncio.sleep(0.01)
+    await ask("newcomer")  # before anybody else has had time to do anything
+    await asyncio.gather(*waiting)
+    assert served == ["first", "second", "newcomer"]
+
+
+async def test_no_database_connection_is_lost_when_somebody_gives_up_waiting():
+    line = db.FirstComeFirstServed(1)
+    gone, in_that_moment, patient = [asyncio.create_task(line.get()) for _ in range(3)]
+    await asyncio.sleep(0)
+    gone.cancel()
+    line.put_nowait("the connection")
+    in_that_moment.cancel()  # it was handed the connection, and has not even woken up
+    assert await asyncio.wait_for(patient, 1) == "the connection"
+    assert gone.cancelled() and in_that_moment.cancelled()
+    line.put_nowait("the connection")
+    assert line.qsize() == 1 and await line.get() == "the connection"
+
+
 async def test_when_every_database_connection_is_busy_the_answer_is_a_503(client, monkeypatch):
     for name, value in {"db_pool_size": 1, "db_pool_timeout_seconds": 0.2}.items():
         monkeypatch.setattr(settings, name, value)
@@ -181,6 +222,8 @@ async def test_when_every_database_connection_is_busy_the_answer_is_a_503(client
         for path, who in (("/api/orders", a["customers"][0]), (f"/api/riders/{a['riders'][0]['id']}/stream", a["riders"][0])):
             busy = await client.get(path, headers=auth(who))
             assert busy.status_code == 503 and busy.json()["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
+        # Busy is not broken: a load balancer would take us out, and send our customers to the next busy server.
+        assert (await client.get("/readyz")).status_code == 200
     assert (await client.get("/api/orders", headers=auth(a["customers"][0]))).status_code == 200
 
 

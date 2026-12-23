@@ -389,17 +389,18 @@ async def test_many_orders_many_riders_three_workers_no_double_assignment(client
             await asyncio.sleep(0.25)
 
     bots = [asyncio.create_task(rider_bot(r)) for r in riders]
-    orders = await asyncio.gather(*[ready_order(client, random.choice(custs), random.choice(rests)) for _ in range(30)])
-
-    deadline = time.time() + 40
-    while time.time() < deadline:
-        async with session_factory()() as s:
-            assigned = await s.scalar(select(func.count()).select_from(Order).where(Order.rider_id.is_not(None)))
-        if assigned >= min(len(orders), len(riders) * 2):
-            break
-        await asyncio.sleep(0.2)
-    stop.set()
-    await asyncio.gather(*bots, *workers, return_exceptions=True)
+    try:
+        orders = await asyncio.gather(*[ready_order(client, random.choice(custs), random.choice(rests)) for _ in range(30)])
+        deadline = time.time() + 40
+        while time.time() < deadline:
+            async with session_factory()() as s:
+                assigned = await s.scalar(select(func.count()).select_from(Order).where(Order.rider_id.is_not(None)))
+            if assigned >= min(len(orders), len(riders) * 2):
+                break
+            await asyncio.sleep(0.2)
+    finally:  # also when something above went wrong: they would run on for ever
+        stop.set()
+        await asyncio.gather(*bots, *workers, return_exceptions=True)
 
     assert all(len(set(rs)) == 1 and len(rs) == 1 for rs in accepted.values()), "an order was accepted twice"
     async with session_factory()() as s:
