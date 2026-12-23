@@ -27,7 +27,7 @@ from app.schemas import (
     PingOut,
     RiderStatusOut,
 )
-from app.tracking.hub import ALIVE_EVERY_SECONDS, CLOSED, hub, sse_event
+from app.tracking.hub import ALIVE_EVERY_SECONDS, hub, sse_event
 from app.tracking.state import get_rider_location, public_rider
 
 router = APIRouter(prefix="/api/riders", tags=["Riders"])
@@ -164,7 +164,7 @@ async def rider_stream(
 ) -> StreamingResponse:
     """Starts with the offers open right now, then everything that happens to this rider (`type`: offer |
     offer_expired | offer_withdrawn | assigned | order_cancelled | order_taken_back). A sixth stream of the same
-    rider closes the oldest, whose last event is `closed`."""
+    rider closes the oldest, whose last event is `closed`; with the reason `restarting`, open it again in a moment."""
     ensure_self(principal, rider_id)
     if await session.get(Rider, rider_id) is None:
         raise NotFound("Rider not found", code="RIDER_NOT_FOUND")
@@ -191,7 +191,7 @@ async def rider_stream(
                     yield ": keep-alive\n\n"
                     continue
                 if data is None:
-                    yield CLOSED
+                    yield hub.last_event
                     return
                 yield sse_event(data, event_id=f"{int(time.time() * 1000)}")
         finally:

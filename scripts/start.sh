@@ -6,12 +6,14 @@
 # would mean late offers; this way the operating system gives it its share of the CPU whatever the API is doing.
 # WORKER_MODE=embedded puts it back inside the API (one process less, about 100 MB), "off" or "separate" leaves it out.
 set -e
-alembic upgrade head
+# Going back to an older version: the database is ahead of it, which is fine, but alembic would refuse to start.
+if [ "$SKIP_MIGRATIONS" != true ]; then alembic upgrade head; fi
 
-if [ -z "$WEB_CONCURRENCY" ]; then # one API process per CPU we may use, at most two
+if [ -z "$WEB_CONCURRENCY" ]; then # one API process per CPU we may use, at most four: about 130 MB and 10 connections each
   read -r quota period < /sys/fs/cgroup/cpu.max 2> /dev/null || quota=max
   if [ "$quota" = max ]; then cpus=$(nproc); else cpus=$(((quota + period / 2) / period)); fi
-  if [ "$cpus" -ge 2 ]; then WEB_CONCURRENCY=2; else WEB_CONCURRENCY=1; fi
+  if [ "$cpus" -gt 4 ]; then cpus=4; elif [ "$cpus" -lt 1 ]; then cpus=1; fi
+  WEB_CONCURRENCY=$cpus
 fi
 
 worker=
@@ -40,9 +42,9 @@ nice -n "${API_NICE:-5}" uvicorn app.main:app \
   --timeout-keep-alive 75 &
 api=$!
 
-stop() {
+stop() { # both finish what they are doing: once this script ends, everything else in the container is killed
   kill -TERM "$api" $worker 2> /dev/null || true
-  wait "$api" || true
+  wait "$api" $worker || true
   exit 0
 }
 trap stop TERM INT

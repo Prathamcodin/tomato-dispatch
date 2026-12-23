@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import signal
 import time
 import uuid
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ from app.dispatch.worker import presence_once
 from app.orders import service
 from app.riders import locations
 from app.tracking.eta import compute_eta
-from app.tracking.hub import RealtimeHub, hub
+from app.tracking.hub import RealtimeHub, hub, streams_end_when_told_to_stop
 from app.tracking.state import get_rider_location
 from tests.helpers import actors, auth, give, pay, ping, place, put_restaurant_at, ready_order, set_status
 
@@ -316,3 +317,25 @@ async def test_a_rider_riding_slowly_through_town_is_not_standing_still(client, 
     moved = {rider: float(await redis.hget(keys.rider_location(rider), "moved_at")) for rider in (riding, standing)}
     assert clock[0] - moved[riding] < 10
     assert clock[0] - moved[standing] > 170
+
+
+async def test_streams_end_by_themselves_when_the_server_is_told_to_stop(client):
+    """uvicorn waits for open requests before it stops, so a stream that never ends would hold up every update."""
+    a = await actors(client, riders=1)
+    order = await place(client, a["customers"][0], a["restaurants"][0])
+    paths = ((f"/api/orders/{order['id']}/track", a["customers"][0]), (f"/api/riders/{a['riders'][0]['id']}/stream", a["riders"][0]))
+    streams = [asyncio.create_task(client.get(path, headers=auth(who))) for path, who in paths]
+    await until(lambda: hub.connections == 2)
+    told = []
+    before = signal.signal(signal.SIGTERM, lambda *_: told.append("uvicorn"))  # stands in for uvicorn's own handler
+    try:
+        with streams_end_when_told_to_stop():
+            signal.raise_signal(signal.SIGTERM)
+            for stream in await asyncio.wait_for(asyncio.gather(*streams), timeout=2):
+                last = events_of(stream.text)[-1]
+                assert last["type"] == "closed" and last["reason"] == "restarting"
+            late = await asyncio.wait_for(client.get(paths[0][0], headers=auth(paths[0][1])), timeout=2)
+            assert events_of(late.text)[-1]["reason"] == "restarting"
+        assert told == ["uvicorn"] and hub.connections == 0
+    finally:
+        signal.signal(signal.SIGTERM, before)

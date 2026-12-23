@@ -43,6 +43,7 @@ import sys
 import time
 import uuid
 from collections import Counter, defaultdict
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -186,6 +187,7 @@ class Stats:
     waiting_checks: int = 0
     crashed: list = field(default_factory=list)
     streams: dict = field(default_factory=dict)  # order -> what its customer saw
+    streams_opened_again: int = 0  # after the server said that it restarts
 
 
 class Sim:
@@ -280,15 +282,29 @@ class Sim:
         if self.expect(r, "offers"):
             await self.answer(rider, jobs, r.json()["offers"])
 
+    async def events(self, path: str, person: dict) -> AsyncIterator[dict]:
+        """A live stream, followed like a browser does: when the server says that it restarts, open it again."""
+        event: dict = {"reason": "restarting"}
+        while event.get("reason") == "restarting" and not self.stop.is_set():
+            event = {}
+            async with self.c.stream("GET", path, headers=self.h(person), timeout=None) as r:
+                if r.status_code != 200:
+                    self.s.errors[f"stream:{r.status_code}"] += 1
+                async for line in r.aiter_lines():
+                    if self.stop.is_set():
+                        return
+                    if line.startswith("data: "):
+                        event = json.loads(line[6:])
+                        yield event
+            if event.get("reason") == "restarting":
+                self.s.streams_opened_again += 1
+                await asyncio.sleep(1)
+
     async def listen(self, rider: dict, jobs: list[dict]) -> None:
         """The rider's live feed: offers arrive the moment they are made, and nobody has to ask."""
-        async with self.c.stream("GET", f"/api/riders/{rider['id']}/stream", headers=self.h(rider), timeout=None) as r:
-            if r.status_code != 200:
-                self.s.errors[f"feed:{r.status_code}"] += 1
-            async for line in r.aiter_lines():
-                if line.startswith("data: "):
-                    event = json.loads(line[6:])
-                    await self.answer(rider, jobs, event["offers"] if event["type"] == "connected" else [event] if event["type"] == "offer" else [])
+        async with contextlib.aclosing(self.events(f"/api/riders/{rider['id']}/stream", rider)) as events:
+            async for event in events:
+                await self.answer(rider, jobs, event["offers"] if event["type"] == "connected" else [event] if event["type"] == "offer" else [])
 
     async def answer(self, rider: dict, jobs: list[dict], offers: list[dict]) -> None:
         for offer in offers:
@@ -455,19 +471,15 @@ class Sim:
     async def watch(self, order_id: str, customer: dict) -> None:
         seen = self.s.streams[order_id] = {"opened": False, "moves_with_eta": 0, "last_status": None}
         try:
-            async with self.c.stream("GET", f"/api/orders/{order_id}/track", headers=self.h(customer), timeout=None) as r:
-                async for line in r.aiter_lines():
-                    if self.stop.is_set():
+            async with contextlib.aclosing(self.events(f"/api/orders/{order_id}/track", customer)) as events:
+                async for event in events:
+                    self.s.sse_events[event["type"]] += 1
+                    seen["opened"], seen["last_status"] = True, event.get("status", seen["last_status"])
+                    if event["type"] == "location" and event.get("eta_seconds") is not None:
+                        self.s.sse_etas.append(event["eta_seconds"])
+                        seen["moves_with_eta"] += 1
+                    if event.get("status") in ("DELIVERED", "CANCELLED"):
                         return
-                    if line.startswith("data: "):
-                        event = json.loads(line[6:])
-                        self.s.sse_events[event["type"]] += 1
-                        seen["opened"], seen["last_status"] = True, event.get("status")
-                        if event["type"] == "location" and event.get("eta_seconds") is not None:
-                            self.s.sse_etas.append(event["eta_seconds"])
-                            seen["moves_with_eta"] += 1
-                        if event.get("status") in ("DELIVERED", "CANCELLED"):
-                            return
         except httpx.HTTPError as exc:
             if not self.stop.is_set():
                 self.s.errors[f"tracking:{type(exc).__name__}"] += 1
@@ -595,7 +607,7 @@ class Sim:
                 "orders_that_waited_while_a_free_rider_was_in_range": len(s.needless_waits) if self.admin else None,
                 "examples": s.needless_waits[:5],
             },
-            "live_tracking": {"streams": len(s.streams), "opened": sum(x["opened"] for x in s.streams.values()), "events_by_type": dict(s.sse_events), "eta_samples": len(s.sse_etas),
+            "live_tracking": {"streams": len(s.streams), "opened": sum(x["opened"] for x in s.streams.values()), "opened_again_after_a_restart": s.streams_opened_again, "events_by_type": dict(s.sse_events), "eta_samples": len(s.sse_etas),
                               "eta_range_seconds": [min(s.sse_etas), max(s.sse_etas)] if s.sse_etas else None},
             "simulator": {"share_of_a_cpu_core": round(self.cpu_share, 2), "longest_stall_seconds": round(self.behind, 2)},
             "errors": dict(s.errors),

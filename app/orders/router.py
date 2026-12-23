@@ -19,7 +19,7 @@ from app.core.security import Principal, current_principal, current_principal_st
 from app.models import ORDER_STATUSES
 from app.orders import service, state_machine
 from app.schemas import ErrorResponse, OrderCreate, OrderList, OrderOut, StatusChange, TimelineOut, normalize_status
-from app.tracking.hub import ALIVE_EVERY_SECONDS, CLOSED, hub, sse_event
+from app.tracking.hub import ALIVE_EVERY_SECONDS, hub, sse_event
 from app.tracking.state import current_order_state, followed_rider, load_order_state, order_state, tracking_payload
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
@@ -180,7 +180,8 @@ async def track_order(
     each carrying a fresh ETA, plus `status` events on every change. When nothing else happens, for example while the
     food is cooking, an `eta` event comes every 15 s. `rider_offline` says that the rider's phone has been silent for a
     minute; the next `location` event means it is back. The stream ends after DELIVERED or CANCELLED.
-    One person can follow the same order on five screens: a sixth closes the oldest, whose last event is `closed`."""
+    One person can follow the same order on five screens: a sixth closes the oldest, whose last event is `closed`. With the
+    reason `restarting` it means: open the stream again in a moment (browsers do that by themselves)."""
     order = await service.get_order_for(session, principal, order_id)
     state = order_state(order)
     await session.close()  # do not hold a database connection for the life of the stream
@@ -231,7 +232,7 @@ async def track_order(
                             yield ": keep-alive\n\n"
                         continue
                     if data is None:
-                        yield CLOSED
+                        yield hub.last_event
                         return
                     if time.monotonic() - said_alive > ALIVE_EVERY_SECONDS:  # a busy stream says so as well
                         await hub.still_open(redis, principal.id, queue)

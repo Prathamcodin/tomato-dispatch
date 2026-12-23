@@ -16,8 +16,11 @@ import asyncio
 import contextlib
 import json
 import logging
+import signal
+import threading
 import time
 import uuid
+from collections.abc import Iterator
 
 from redis.asyncio import Redis
 
@@ -60,7 +63,7 @@ for i = 1, 3 do redis.call('EXPIRE', KEYS[i], 3600) end
 return close
 """)
 
-Stream = asyncio.Queue[str | None]  # None: this stream was closed to make room for a newer one
+Stream = asyncio.Queue[str | None]  # None: this stream ends here, and hub.last_event says why
 
 
 class RealtimeHub:
@@ -74,15 +77,20 @@ class RealtimeHub:
         self._by_id: dict[str, tuple[str, Stream, object]] = {}
         self._id_of: dict[Stream, str] = {}
         self._forgetting: set[asyncio.Task] = set()
+        self._stopping = False
 
     @property
     def connections(self) -> int:
         return sum(len(qs) for qs in self._queues.values())
 
+    @property
+    def last_event(self) -> str:
+        return RESTARTING if self._stopping else CLOSED
+
     async def start(self, redis: Redis) -> None:
         """Returns once we are listening, or once the first attempt has failed. The app starts without Redis as
         well: this keeps trying in the background."""
-        self._tried = asyncio.Event()
+        self._tried, self._stopping = asyncio.Event(), False
         self._task = asyncio.create_task(self._run(redis), name="realtime-hub")
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._tried.wait(), timeout=5)
@@ -136,14 +144,25 @@ class RealtimeHub:
             if len(theirs) > most:
                 oldest, its_channel = next(iter(theirs.items()))
                 self._close(its_channel, oldest, person)
+        if self._stopping:
+            self._end(queue)
         return queue
 
     def _close(self, channel: str, queue: Stream, person: object) -> None:
         """Make room: the stream's last event is "closed"."""
         self.unsubscribe(channel, queue, person)
+        self._end(queue)
+
+    @staticmethod
+    def _end(queue: Stream) -> None:
         while not queue.empty():  # what it had not sent yet does not matter any more
             queue.get_nowait()
         queue.put_nowait(None)
+
+    def end_all(self) -> None:
+        self._stopping = True
+        for queue in [queue for queues in self._queues.values() for queue in queues]:
+            self._end(queue)
 
     async def claim(self, redis: Redis, channel: str, person: object, queue: Stream) -> None:
         """Count this stream with the person's streams on every process; close the oldest ones over the limits."""
@@ -204,6 +223,30 @@ class RealtimeHub:
 hub = RealtimeHub()
 
 
+@contextlib.contextmanager
+def streams_end_when_told_to_stop() -> Iterator[None]:
+    """uvicorn waits for open requests before it stops, and a live stream never ends by itself. An update would have to wait
+    until Docker loses its patience, and cut everybody off in the middle. So they say goodbye first, and come back to the
+    new version."""
+    if threading.current_thread() is not threading.main_thread():  # only the main thread hears signals
+        yield
+        return
+    loop, handlers = asyncio.get_running_loop(), {}
+
+    def on_stop(number: int, frame: object) -> None:
+        loop.call_soon_threadsafe(hub.end_all)
+        if callable(handlers[number]):  # uvicorn's own
+            handlers[number](number, frame)
+
+    for number in (signal.SIGTERM, signal.SIGINT):
+        handlers[number] = signal.signal(number, on_stop)
+    try:
+        yield
+    finally:
+        for number, handler in handlers.items():
+            signal.signal(number, handler or signal.SIG_DFL)
+
+
 def sse_event(data: dict | str, event_id: str | None = None) -> str:
     """Format one Server-Sent Event. Events are unnamed (plain "message"), so EventSource.onmessage
     receives every one; the JSON body carries a "type" field instead."""
@@ -213,4 +256,6 @@ def sse_event(data: dict | str, event_id: str | None = None) -> str:
     return "\n".join(lines) + "\n\n"
 
 
-CLOSED = sse_event({"type": "closed", "reason": "opened_elsewhere"})  # the last event of a stream that made room
+# The last event of a stream that we end. After the first, stay away; after the second, open the stream again in a moment.
+CLOSED = sse_event({"type": "closed", "reason": "opened_elsewhere"})
+RESTARTING = sse_event({"type": "closed", "reason": "restarting"})
