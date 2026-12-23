@@ -1,0 +1,180 @@
+{
+  "what": "One rush, far more than two processors can handle, sent to the same version twice at the same time: once with the connection pool's usual queue, once first come, first served (app/core/db.py).",
+  "machine": "a laptop on battery, two processors for each side (API, dispatch worker, PostgreSQL and Redis together): compare the two sides, not the milliseconds with other reports",
+  "scenario": {
+    "riders": 250,
+    "orders": 450,
+    "duration": 40.0,
+    "drain": 20.0,
+    "restaurants": 25,
+    "customers": 80,
+    "capacity": 2,
+    "accept_prob": 0.85,
+    "race_accepts": 2,
+    "dropouts": 3,
+    "speed_kmh": 360,
+    "ping_interval": 1.0,
+    "poll_interval": 0.75,
+    "listen": false,
+    "seed": 7
+  },
+  "runs": [
+    {
+      "run": "first",
+      "usual_queue": {
+        "processors": "0-1",
+        "orders_created": 419,
+        "orders_paid": 375,
+        "orders_with_a_rider": 342,
+        "failed_requests": 432,
+        "failed_requests_by_kind": {
+          "503:riders": 276,
+          "503:orders": 108,
+          "stream:503": 2,
+          "503:payments": 44,
+          "503:ops": 2
+        },
+        "answered_but_slower_than_1_s": null,
+        "ready_to_first_offer_ms": {
+          "p50": 356.3,
+          "p95": 823.5,
+          "p99": 1014.8,
+          "max": 1327.7
+        },
+        "safety": {
+          "orders_accepted_by_two_riders": 0,
+          "assignment_mismatches": 0,
+          "riders_over_capacity_client_view": 0,
+          "max_load_seen": 2
+        }
+      },
+      "first_come_first_served": {
+        "processors": "4-5",
+        "orders_created": 450,
+        "orders_paid": 450,
+        "orders_with_a_rider": 435,
+        "failed_requests": 0,
+        "failed_requests_by_kind": {},
+        "answered_but_slower_than_1_s": null,
+        "ready_to_first_offer_ms": {
+          "p50": 373.3,
+          "p95": 863.3,
+          "p99": 1109.6,
+          "max": 1401.5
+        },
+        "safety": {
+          "orders_accepted_by_two_riders": 0,
+          "assignment_mismatches": 0,
+          "riders_over_capacity_client_view": 0,
+          "max_load_seen": 2
+        }
+      }
+    },
+    {
+      "run": "second, processors swapped",
+      "usual_queue": {
+        "processors": "4-5",
+        "orders_created": 396,
+        "orders_paid": 315,
+        "orders_with_a_rider": 251,
+        "failed_requests": 704,
+        "failed_requests_by_kind": {
+          "503:riders": 423,
+          "503:ops": 1,
+          "503:payments": 81,
+          "503:orders": 197,
+          "stream:503": 2
+        },
+        "answered_but_slower_than_1_s": 2499,
+        "ready_to_first_offer_ms": {
+          "p50": 389.1,
+          "p95": 1151.5,
+          "p99": 1528.5,
+          "max": 1621.9
+        },
+        "safety": {
+          "orders_accepted_by_two_riders": 0,
+          "assignment_mismatches": 0,
+          "riders_over_capacity_client_view": 0,
+          "max_load_seen": 2
+        }
+      },
+      "first_come_first_served": {
+        "processors": "0-1",
+        "orders_created": 450,
+        "orders_paid": 450,
+        "orders_with_a_rider": 433,
+        "failed_requests": 0,
+        "failed_requests_by_kind": {},
+        "answered_but_slower_than_1_s": 6242,
+        "ready_to_first_offer_ms": {
+          "p50": 550.7,
+          "p95": 3702.5,
+          "p99": 3955.2,
+          "max": 4118.4
+        },
+        "safety": {
+          "orders_accepted_by_two_riders": 0,
+          "assignment_mismatches": 0,
+          "riders_over_capacity_client_view": 0,
+          "max_load_seen": 2
+        }
+      }
+    },
+    {
+      "run": "third, battery at 12%, so slower still",
+      "usual_queue": {
+        "processors": "0-1",
+        "orders_created": 400,
+        "orders_paid": 296,
+        "orders_with_a_rider": 249,
+        "failed_requests": 694,
+        "failed_requests_by_kind": {
+          "503:riders": 419,
+          "503:orders": 167,
+          "503:payments": 104,
+          "503:ops": 2,
+          "stream:503": 2
+        },
+        "answered_but_slower_than_1_s": 2361,
+        "ready_to_first_offer_ms": {
+          "p50": 492.3,
+          "p95": 1396.1,
+          "p99": 1902.7,
+          "max": 2113.0
+        },
+        "safety": {
+          "orders_accepted_by_two_riders": 0,
+          "assignment_mismatches": 0,
+          "riders_over_capacity_client_view": 0,
+          "max_load_seen": 2
+        }
+      },
+      "first_come_first_served": {
+        "processors": "4-5",
+        "orders_created": 450,
+        "orders_paid": 447,
+        "orders_with_a_rider": 429,
+        "failed_requests": 25,
+        "failed_requests_by_kind": {
+          "503:riders": 16,
+          "503:payments": 3,
+          "503:orders": 6
+        },
+        "answered_but_slower_than_1_s": 5930,
+        "ready_to_first_offer_ms": {
+          "p50": 552.4,
+          "p95": 2176.2,
+          "p99": 2489.9,
+          "max": 2701.8
+        },
+        "safety": {
+          "orders_accepted_by_two_riders": 0,
+          "assignment_mismatches": 0,
+          "riders_over_capacity_client_view": 0,
+          "max_load_seen": 2
+        }
+      }
+    }
+  ]
+}
