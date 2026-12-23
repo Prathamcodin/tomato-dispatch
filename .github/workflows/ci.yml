@@ -39,3 +39,29 @@ jobs:
           alembic check
       - name: Tests (integration, against real Postgres and Redis)
         run: pytest -q
+
+  dependencies:
+    # Known holes in the libraries we ship. Not in the way of the tests: a new one can be found any day.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit
+      - run: pip-audit -r requirements.txt
+
+  drill:
+    # The server setup itself: install, backup, lost orders, restore, updates that go wrong, an alert (deploy/drill.sh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install httpx
+      - name: Shell scripts
+        run: shellcheck -S warning deploy/*.sh scripts/start.sh
+      - name: Fire drill
+        run: bash deploy/drill.sh

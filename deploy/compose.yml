@@ -4,10 +4,16 @@
 
 name: tomato-prod  # its own name, so that it can never touch the containers or data of a local docker compose up
 
+# Docker keeps every line for ever if nobody says otherwise. This is a gigabyte of text for each container, old parts compressed.
+x-logs: &logs
+  driver: local
+  options: {max-size: 100m, max-file: "10"}
+
 services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    logging: *logs
     ports:
       - "${HTTP_PORT:-80}:80"
       - "${HTTPS_PORT:-443}:443"
@@ -23,15 +29,21 @@ services:
       app:
         condition: service_healthy
 
-  app:
+  app: &app
     build: ..
     restart: unless-stopped
+    logging: *logs
+    stop_grace_period: 35s # an answer from Claude may take 30 s, and an update lets it finish. Everything else ends within two seconds
     env_file: .env  # JWT_SECRET, ADMIN_EMAIL, ADMIN_PASSWORD, ANTHROPIC_API_KEY ... written on the server only
     environment:
       ENVIRONMENT: production
       DATABASE_URL: postgresql+asyncpg://tomato:${POSTGRES_PASSWORD:?set by deploy/setup.sh}@postgres:5432/tomato
       REDIS_URL: redis://redis:6379/0
       CLIENT_IP_HEADER: X-Real-IP
+      SKIP_MIGRATIONS: ${SKIP_MIGRATIONS:-} # set by tomato.sh when it goes back to an older version
+      BACKUP_DIR: /backups # only to see how old they are (GET /api/ops/health); it cannot read them
+    volumes:
+      - backups:/backups:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
       interval: 5s
@@ -43,11 +55,60 @@ services:
       redis:
         condition: service_healthy
 
+  # Where a new version runs while the old one still serves everybody. Only for a moment, during an update (start in tomato.sh)
+  app-beside:
+    <<: *app
+    profiles: [update]
+
+  # Tells somebody when something is wrong (ALERT_URL), and when the whole server is gone (HEARTBEAT_URL). A container of
+  # its own, because the app cannot report that the app is down.
+  watch:
+    build: ..
+    restart: unless-stopped
+    logging: *logs
+    command: ["python", "-m", "app.watch"]
+    env_file: .env
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+asyncpg://tomato:${POSTGRES_PASSWORD}@postgres:5432/tomato
+      REDIS_URL: redis://redis:6379/0
+      WATCH_API_URL: http://app:8000
+      BACKUP_DIR: /backups
+    volumes:
+      - backups:/backups:ro
+    depends_on:
+      app:
+        condition: service_healthy
+
+  # Every hour, and once a day a test that the backup can be restored. See docs/RUNBOOK.md.
+  backup:
+    build:
+      context: .
+      dockerfile: backup.Dockerfile
+    restart: unless-stopped
+    logging: *logs
+    init: true
+    cpu_shares: 128 # everybody else has 1024: when the processor is busy, a backup waits
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_UPLOAD_URL: ${BACKUP_UPLOAD_URL:-}
+      BACKUP_EVERY_MINUTES: ${BACKUP_EVERY_MINUTES:-60}
+      BACKUP_MB_PER_SECOND: ${BACKUP_MB_PER_SECOND:-2}
+    volumes:
+      - backups:/backups
+    depends_on:
+      app: # its migrations have run, so there is something to back up
+        condition: service_healthy
+
   postgres:
     image: postgres:16-alpine
+    shm_size: 256mb # Docker gives 64 MB, and with 350,000 orders PostgreSQL's parallel queries need more than that
     restart: unless-stopped
+    logging: *logs
     command:
       - postgres
+      - -c
+      - max_connections=200 # an app server with four processors uses up to 53
       - -c
       - shared_buffers=512MB
       - -c
@@ -75,6 +136,7 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    logging: *logs
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -84,5 +146,6 @@ services:
 
 volumes:
   pgdata:
+  backups:
   caddy_data:
   caddy_config:

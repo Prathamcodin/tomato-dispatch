@@ -5,7 +5,7 @@
 #   sudo bash setup.sh
 #
 # Secrets are created here and stay here, in /opt/tomato/deploy/.env (readable by root only). Run it again at any time:
-# it keeps the settings, fetches the newest version and restarts what changed.
+# it keeps the settings and updates to the newest version.
 set -euo pipefail
 
 REPO=https://github.com/Prathamcodin/tomato-dispatch.git
@@ -49,7 +49,7 @@ fi
 echo "ports 80 and 443 are open on this server (the cloud's firewall has to allow them too)"
 
 say "3/5  Code"
-if [ -d "$DIR/.git" ]; then git -C "$DIR" pull --ff-only --quiet; else git clone --quiet "$REPO" "$DIR"; fi
+[ -d "$DIR/.git" ] || git clone --quiet "$REPO" "$DIR"
 git --no-pager -C "$DIR" log -1 --format='%h %s'
 
 say "4/5  Settings"
@@ -69,6 +69,8 @@ if [ ! -f "$ENV_FILE" ]; then
   while [ -z "${admin_email:-}" ]; do read -r -p "Admin email: " admin_email < /dev/tty; done
   read -r -s -p "Anthropic API key (nothing is shown; Enter to add it later): " anthropic_key < /dev/tty
   echo
+  echo "If something breaks, this server can send a message to your phone through ntfy.sh (free, no account)."
+  read -r -p "Do you want that? [Y/n] " alerts < /dev/tty
   admin_password=$(openssl rand -base64 18 | tr -d '/+=')
   umask 077
   {
@@ -77,6 +79,8 @@ if [ ! -f "$ENV_FILE" ]; then
     echo "JWT_SECRET=$(openssl rand -hex 48)"
     echo "ADMIN_EMAIL=$admin_email"
     echo "ADMIN_PASSWORD=$admin_password"
+    echo "METRICS_TOKEN=$(openssl rand -hex 24)"
+    if [[ ! "$alerts" =~ ^[Nn] ]]; then echo "ALERT_URL=https://ntfy.sh/tomato-$(openssl rand -hex 12)"; fi
     echo "EVAL_MODE=true"
     echo "WEBHOOK_SECRET=whsec_aiopen_r2_test"
     if [ -n "$anthropic_key" ]; then echo "ANTHROPIC_API_KEY=$anthropic_key"; fi
@@ -88,8 +92,8 @@ fi
 chmod 600 "$ENV_FILE"
 
 say "5/5  Start (the first build takes a few minutes)"
-cd "$DIR"
-docker compose -f deploy/compose.yml --env-file "$ENV_FILE" up -d --build --remove-orphans --quiet-pull
+ln -sf "$DIR/deploy/tomato.sh" /usr/local/bin/tomato
+"$DIR/deploy/tomato.sh" update
 site=$(grep '^SITE=' "$ENV_FILE" | cut -d= -f2-)
 for _ in $(seq 90); do
   if curl -fsS --max-time 5 "https://$site/readyz" > /dev/null 2>&1; then ready=yes; break; fi
@@ -97,7 +101,7 @@ for _ in $(seq 90); do
 done
 if [ -z "${ready:-}" ]; then
   echo "Not answering at https://$site yet. If this does not change within a few minutes, check that the cloud's firewall"
-  echo "allows ports 80 and 443, and: docker compose -f $DIR/deploy/compose.yml --env-file $ENV_FILE logs --tail 50"
+  echo "allows ports 80 and 443, and: sudo tomato logs"
   exit 1
 fi
 say "Tomato is live"
@@ -105,4 +109,8 @@ echo "  API and docs   https://$site/docs"
 echo "  Live map       https://$site/live"
 echo "  Ops (admin)    https://$site/ops"
 echo "  Admin login    $(grep '^ADMIN_EMAIL=' "$ENV_FILE" | cut -d= -f2-) / $(grep '^ADMIN_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)"
+if grep -q '^ALERT_URL=https://ntfy.sh/' "$ENV_FILE"; then
+  echo "  Alerts         install the ntfy app and subscribe to $(sed -n 's#^ALERT_URL=https://ntfy.sh/##p' "$ENV_FILE")"
+fi
+echo "  From now on    sudo tomato status | logs | backup | restore | update | rollback"
 grep -q '^ANTHROPIC_API_KEY=' "$ENV_FILE" || echo "  AI support     plain answers only. To add Claude: sudo nano $ENV_FILE, add ANTHROPIC_API_KEY=..., then run this again"

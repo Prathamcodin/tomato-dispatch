@@ -17,6 +17,7 @@ x-app-env: &app-env
 services:
   postgres:
     image: postgres:16-alpine
+    shm_size: 256mb # Docker gives 64 MB, and with 350,000 orders PostgreSQL's parallel queries need more than that
     command: ["postgres", "-c", "max_connections=200"]
     environment:
       POSTGRES_USER: tomato

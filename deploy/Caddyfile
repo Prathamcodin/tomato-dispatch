@@ -5,6 +5,18 @@
 	email {$ADMIN_EMAIL}
 }
 
+(app) {
+	reverse_proxy {args[0]} {args[1]}:8000 {
+		flush_interval -1 # live tracking events go out the moment they arrive
+		header_up X-Real-IP {remote_host} # the caller's address, for rate limits (CLIENT_IP_HEADER)
+		lb_try_duration 10s # should the app crash, it is back within seconds, and requests wait for it instead of failing
+		lb_try_interval 250ms
+		transport http {
+			keepalive 60s # less than the 75 s of the app, so that no request goes out on a line that it just closed
+		}
+	}
+}
+
 {$SITE} {
 	encode {
 		gzip
@@ -12,10 +24,14 @@
 			header Content-Type application/json*
 		}
 	}
-	reverse_proxy app:8000 {
-		flush_interval -1 # live tracking events go out the moment they arrive
-		header_up X-Real-IP {remote_host} # the caller's address, for rate limits (CLIENT_IP_HEADER)
+	# During an update a new version runs beside the old one, and this file says when to ask it (start in tomato.sh). To load
+	# another configuration instead would close the connections of everybody.
+	@beside file {
+		root /tmp
+		try_files /beside
 	}
+	import app @beside app-beside
+	import app * app
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options nosniff

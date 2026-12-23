@@ -9,3 +9,4 @@ venv/
 htmlcov/
 *.log
 sim-report*.json
+deploy/.previous-version
