@@ -21,13 +21,13 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse
-from sqlalchemy import text
 
 from app import __version__
 from app.auth.router import ensure_admin
 from app.auth.router import router as auth_router
+from app.core import metrics
 from app.core.config import settings
-from app.core.db import close_db, get_engine, init_db
+from app.core.db import close_db, init_db, ping
 from app.core.errors import Unavailable, install_error_handlers
 from app.core.logging import setup_logging
 from app.core.middleware import BodyLimitMiddleware, RequestContextMiddleware
@@ -35,13 +35,14 @@ from app.core.redis import close_redis, get_redis, init_redis
 from app.dispatch.worker import run_worker
 from app.eval.router import router as eval_router
 from app.ops.live import router as live_router
+from app.ops.metrics import router as metrics_router
 from app.ops.router import router as ops_router
 from app.orders.router import router as orders_router
 from app.payments.router import router as payments_router
 from app.restaurants.router import router as restaurants_router
 from app.riders.router import router as riders_router
 from app.support.router import router as support_router
-from app.tracking.hub import hub
+from app.tracking.hub import hub, streams_end_when_told_to_stop
 
 log = logging.getLogger("tomato")
 OPS_FILES = Path(__file__).parent / "ops" / "static"
@@ -87,18 +88,23 @@ async def lifespan(app: FastAPI):
         await ensure_admin()
     except Exception:
         log.exception("could not set up the admin account; the API still starts")
+    counting = asyncio.create_task(metrics.flush_loop(get_redis()), name="metrics")
     stop = asyncio.Event()
     worker_task = None
     if settings.worker_mode == "embedded":
         worker_task = asyncio.create_task(run_worker(stop), name="dispatch-worker")
     log.info("api started", extra={"data": {"worker_mode": settings.worker_mode, "eval_mode": settings.eval_mode}})
     try:
-        yield
+        with streams_end_when_told_to_stop():
+            yield
     finally:
         stop.set()
         if worker_task:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(worker_task, timeout=10)
+        counting.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await counting
         await hub.stop()
         await close_redis()
         await close_db()
@@ -165,6 +171,7 @@ def create_app() -> FastAPI:
     app.include_router(riders_router)
     app.include_router(support_router)
     app.include_router(ops_router)
+    app.include_router(metrics_router)
     if settings.eval_mode:
         app.include_router(eval_router)
         app.include_router(live_router)
@@ -194,12 +201,7 @@ def create_app() -> FastAPI:
     @app.get("/readyz", tags=["Health"], summary="Readiness: database and Redis reachable")
     async def readyz() -> dict:
         started = time.perf_counter()
-
-        async def database() -> None:
-            async with get_engine().connect() as conn:
-                await conn.execute(text("SELECT 1"))
-
-        checks = {"database": database(), "redis": get_redis().ping()}
+        checks = {"database": ping(), "redis": get_redis().ping()}
         results = await asyncio.gather(*[asyncio.wait_for(check, 3) for check in checks.values()], return_exceptions=True)
         failing = [name for name, result in zip(checks, results, strict=True) if isinstance(result, BaseException)]
         if failing:

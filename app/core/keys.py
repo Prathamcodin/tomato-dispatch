@@ -41,6 +41,8 @@ def turn(task: str) -> str:
     return f"dispatch:turn:{task}"
 
 
+HTTP_COUNTS = "metrics:http"  # requests by route and status, and how long they took (app/core/metrics.py)
+
 # Realtime pub/sub channels. One pattern subscription per API process covers them all.
 REALTIME_PATTERN = "rt:*"
 OPS_CHANNEL = "rt:ops"

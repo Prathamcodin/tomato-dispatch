@@ -10,6 +10,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core import metrics
 from app.core.config import settings
 from app.core.errors import error_body
 from app.core.logging import request_id_var
@@ -59,8 +60,15 @@ class RequestContextMiddleware:
             body = error_body("INTERNAL_ERROR", "Something went wrong on our side", None, request_id)
             await JSONResponse(body, status_code=500)(scope, receive, send_with_id)
         finally:
-            self._log(scope, status, (time.perf_counter() - started) * 1000)
+            ms = (time.perf_counter() - started) * 1000
+            # No answer at all: the caller hung up first. nginx calls that 499.
+            metrics.observe(scope["method"], self._route(scope), status or 499, ms, stream=scope["path"].endswith(STREAMS))
+            self._log(scope, status, ms)
             request_id_var.reset(token)
+
+    @staticmethod
+    def _route(scope: Scope) -> str:
+        return getattr(scope.get("route"), "path", None) or "(none)"  # strangers' made-up addresses all count as one
 
     @staticmethod
     def _log(scope: Scope, status: int, ms: float) -> None:
