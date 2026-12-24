@@ -42,7 +42,7 @@ async def _ai_budget_left(request: Request) -> bool:
 async def ask(
     request: Request,
     body: SupportAsk,
-    principal: Principal = Depends(require_roles("customer", "admin", "restaurant")),
+    principal: Principal = Depends(require_roles("customer", "admin", "restaurant", changes_nothing=True)),
     session: AsyncSession = Depends(get_read_session),
     # Only a flood is refused. What Claude costs is limited by itself (_ai_budget_left): above that the answer is a plain one.
     _: None = Depends(rate_limit("support", capacity=60, per_minute=60)),

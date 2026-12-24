@@ -14,7 +14,7 @@ from app.core.db import get_read_session
 from app.core.errors import Forbidden
 from app.core.metrics import http_lines
 from app.core.redis import get_redis
-from app.core.security import Principal, bearer, current_principal, require_roles
+from app.core.security import Principal, bearer, require_roles, whoever_asks
 from app.core.time import utcnow
 from app.dispatch import queue, timing
 from app.models import Order
@@ -28,7 +28,7 @@ async def may_read_metrics(creds: HTTPAuthorizationCredentials | None = Depends(
     """METRICS_TOKEN, because a scraper cannot log in, or an admin's token."""
     if creds and settings.metrics_token and secrets.compare_digest(creds.credentials.encode(), settings.metrics_token.encode()):
         return
-    if not (await current_principal(creds)).is_admin:
+    if not (await whoever_asks(creds)).is_admin:
         raise Forbidden("Only admins and the monitoring may read this", code="FORBIDDEN_ROLE")
 
 

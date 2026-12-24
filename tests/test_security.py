@@ -59,6 +59,9 @@ def test_production_refuses_to_start_with_a_published_secret():
             Settings(_env_file=None, environment="production", jwt_secret=secret)
     with pytest.raises(ValidationError, match="ADMIN_PASSWORD"):
         Settings(_env_file=None, environment="production", jwt_secret=good, admin_email="a@b.co", admin_password="change-me")
+    for password in (None, "change-me"):
+        with pytest.raises(ValidationError, match="VIEWER_PASSWORD"):
+            Settings(_env_file=None, environment="production", jwt_secret=good, admin_email=None, viewer_email="a@b.co", viewer_password=password)
     private = {"_env_file": None, "environment": "production", "jwt_secret": good, "admin_email": None}
     # Anybody can sign a payment with the graders' secret, so only a test deployment may use it.
     for secret in ("whsec_aiopen_r2_test", "", "short"):

@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     eval_token_ttl_seconds: int = 7 * 24 * 3600  # the test hook hands out no refresh tokens
     admin_email: str | None = None
     admin_password: str | None = None
+    # An admin who may look at everything and change nothing: for judges, or a screen on the wall
+    viewer_email: str | None = None
+    viewer_password: str | None = None
 
     # HTTP
     max_body_bytes: int = 1_000_000
@@ -127,6 +130,8 @@ class Settings(BaseSettings):
             )
         if self.admin_email and (self.admin_password or "") in PUBLISHED:
             raise ValueError("ADMIN_PASSWORD must not be one of the example values from the repository")
+        if self.viewer_email and (self.viewer_password or "") in PUBLISHED:
+            raise ValueError("VIEWER_PASSWORD must be set, and not to one of the example values from the repository")
         if not self.eval_mode and (self.webhook_secret == GRADERS_WEBHOOK_SECRET or len(self.webhook_secret) < 32):
             raise ValueError(
                 "WEBHOOK_SECRET must be your payment provider's private secret of at least 32 characters: anybody can sign "

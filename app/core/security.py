@@ -49,6 +49,7 @@ async def verify_password(password_hash: str | None, password: str) -> bool:
 class Principal:
     id: uuid.UUID
     role: str
+    read_only: bool = False  # may look at whatever the role may, and change nothing
     expires_at: float = field(default=math.inf, compare=False)  # with their token
 
     @property
@@ -60,7 +61,7 @@ class Principal:
         return time.time() >= self.expires_at
 
 
-def create_token(user_id: uuid.UUID, role: str, ttl_seconds: int | None = None) -> str:
+def create_token(user_id: uuid.UUID, role: str, ttl_seconds: int | None = None, *, read_only: bool = False) -> str:
     now = int(time.time())
     payload = {
         "sub": str(user_id),
@@ -68,6 +69,7 @@ def create_token(user_id: uuid.UUID, role: str, ttl_seconds: int | None = None) 
         "iat": now,
         "exp": now + (ttl_seconds or settings.jwt_ttl_seconds),
         "iss": JWT_ISSUER,
+        **({"read_only": True} if read_only else {}),
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm=JWT_ALGORITHM)
 
@@ -101,18 +103,26 @@ def _decode(token: str, secret: str) -> Principal:
         user_id = uuid.UUID(str(data["sub"]))
     except ValueError as exc:
         raise Unauthorized("Invalid token subject", code="INVALID_TOKEN") from exc
-    return Principal(user_id, role, expires_at=float(data["exp"]))
+    return Principal(user_id, role, read_only=bool(data.get("read_only")), expires_at=float(data["exp"]))
 
 
 bearer = HTTPBearer(auto_error=False, description="JWT from /api/auth/login or /api/eval/actors")
 
 
-async def current_principal(
+async def whoever_asks(
     creds: HTTPAuthorizationCredentials | None = Depends(bearer),
 ) -> Principal:
+    """Only for requests that change nothing. All others want current_principal."""
     if creds is None or not creds.credentials:
         raise Unauthorized("Missing bearer token", code="AUTH_REQUIRED")
     return decode_token(creds.credentials)
+
+
+async def current_principal(request: Request, principal: Principal = Depends(whoever_asks)) -> Principal:
+    """Every endpoint with a login comes through here, so none can forget that some logins may only look."""
+    if principal.read_only and request.method not in ("GET", "HEAD"):
+        raise Forbidden("This login may look at everything and change nothing", code="READ_ONLY")
+    return principal
 
 
 async def current_principal_stream(
@@ -127,8 +137,10 @@ async def current_principal_stream(
     return decode_token(token)
 
 
-def require_roles(*roles: str) -> Callable[..., Awaitable[Principal]]:
-    async def dependency(principal: Principal = Depends(current_principal)) -> Principal:
+def require_roles(*roles: str, changes_nothing: bool = False) -> Callable[..., Awaitable[Principal]]:
+    """changes_nothing: a POST that only asks something, so that a login that may only look can use it."""
+
+    async def dependency(principal: Principal = Depends(whoever_asks if changes_nothing else current_principal)) -> Principal:
         if principal.role not in roles:
             raise Forbidden(
                 f"This action needs one of these roles: {', '.join(roles)}",

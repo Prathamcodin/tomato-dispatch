@@ -10,6 +10,7 @@ from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import any_of, get_read_session, get_session
+from app.core.ratelimit import rate_limit
 from app.core.redis import get_redis
 from app.core.security import Principal, require_roles
 from app.core.time import utcnow
@@ -25,7 +26,8 @@ from app.support.delays import classify
 from app.tracking.hub import hub
 from app.tracking.state import load_riders
 
-router = APIRouter(prefix="/api/ops", tags=["Ops (admin)"])
+# Limited, because the password of a login that may only look (VIEWER_EMAIL) can be a public one. The map asks 90 times a minute
+router = APIRouter(prefix="/api/ops", tags=["Ops (admin)"], dependencies=[Depends(rate_limit("ops", capacity=120, per_minute=300, by="ip"))])
 admin_only = require_roles("admin")
 
 

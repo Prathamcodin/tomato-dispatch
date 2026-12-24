@@ -23,7 +23,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, JSONResponse
 
 from app import __version__
-from app.auth.router import ensure_admin
+from app.auth.router import ensure_admin, ensure_viewer
 from app.auth.router import router as auth_router
 from app.core import metrics
 from app.core.config import settings
@@ -101,6 +101,7 @@ async def lifespan(app: FastAPI):
     await hub.start(get_redis())
     try:
         await ensure_admin()
+        await ensure_viewer()
     except Exception:
         log.exception("could not set up the admin account; the API still starts")
     if agent.configured():

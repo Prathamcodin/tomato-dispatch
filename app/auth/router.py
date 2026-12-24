@@ -1,5 +1,6 @@
 import contextlib
 import logging
+import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, Request
@@ -20,9 +21,21 @@ router = APIRouter(prefix="/api/auth", tags=["Auth"])
 log = logging.getLogger("tomato.auth")
 
 
-def _logged_in(user_id: uuid.UUID, role: str, refresh_token: str) -> dict:
-    return {"access_token": create_token(user_id, role), "expires_in": settings.jwt_ttl_seconds, "refresh_token": refresh_token,
-            "user_id": str(user_id), "role": role}  # fmt: skip
+def _logged_in(user_id: uuid.UUID, role: str, refresh_token: str, *, read_only: bool = False) -> dict:
+    return {"access_token": create_token(user_id, role, read_only=read_only), "expires_in": settings.jwt_ttl_seconds,
+            "refresh_token": refresh_token, "user_id": str(user_id), "role": role}  # fmt: skip
+
+
+def _may_only_look(user: User) -> bool:
+    """The account of VIEWER_EMAIL is an admin without a password of its own: the one in the settings counts. So when the settings
+    are gone nobody can log in, and a login that is left over can still only look."""
+    return user.role == "admin" and user.password_hash is None
+
+
+async def _right_password(user: User | None, password: str) -> bool:
+    if user is not None and _may_only_look(user) and settings.viewer_password and user.email == (settings.viewer_email or "").lower():
+        return secrets.compare_digest(password.encode(), settings.viewer_password.encode())
+    return await verify_password(user.password_hash if user else None, password)
 
 
 @router.post(
@@ -79,14 +92,14 @@ async def login(
         await take_token(bucket, subject, capacity=per_minute, per_minute=per_minute, only_look=True)
     user = await session.scalar(select(User).where(User.email == email))
     await session.close()  # do not hold a connection while the password is checked
-    if not await verify_password(user.password_hash if user else None, body.password) or user is None:
+    if not await _right_password(user, body.password) or user is None:
         for bucket, subject, per_minute in limits:
             with contextlib.suppress(TooManyRequests):  # this answer is a 401 either way; the next one may be a 429
                 await take_token(bucket, subject, capacity=per_minute, per_minute=per_minute)
         raise Unauthorized("Wrong email or password", code="INVALID_CREDENTIALS")
     async with session.begin():
         refresh_token = sessions.issue(session, user.id)
-    return _logged_in(user.id, user.role, refresh_token)
+    return _logged_in(user.id, user.role, refresh_token, read_only=_may_only_look(user))
 
 
 @router.post(
@@ -103,7 +116,7 @@ async def refresh(
     """Each refresh token works once: keep the new one from the answer. If a used one comes back later, somebody copied it,
     and every token from that login stops working. (A repeat within 30 seconds is fine: the answer may have been lost.)"""
     user, refresh_token = await sessions.renew(session, body.refresh_token)
-    return _logged_in(user.id, user.role, refresh_token)
+    return _logged_in(user.id, user.role, refresh_token, read_only=_may_only_look(user))
 
 
 @router.post("/logout", status_code=204, summary="Log out on this device")
@@ -123,6 +136,22 @@ async def me(principal: Principal = Depends(current_principal), session: AsyncSe
     if user is None:
         raise NotFound("User not found", code="USER_NOT_FOUND")
     return {"id": str(user.id), "role": user.role, "name": user.name, "email": user.email}
+
+
+async def ensure_viewer() -> None:
+    """Make VIEWER_EMAIL / VIEWER_PASSWORD work: an admin who may look at everything and change nothing (see _may_only_look)."""
+    if not settings.viewer_email or not settings.viewer_password:
+        return
+    email = settings.viewer_email.lower()
+    async with session_factory()() as session:
+        session.add(User(id=uuid.uuid4(), role="admin", name="Viewer", email=email))
+        with contextlib.suppress(IntegrityError):  # it is there already
+            await session.commit()
+            return
+        await session.rollback()
+        owner = await session.scalar(select(User).where(User.email == email))
+    if owner is None or not _may_only_look(owner):
+        log.error("VIEWER_EMAIL belongs to somebody else's account, so nobody can log in to look: use another address")
 
 
 async def ensure_admin() -> None:
