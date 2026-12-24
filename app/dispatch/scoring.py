@@ -13,8 +13,13 @@ Surge compares demand (READY orders near the restaurant that nobody has or is be
   busy    demand up to 2x supply  batching gets a bonus
   surge   demand > 2x supply      a bigger bonus, and the search radius grows by half
 
-Fairness: waiting counts as distance. Every 10 seconds an order has waited makes it 1 km "closer", so a new
-order next to the rider cannot keep jumping ahead of one that has been waiting.
+Fairness: waiting counts as distance. Every 5 minutes an order has waited make it 1 km "closer", so new orders next to
+the rider cannot keep jumping ahead of one that has been waiting.
+
+It was 10 seconds once. That sounds fairer, and everybody waited longer: after a minute or two the oldest order won from
+anywhere, so in a rush riders crossed the city past food that was going cold beside them, and fewer orders were brought
+in an hour. (In ride hailing this is known as the wild goose chase.) In the test city of scripts/lab.py the 5 minutes
+took 29% off the waiting on a rush evening, and the orders that waited longest gained as well.
 """
 
 from dataclasses import dataclass
@@ -26,7 +31,7 @@ SURGE_RADIUS_FACTOR = 1.5
 STOP_KM = 0.4  # a stop for another order takes about 90 s, roughly 0.4 km of riding
 BATCH_EXTRA_KM = 3.0
 BATCH_BONUS_KM = {"normal": 0.0, "busy": 1.0, "surge": 2.0}
-WAITING_KM_PER_SECOND = 0.1
+WAITING_SECONDS_PER_KM = 300
 
 
 @dataclass
@@ -77,4 +82,4 @@ def score_candidate(
 
 def rank(score: float, waited_seconds: float) -> float:
     """Which of several orders gets a rider: the lowest rank."""
-    return score - WAITING_KM_PER_SECOND * max(0.0, waited_seconds)
+    return score - max(0.0, waited_seconds) / WAITING_SECONDS_PER_KM

@@ -1,5 +1,7 @@
 """The route planner and the scoring built on it. Pure functions: no database, no Redis."""
 
+import pytest
+
 from app.dispatch.route import plan_route, trip_for
 from app.dispatch.scoring import Surge, rank, score_candidate
 
@@ -49,6 +51,13 @@ def test_a_second_order_delays_the_first_customer_by_at_most_a_kilometre_per_sto
             assert total <= alone + 2.01, (pickup, drop)
 
 
+@pytest.mark.parametrize(("aside", "first"), [(0.0, "pickup b"), (0.8, "pickup b"), (1.5, "drop a")])
+def test_a_stop_beside_the_road_is_made_first_if_it_adds_at_most_a_kilometre(aside, first):
+    """They ride 3 km north with a's food. Half way, b's kitchen is so many kilometres to the east: 0.4 km more, or 1.2."""
+    beside = {**order("b", 1.5, 9, accepted=2), "pickup_lng": aside * KM}
+    assert stops(0, order("a", 0, 3, "PICKED_UP"), beside)[0] == first
+
+
 def test_an_idle_rider_scores_their_distance_and_a_busy_one_their_detour():
     new = order("n", 1, 2)
     assert score_candidate("r", (0.0, 0.0), 1.0, [], new, CALM).score == 1.0
@@ -65,5 +74,6 @@ def test_same_kitchen_same_direction_is_a_batch_and_pressure_makes_it_more_attra
 
 
 def test_waiting_makes_an_order_closer_but_does_not_let_it_grab_any_rider():
-    assert rank(0.2, 0) < rank(6.0, 5)  # new and next door beats far away after 5 s
-    assert rank(6.0, 90) < rank(0.2, 0)  # after a minute and a half, nobody new can overtake it
+    assert rank(0.2, 0) < rank(6.0, 10 * 60)  # new and next door beats six kilometres away, even after ten minutes
+    assert rank(6.0, 30 * 60) < rank(0.2, 0)  # but nobody new can overtake for ever
+    assert rank(1.0, 10 * 60) < rank(1.0, 0)  # and at the same distance, whoever waited longer goes first

@@ -588,7 +588,7 @@ async def test_an_order_that_waited_in_a_surge_area_is_not_forgotten_for_a_new_o
     cust, quiet, rider = a["customers"][0], a["restaurants"][1], a["riders"][0]
     waiting = await orders_at_the_kitchen(client, a, surge=True)
     await dispatch_order(uuid.UUID(waiting[0]["id"]))
-    await sql("UPDATE orders SET ready_at = now() - interval '3 minutes'")
+    await sql("UPDATE orders SET ready_at = now() - interval '65 minutes'")  # 13 km worth of waiting
     there = (KITCHEN[0] + km * KM, KITCHEN[1])
     await put_restaurant_at(quiet, *there)
     await ping(client, rider, *there)
@@ -597,6 +597,101 @@ async def test_an_order_that_waited_in_a_surge_area_is_not_forgotten_for_a_new_o
     (offer,) = await open_offers(client, rider)
     assert offer["order_id"] == (waiting[0]["id"] if km < 12 else new["id"])
     assert result.surge["level"] == ("surge" if km < 12 else "normal")  # of the order that got the rider
+
+
+async def orders_left_waiting(client, a: dict, places: list[tuple[float, int]]) -> list[dict]:
+    """Orders that nobody could take so far: (km north of the kitchen, minutes since the food was ready)."""
+    orders = []
+    for restaurant, (km, minutes) in zip(a["restaurants"], places, strict=True):
+        there = (KITCHEN[0] + km * KM, KITCHEN[1])
+        await put_restaurant_at(restaurant, *there)
+        orders.append(await ready_order(client, a["customers"][0], restaurant, drop=there))
+        assert (await dispatch_order(uuid.UUID(orders[-1]["id"]))).outcome == "no_rider"
+        await sql("UPDATE orders SET ready_at = now() - make_interval(mins => :minutes) WHERE id = :id",
+                  minutes=minutes, id=uuid.UUID(orders[-1]["id"]))  # fmt: skip
+    return orders
+
+
+async def test_riders_are_not_sent_across_the_city_past_food_that_is_waiting_next_to_them(client):
+    """The oldest order once won from anywhere after a minute or two. In a rush that kept the riders on the road instead of
+    delivering, and everybody waited longer: see scoring.py."""
+    a = await actors(client, riders=1, restaurants=3, capacity=1)
+    far, near, next_door = await orders_left_waiting(client, a, [(6.0, 10), (0.5, 5), (0.3, 0)])
+    rider, got = a["riders"][0], []
+    for _ in range(3):
+        await ping(client, rider, *KITCHEN)
+        await get_redis().zadd(keys.DISPATCH_RIDERS, {rider["id"]: time.time()})
+        await serve_riders_once()
+        (offer,) = await open_offers(client, rider)
+        got.append(offer["order_id"])
+        await sql("UPDATE orders SET status = 'CANCELLED' WHERE id = :id", id=uuid.UUID(offer["order_id"]))
+        await sql("DELETE FROM offers")
+    assert got == [near["id"], next_door["id"], far["id"]]  # five minutes count as 1 km, so 0.5 km and 5 minutes come first
+
+
+async def test_a_new_order_gives_way_to_a_needier_one_but_not_to_one_that_is_only_older(client):
+    a = await actors(client, riders=1, restaurants=3, capacity=1)
+    older, needier = await orders_left_waiting(client, {**a, "restaurants": a["restaurants"][:2]}, [(5.0, 10), (0.6, 10)])
+    rider, here = a["riders"][0], a["restaurants"][2]
+    await put_restaurant_at(here, *KITCHEN)
+    await ping(client, rider, *KITCHEN)
+    await clear_queue()
+    for expected, demand in ((needier, "busy"), (None, "normal")):
+        new = await ready_order(client, a["customers"][0], here, drop=KITCHEN)
+        assert (await dispatch_order(uuid.UUID(new["id"]))).surge["level"] == demand  # two orders for one rider, then one
+        (offer,) = await open_offers(client, rider)
+        assert offer["order_id"] == (expected or new)["id"] != older["id"]
+        await sql("UPDATE orders SET status = 'CANCELLED' WHERE id <> :id", id=uuid.UUID(older["id"]))
+        await sql("DELETE FROM offers")
+
+
+async def test_a_new_order_steps_back_while_somebody_is_busy_with_the_needier_one(client):
+    """It does not take that one's rider, and it does not wait for the lock either: it looks again in a moment."""
+    a = await actors(client, riders=1, restaurants=2, capacity=1)
+    (needier,) = await orders_left_waiting(client, {**a, "restaurants": a["restaurants"][:1]}, [(0.6, 10)])
+    here = a["restaurants"][1]
+    await put_restaurant_at(here, *KITCHEN)
+    await ping(client, a["riders"][0], *KITCHEN)
+    new = uuid.UUID((await ready_order(client, a["customers"][0], here, drop=KITCHEN))["id"])
+    async with session_factory()() as busy, busy.begin():
+        await busy.execute(text("SELECT 1 FROM orders WHERE id = :id FOR UPDATE"), {"id": uuid.UUID(needier["id"])})
+        result = await asyncio.wait_for(dispatch_order(new), 5)
+    assert (result.outcome, result.offer_id, result.retry_in) == ("gave_way", None, engine.STEP_BACK_SECONDS)
+    assert await open_offers(client, a["riders"][0]) == []
+
+
+async def test_however_many_old_orders_wait_far_away_the_one_next_door_is_seen(client, monkeypatch):
+    """Only so many waiting orders are looked at for a rider. They were the oldest ones once: in a big rush all of them far away."""
+    monkeypatch.setattr(engine, "LOOK_AT_ORDERS", 3)
+    a = await actors(client, riders=1, restaurants=6, capacity=1)
+    *_, near = await orders_left_waiting(client, a, [(5.0 + i / 10, 12) for i in range(5)] + [(0.2, 1)])
+    rider = a["riders"][0]
+    await ping(client, rider, *KITCHEN)
+    assert await serve_riders_once() == 1
+    assert [o["order_id"] for o in await open_offers(client, rider)] == [near["id"]]
+
+
+async def test_and_of_too_many_the_one_that_waited_long_enough_is_seen(client, monkeypatch):
+    """The same formula as scoring.rank, but in SQL, because there may be more orders than we can look at. Here: more than one."""
+    monkeypatch.setattr(engine, "LOOK_AT_ORDERS", 1)
+    a = await actors(client, riders=1, restaurants=2)
+    far, near = await orders_left_waiting(client, a, [(3.0, 1), (1.0, 0)])
+    rider = uuid.UUID(a["riders"][0]["id"])
+    await ping(client, a["riders"][0], *KITCHEN)
+    assert (await work_for(rider))[1] == [uuid.UUID(near["id"])]
+    await sql("UPDATE orders SET ready_at = now() - interval '20 minutes' WHERE id = :id", id=uuid.UUID(far["id"]))  # four kilometres' worth
+    assert (await work_for(rider))[1] == [uuid.UUID(far["id"])]
+
+
+async def test_a_rider_whose_offer_is_withdrawn_is_free_for_others_at_once(client):
+    a = await actors(client, riders=1, capacity=1)
+    cust, rest, rider = a["customers"][0], a["restaurants"][0], a["riders"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    order = await ready_order(client, cust, rest)
+    assert (await dispatch_order(uuid.UUID(order["id"]))).outcome == "offered"
+    await get_redis().delete(keys.DISPATCH_RIDERS)
+    assert (await set_status(client, order, rest, "CANCELLED")).status_code == 200
+    assert await get_redis().zrange(keys.DISPATCH_RIDERS, 0, -1) == [rider["id"]] and await open_offers(client, rider) == []
 
 
 # ---------- how long does it take?

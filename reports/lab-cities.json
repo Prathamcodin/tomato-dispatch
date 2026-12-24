@@ -1,0 +1,225 @@
+{
+ "cities": {
+  "as above": {
+   "before: 10 seconds = 1 km": {
+    "orders": 558.8,
+    "extra_wait": 37.677,
+    "extra_wait_p95": 82.947,
+    "extra_wait_longest": 114.965,
+    "extra_wait_at_the_edge": 39.315,
+    "km_per_order": 5.027,
+    "over_45_minutes": 0.544
+   },
+   "now: 5 minutes = 1 km": {
+    "orders": 558.8,
+    "extra_wait": 26.336,
+    "extra_wait_p95": 58.615,
+    "extra_wait_longest": 90.993,
+    "extra_wait_at_the_edge": 24.428,
+    "km_per_order": 4.141,
+    "over_45_minutes": 0.381
+   }
+  },
+  "small (2.5 km)": {
+   "before: 10 seconds = 1 km": {
+    "orders": 558.8,
+    "extra_wait": 32.801,
+    "extra_wait_p95": 71.103,
+    "extra_wait_longest": 99.547,
+    "extra_wait_at_the_edge": 32.825,
+    "km_per_order": 4.663,
+    "over_45_minutes": 0.498
+   },
+   "now: 5 minutes = 1 km": {
+    "orders": 558.8,
+    "extra_wait": 24.803,
+    "extra_wait_p95": 56.057,
+    "extra_wait_longest": 84.327,
+    "extra_wait_at_the_edge": 21.318,
+    "km_per_order": 4.03,
+    "over_45_minutes": 0.352
+   }
+  },
+  "wide (8 km)": {
+   "before: 10 seconds = 1 km": {
+    "orders": 479.6,
+    "extra_wait": 37.587,
+    "extra_wait_p95": 89.548,
+    "extra_wait_longest": 129.085,
+    "extra_wait_at_the_edge": 41.641,
+    "km_per_order": 6.126,
+    "over_45_minutes": 0.511
+   },
+   "now: 5 minutes = 1 km": {
+    "orders": 479.6,
+    "extra_wait": 28.173,
+    "extra_wait_p95": 64.479,
+    "extra_wait_longest": 102.854,
+    "extra_wait_at_the_edge": 28.478,
+    "km_per_order": 5.113,
+    "over_45_minutes": 0.414
+   }
+  },
+  "30 riders": {
+   "before: 10 seconds = 1 km": {
+    "orders": 278,
+    "extra_wait": 42.461,
+    "extra_wait_p95": 93.561,
+    "extra_wait_longest": 115.231,
+    "extra_wait_at_the_edge": 47.636,
+    "km_per_order": 5.325,
+    "over_45_minutes": 0.569
+   },
+   "now: 5 minutes = 1 km": {
+    "orders": 278,
+    "extra_wait": 29.758,
+    "extra_wait_p95": 65.605,
+    "extra_wait_longest": 93.423,
+    "extra_wait_at_the_edge": 30.853,
+    "km_per_order": 4.36,
+    "over_45_minutes": 0.43
+   }
+  },
+  "10 kitchens": {
+   "before: 10 seconds = 1 km": {
+    "orders": 560,
+    "extra_wait": 36.741,
+    "extra_wait_p95": 81.418,
+    "extra_wait_longest": 119.906,
+    "extra_wait_at_the_edge": 37.177,
+    "km_per_order": 4.911,
+    "over_45_minutes": 0.531
+   },
+   "now: 5 minutes = 1 km": {
+    "orders": 560,
+    "extra_wait": 26.774,
+    "extra_wait_p95": 58.635,
+    "extra_wait_longest": 93.036,
+    "extra_wait_at_the_edge": 25.667,
+    "km_per_order": 4.084,
+    "over_45_minutes": 0.4
+   }
+  },
+  "slow traffic (13 km/h)": {
+   "before: 10 seconds = 1 km": {
+    "orders": 462,
+    "extra_wait": 53.799,
+    "extra_wait_p95": 124.383,
+    "extra_wait_longest": 161.835,
+    "extra_wait_at_the_edge": 57.066,
+    "km_per_order": 5.088,
+    "over_45_minutes": 0.696
+   },
+   "now: 5 minutes = 1 km": {
+    "orders": 462,
+    "extra_wait": 37.934,
+    "extra_wait_p95": 86.358,
+    "extra_wait_longest": 130.758,
+    "extra_wait_at_the_edge": 33.096,
+    "km_per_order": 4.138,
+    "over_45_minutes": 0.628
+   }
+  },
+  "fast traffic (28 km/h)": {
+   "before: 10 seconds = 1 km": {
+    "orders": 661,
+    "extra_wait": 29.595,
+    "extra_wait_p95": 63.115,
+    "extra_wait_longest": 83.934,
+    "extra_wait_at_the_edge": 31.135,
+    "km_per_order": 4.98,
+    "over_45_minutes": 0.412
+   },
+   "now: 5 minutes = 1 km": {
+    "orders": 661,
+    "extra_wait": 20.341,
+    "extra_wait_p95": 44.584,
+    "extra_wait_longest": 69.932,
+    "extra_wait_at_the_edge": 18.671,
+    "km_per_order": 4.149,
+    "over_45_minutes": 0.19
+   }
+  },
+  "every offer is answered": {
+   "before: 10 seconds = 1 km": {
+    "orders": 558.8,
+    "extra_wait": 35.716,
+    "extra_wait_p95": 78.878,
+    "extra_wait_longest": 113.69,
+    "extra_wait_at_the_edge": 37.629,
+    "km_per_order": 4.923,
+    "over_45_minutes": 0.526
+   },
+   "now: 5 minutes = 1 km": {
+    "orders": 558.8,
+    "extra_wait": 24.948,
+    "extra_wait_p95": 57.259,
+    "extra_wait_longest": 92.978,
+    "extra_wait_at_the_edge": 22.194,
+    "km_per_order": 4.079,
+    "over_45_minutes": 0.355
+   }
+  },
+  "a third is ignored": {
+   "before: 10 seconds = 1 km": {
+    "orders": 558.8,
+    "extra_wait": 41.458,
+    "extra_wait_p95": 89.265,
+    "extra_wait_longest": 124.07,
+    "extra_wait_at_the_edge": 42.734,
+    "km_per_order": 5.224,
+    "over_45_minutes": 0.586
+   },
+   "now: 5 minutes = 1 km": {
+    "orders": 558.8,
+    "extra_wait": 28.02,
+    "extra_wait_p95": 62.56,
+    "extra_wait_longest": 92.596,
+    "extra_wait_at_the_edge": 25.757,
+    "km_per_order": 4.193,
+    "over_45_minutes": 0.417
+   }
+  },
+  "short rides (1.8 km)": {
+   "before: 10 seconds = 1 km": {
+    "orders": 676,
+    "extra_wait": 32.442,
+    "extra_wait_p95": 71.015,
+    "extra_wait_longest": 100.707,
+    "extra_wait_at_the_edge": 36.146,
+    "km_per_order": 3.589,
+    "over_45_minutes": 0.429
+   },
+   "now: 5 minutes = 1 km": {
+    "orders": 676,
+    "extra_wait": 19.296,
+    "extra_wait_p95": 45.174,
+    "extra_wait_longest": 71.712,
+    "extra_wait_at_the_edge": 19.756,
+    "km_per_order": 2.744,
+    "over_45_minutes": 0.15
+   }
+  },
+  "long rides (4.5 km)": {
+   "before: 10 seconds = 1 km": {
+    "orders": 462,
+    "extra_wait": 38.527,
+    "extra_wait_p95": 87.923,
+    "extra_wait_longest": 123.933,
+    "extra_wait_at_the_edge": 37.946,
+    "km_per_order": 6.569,
+    "over_45_minutes": 0.604
+   },
+   "now: 5 minutes = 1 km": {
+    "orders": 462,
+    "extra_wait": 30.476,
+    "extra_wait_p95": 70.143,
+    "extra_wait_longest": 104.133,
+    "extra_wait_at_the_edge": 26.287,
+    "km_per_order": 5.759,
+    "over_45_minutes": 0.544
+   }
+  }
+ },
+ "least_gain_on_any_evening": -0.001
+}

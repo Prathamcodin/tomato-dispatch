@@ -1,0 +1,22 @@
+{
+ "calm": {
+  "looks": 1219,
+  "two_minutes": 6.4,
+  "learned": 4.5
+ },
+ "busy": {
+  "looks": 6157,
+  "two_minutes": 22.6,
+  "learned": 10.9
+ },
+ "rush": {
+  "looks": 15234,
+  "two_minutes": 28.8,
+  "learned": 14.2
+ },
+ "heavy rush": {
+  "looks": 58868,
+  "two_minutes": 38.7,
+  "learned": 19.2
+ }
+}

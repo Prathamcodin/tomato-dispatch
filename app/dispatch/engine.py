@@ -52,6 +52,8 @@ log = logging.getLogger("tomato.dispatch")
 STEP_BACK_SECONDS = 0.25
 SLOW_FIRST_OFFER_MS = 1000
 MAX_ORDERS_PER_WAKE = 10
+LOOK_AT_ORDERS = 100
+NEAREST = 3  # so many of the nearest riders we can explain ourselves to
 
 
 @dataclass
@@ -115,6 +117,15 @@ def _left_waiting() -> tuple:
     of their own on the queue, which will see every rider there is by then. When a hundred riders came online together,
     each of them once searched for those too: 145 searches for ten new orders."""
     return Order.dispatch_attempts > 0, ~_has_open_offer()
+
+
+def _neediest_first(lat: float, lng: float) -> ColumnElement[float]:
+    """scoring.rank for a rider standing here, near enough and in SQL. When more orders wait than we can look at, the ones
+    we leave out have to be the ones that would not get this rider anyway. (By age alone, riders would be sent across the
+    city again: see scoring.py.)"""
+    north, east = (Order.pickup_lat - lat) * 111.2, (Order.pickup_lng - lng) * 111.2 * math.cos(math.radians(lat))
+    waited = func.extract("epoch", func.now() - Order.ready_at)
+    return func.sqrt(north * north + east * east) - waited / scoring.WAITING_SECONDS_PER_KM
 
 
 def _let_go() -> ColumnElement[bool]:
@@ -270,8 +281,8 @@ async def _needier_order(session: AsyncSession, order: Order, choice: Choice) ->
         select(Order)
         .where(*_waiting_near(rider.lat, rider.lng, reach_km("surge"), choice.fleet), Order.id != order.id)
         .where(*_left_waiting(), ~_asked_lately(rider.id))
-        .order_by(Order.ready_at)
-        .limit(100)
+        .order_by(_neediest_first(rider.lat, rider.lng))
+        .limit(LOOK_AT_ORDERS)
     )
     best: tuple[float, Order, scoring.Candidate] | None = None
     for other in rows:
@@ -322,8 +333,8 @@ async def work_for(rider_id: uuid.UUID) -> tuple[int, list[uuid.UUID]]:
         waiting = await session.scalars(
             select(Order)
             .where(*_waiting_near(lat, lng, reach_km("surge"), fleet), *_left_waiting(), ~_asked_lately(rider_id))
-            .order_by(Order.ready_at)
-            .limit(100)
+            .order_by(_neediest_first(lat, lng))
+            .limit(LOOK_AT_ORDERS)
         )
         distances = {o: haversine_km(lat, lng, o.pickup_lat, o.pickup_lng) for o in waiting}
         reachable = [o for o, distance in distances.items() if in_reach(o, distance)]
