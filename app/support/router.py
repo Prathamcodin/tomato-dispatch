@@ -15,6 +15,7 @@ from app.orders.service import get_order_for
 from app.schemas import ErrorResponse, SupportAnswer, SupportAsk
 from app.support import agent, fallback
 from app.support.tools import SupportTools, load_context, order_ids_in
+from app.support.understand import understand_beside
 from app.support.words import language_of
 
 router = APIRouter(prefix="/api/support", tags=["AI support"])
@@ -68,7 +69,7 @@ async def ask(
     await session.close()
     tools = SupportTools(ctx)
 
-    source, model = "claude", None
+    source, model, understood = "claude", None, None
     try:
         if agent.configured() and not await _ai_budget_left(request):
             raise agent.SupportUnavailable("AI budget for now is used up")
@@ -77,7 +78,9 @@ async def ask(
     except agent.SupportUnavailable as exc:
         log.info("support fallback", extra={"data": {"order_id": str(order.id), "why": str(exc)}})
         tools = SupportTools(ctx)
-        text, source, model = fallback.answer(body.question, tools), "fallback", None
+        reading = await understand_beside(body.question)
+        text, source, model = fallback.answer(body.question, tools, reading=reading), "fallback", None
+        understood = {"topics": list(reading.topics), "by": reading.by, "sure": reading.sure}
 
     delay = tools.report
     return {
@@ -90,5 +93,6 @@ async def ask(
         "evidence": tools.results,
         "source": source,
         "language": language_of(body.question),
+        "understood": understood,
         "model": model,
     }

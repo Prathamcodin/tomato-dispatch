@@ -10,3 +10,4 @@ pyjwt==2.15.1
 argon2-cffi==25.1.0
 anthropic==2.23.0
 httpx==0.29.0
+numpy==2.4.6

@@ -1,0 +1,62 @@
+# 60 casual questions in Hinglish and Hindi. For testing only, like test.txt.
+# Written before the model was trained with practice-hindi.txt, and no practice question was added because of them.
+where | yaar mera burger kidhar reh gaya
+where | dukaan wale ne banana shuru kiya kya
+where | ab tak kya progress hai order mein
+where | khana hotel se chala ki nahi
+where | खाना बनना शुरू हुआ क्या
+when | kitne bje tak pahuch jaega
+when | sham 7 tak ho jayega na
+when | bacche bhukhe hain kitna time bacha hai
+when | main 10 min me ghar pahuchunga tab tak aa jayega
+when | खाना आने में कितना समय बाकी है
+late | yaar had hai do ghante lag gaye
+late | itni slow service kyun hai aapki
+late | bola tha aadhe ghante mein, ab kitna time ho gaya dekho
+late | order lag bhag ek ghante se same jagah pe hai
+late | आधे घंटे का बोला था डेढ़ घंटा हो गया
+rider | jo ladka khana la raha hai wo kidhar hai
+rider | bhaiya ji kahan tak pahuche
+rider | gaadi ka number kya hai delivery wale ka
+rider | खाना लाने वाला कहाँ तक पहुँचा
+contact_rider | delivery wale ko bol do 2nd floor pe aana
+contact_rider | bande ka mobile number milega kya
+contact_rider | call kar raha hu par utha hi nahi raha
+contact_rider | डिलीवरी वाले से कहो कि गार्ड के पास रुके
+bad_rider | delivery wala bahut rude tha
+bad_rider | ladke ne mujhse alag se paise maange
+bad_rider | डिलीवरी वाले ने बहुत बुरी तरह बात की
+finding_rider | koi delivery ke liye taiyar nahi ho raha kya
+finding_rider | khana bana pada hai koi uthane nahi aaya
+finding_rider | डिलीवरी के लिए कोई मिला या नहीं
+cancel | bhai rehne de ab bahar kha liya
+cancel | ye order hatao mujhe nahi lena
+cancel | cancel ka button nahi mil raha cancel karna hai
+cancel | भाई ऑर्डर वापस ले लो नहीं चाहिए
+change | ghar ka number galat likh diya mene
+change | do coke aur daal do isme
+change | khane me mirch mat daalna
+change | मुझे डिलीवरी का पता बदलवाना है
+refund | mere paise kab lautaoge bhai
+refund | cancel hua tha uska paisa nahi aaya
+refund | पैसे वापस आने में कितने दिन लगेंगे
+payment | gpay se paise kat gaye dekho mila kya
+payment | bill me 50 rupaye extra kyu hai
+payment | कितने रुपये का हुआ मेरा ऑर्डर
+items | bhul gaya kya mangwaya tha maine
+items | meetha bhi order kiya tha na maine
+items | मेरे ऑर्डर में कौन कौन सी चीज़ें हैं
+delivered | ghar pe pahuch gaya kya parcel
+delivered | किसको दिया मेरा पार्सल
+missing | bol raha hai deliver ho gaya, mere paas to kuch nahi
+missing | koi mera khana utha ke le gaya
+missing | दिखा रहा है पहुँच गया लेकिन यहाँ कुछ नहीं है
+complaint | roti ekdum kadak aur thandi hai
+complaint | paneer mangaya tha chicken bhej diya
+complaint | aadhi cheezein to aayi hi nahi
+complaint | दाल में मक्खी थी
+thanks | bahut bahut dhanyawad ji
+someone_else | bagal wale ne kya mangaya hai
+human | kisi bande se baat karwa do yaar
+human | क्या मैं किसी आदमी से बात कर सकता हूँ
+other | aaj ipl me kaun jeetega

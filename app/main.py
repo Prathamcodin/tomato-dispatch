@@ -42,7 +42,7 @@ from app.orders.router import router as orders_router
 from app.payments.router import router as payments_router
 from app.restaurants.router import router as restaurants_router
 from app.riders.router import router as riders_router
-from app.support import agent
+from app.support import agent, reader
 from app.support.router import router as support_router
 from app.tracking.hub import hub, streams_end_when_told_to_stop
 
@@ -105,6 +105,7 @@ async def lifespan(app: FastAPI):
         log.exception("could not set up the admin account; the API still starts")
     if agent.configured():
         agent.get_client()
+    await asyncio.to_thread(reader.reader)  # our own model, so that the first question does not wait for it
     stop = asyncio.Event()
     beside_the_api = [asyncio.create_task(metrics.flush_loop(get_redis(), stop), name="metrics")]
     if settings.worker_mode == "embedded":

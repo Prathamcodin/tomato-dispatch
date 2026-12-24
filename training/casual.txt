@@ -1,0 +1,62 @@
+# 60 casual questions, the way people type when they are hungry. For testing only, like test.txt.
+# Written before the last training, and no practice question was added because of them.
+where | whats the deal with my noodles
+where | did they start on my order or nah
+where | is my curry done cooking
+where | food still in the shop?
+where | any sign of my sushi
+when | how much more waiting
+when | do i have 5 mins to grab a coffee
+when | will it land before 8 30
+when | party starts at six are we gonna have food
+when | when do i need to be home for this
+late | bruh its been forever
+late | i couldve walked there and back by now
+late | 90 minutes for a salad are you kidding me
+late | why is it not moving forward at all
+late | thought this was supposed to be quick
+rider | who is the dude with my food
+rider | is he anywhere near
+rider | which vehicle should i look out for
+contact_rider | can i text the guy
+contact_rider | pls let the rider know the gate is locked
+contact_rider | hes not responding to me
+bad_rider | the guy was so disrespectful
+bad_rider | he made me walk to the corner to get it
+bad_rider | driver asked for a tip like three times and got mad
+finding_rider | still no one to bring it?
+finding_rider | is someone gonna take my order or not
+finding_rider | how come zero drivers
+cancel | scrap that order
+cancel | dont bother bringing it
+cancel | lol i ordered by accident help
+cancel | can we just call this whole thing off
+change | ugh i put my old address
+change | can i get an extra dip with it
+change | make that a large please
+refund | i better get my money back for this
+refund | hows the refund going
+refund | you gonna pay me back or what
+payment | did the payment even work
+payment | why am i paying more than the menu says
+payment | was that 600 or 650 in the end
+payment | paid already didnt i
+items | lol what did i even order
+items | is there dessert in there too
+items | did i go for the spicy one
+delivered | is it there yet
+delivered | who grabbed the food at the door
+missing | um the app says delivered and there is nothing here
+missing | pretty sure someone nicked my pizza
+missing | i never got anything what the hell
+complaint | my fries are cold and sad
+complaint | they gave me chicken i said paneer
+complaint | half the stuff isnt in the bag
+complaint | the lid popped and theres soup everywhere
+thanks | thx a bunch
+thanks | sweet
+someone_else | what did the people next door get
+human | put me through to someone
+human | am i chatting with a bot
+other | who won the game last night
+other | can you do my homework

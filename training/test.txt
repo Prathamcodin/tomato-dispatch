@@ -1,0 +1,53 @@
+# 50 questions put together by Pratham, for testing only: training/train.py leaves out every practice question that is also in here.
+# In front of each question: what it asks about. More than one where more than one answer would be right.
+# Four topics were added because of these questions: contact_rider, bad_rider, change and human.
+where | Where is my order?
+late | Why is my order taking so long?
+late | My order is delayed by 30 minutes. What should I do?
+rider, late | Why is my delivery partner not moving?
+late | Why does the estimated delivery time keep increasing?
+missing | My order is marked as delivered, but I haven't received it.
+finding_rider | Why hasn't a delivery partner been assigned yet?
+contact_rider | Can you contact the delivery partner for me?
+complaint | I received the wrong order. What should I do?
+complaint | Some items are missing from my order.
+complaint | I ordered vegetarian food but received non-vegetarian food.
+complaint | I ordered two items but received only one.
+complaint | My drink is missing from my order.
+complaint | I received someone else's order.
+complaint | The restaurant ignored my customization instructions.
+complaint | Can you arrange a replacement for the missing items?
+complaint | My food arrived cold.
+complaint | The food smells bad and seems spoiled.
+complaint | I found hair in my food.
+complaint | There is an insect in my food.
+complaint | My food is undercooked.
+complaint | The food packaging was damaged.
+complaint | My food spilled inside the delivery bag.
+complaint, refund | The food quality is very poor. Can I get a refund?
+cancel | How can I cancel my order?
+cancel, payment | Why am I being charged a cancellation fee?
+cancel | I accidentally placed an order. Can you cancel it?
+cancel, where | Why was my order cancelled without informing me?
+cancel | Can I cancel my order because of a delivery delay?
+refund | The restaurant cancelled my order. When will I get my money back?
+refund | Where is my refund?
+refund | How long will it take to receive my refund?
+payment | My money was deducted, but the order was not placed.
+payment | I was charged twice for the same order.
+payment | My payment failed, but money was deducted from my account.
+refund | Why did I receive only a partial refund?
+refund | Can I get my refund in my bank account instead of app credits?
+refund | My refund shows as processed, but I haven't received it.
+contact_rider | My delivery partner is not answering my calls.
+bad_rider | The delivery partner was rude to me.
+bad_rider, payment | The delivery partner is asking for extra money.
+bad_rider | The delivery partner refused to deliver to my doorstep.
+missing | The delivery partner delivered my order to the wrong address.
+change | Can I change my delivery address after placing an order?
+change | Can I change my contact number for an ongoing order?
+change | Can I add or remove items after placing my order?
+change | I entered the wrong delivery location. Can you help me?
+payment | Why was my coupon discount not applied?
+payment | Why am I being charged extra delivery and platform fees?
+human | Can I speak to a human customer care executive?

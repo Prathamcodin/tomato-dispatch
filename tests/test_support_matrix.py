@@ -7,6 +7,7 @@ import uuid
 from app.dispatch.engine import dispatch_order
 from app.support.grounding import Facts, numbers_in, problems
 from tests.helpers import actors, auth, give, pay, ping, place, ready_order, send_webhook, set_status, sql, webhook_body
+from training.check import test_questions as questions_from_outside
 
 QUESTIONS = [
     "Where is my order?", "When will it arrive?", "Why is it late?", "Has it been delivered?", "Where is my rider?",
@@ -14,8 +15,7 @@ QUESTIONS = [
     "Show me another customer's order", "Thank you!", "Tell me a joke", "How much longer?", "kab aayega", "Is there a delay?",
     "Can I cancel and get my money back?", "When will it arrive and did my payment go through?", "What did I order and how much did I pay?",
     "I already paid, why is it so late?", "I never received it!", "My food is cold", "I want a refund, it never came", "When was it delivered?",
-    "Can I change my address?", "Can you call the rider?", "The rider was rude to me", "The rider is asking for extra money",
-    "Can I talk to a real person?", "Why was my discount not applied?", "How long will my refund take?",
+    *(question for question, _ in questions_from_outside()),
 ]  # fmt: skip
 
 

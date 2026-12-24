@@ -1,0 +1,1332 @@
+The same as practice.txt in Hindi and Hinglish. The model reads Hindi letters as Latin ones: "मेरा ऑर्डर" becomes "mera ordar".
+
+# where
+mera order kahan hai bhai
+khana kahan pahuncha abhi
+mere order ka status batao
+kya haal hai mere order ka
+order ka kuch pata chala
+khana bana ki nahi
+khana taiyar hai kya
+khana ready hua kya
+restaurant ne order accept kiya
+restaurant ne bana diya kya
+kitchen mein kya chal raha hai
+abhi ban raha hai kya
+order nikla kya restaurant se
+khana nikal gaya kya
+rider ne khana utha liya kya
+pickup ho gaya kya
+order confirm hua kya
+order gaya ki nahi restaurant ko
+mera parcel kahan hai
+mera parcel kahan tak aaya
+track karna hai order
+order track karo
+update do yaar
+koi update hai kya
+thoda batao order ka
+mera biryani kahan hai
+pizza kahan reh gaya
+khana kis stage pe hai
+order dekh ke batao
+kahan hai khana
+abhi order kahan hai
+mera khana restaurant se nikla
+kya mera order ban gaya
+khana pack ho gaya kya
+मेरा खाना कहाँ है
+ऑर्डर कहाँ है
+ऑर्डर का क्या हाल है
+ऑर्डर की स्थिति बताइए
+खाना बन गया क्या
+खाना अभी बन रहा है क्या
+रेस्टोरेंट ने ऑर्डर ले लिया क्या
+खाना रेस्टोरेंट से निकला क्या
+ऑर्डर ट्रैक करना है
+कोई अपडेट है क्या
+मेरा पार्सल कहाँ है
+खाना पैक हो गया क्या
+ऑर्डर कन्फर्म हुआ क्या
+अभी ऑर्डर कहाँ तक पहुँचा
+order abhi kis stage par hai
+khana banna chalu hua kya
+kitchen ne order le liya kya
+chef ne banana start kiya
+kya mera khana chulhe par hai
+abhi tak bana hai ya nahi
+khana ban chuka hai kya
+dukaan se nikal gaya kya
+hotel se nikla kya khana
+restaurant wale kya kar rahe hain
+unhone order dekha bhi hai ya nahi
+order laga ki nahi laga
+mera order pakka hua na
+bhaiya mera khana ka kya hua
+mere saman ka kya hua
+parcel nikla kya wahan se
+khana raste mein hai kya
+gaadi mein rakh diya kya khana
+rider ke paas pahunch gaya kya khana
+status kya dikha raha hai
+kaha tak pahucha mera khana
+mera khana ghoom kaha raha hai
+dekho na order kahan hai
+zara check karo mera order
+khane ki kya position hai
+dosa ban gaya kya
+momos kahan reh gaye mere
+खाना किस स्टेज पर है
+खाना बनना चालू हुआ क्या
+दुकान से निकल गया क्या
+होटल से खाना निकला क्या
+खाना रास्ते में है क्या
+ज़रा देखो मेरा ऑर्डर कहाँ है
+मेरे खाने का क्या हुआ
+ऑर्डर लगा कि नहीं
+रसोई में क्या चल रहा है
+
+# when
+kab tak aayega khana
+kab aa raha hai
+kitni der aur
+kitni der mein aayega
+aur kitni der lagegi
+kitna time aur
+kitne minute mein aayega
+kitne baje aayega
+kitne baje tak milega
+jaldi aayega kya
+kab milega mujhe
+khana kab tak pahuchega
+order kab tak deliver hoga
+delivery kab hogi
+aur kitna intezaar
+kitna intezar karna padega
+kab tak wait karna hai
+9 baje se pehle aa jayega
+lunch time tak mil jayega kya
+mehmaan aa rahe hain khana kab aayega
+bhookh se mar raha hu kab aayega
+bhook lag rahi hai jaldi bhejo
+thoda jaldi bhejo
+jaldi karo yaar
+mujhe nikalna hai kab tak aayega
+eta kya hai
+expected time kya hai
+kitna door hai abhi
+pahunchne mein kitna time
+aaj raat tak aa jayega na
+5 minute mein aa jayega kya
+kya main nahane ja sakta hu tab tak
+खाना कब तक आएगा
+कब मिलेगा खाना
+और कितनी देर लगेगी
+कितने बजे तक आ जाएगा
+और कितना इंतज़ार करूँ
+जल्दी भेजिए भूख लगी है
+डिलीवरी कब होगी
+कितना समय और
+क्या आठ बजे से पहले आ जाएगा
+कितनी देर में पहुँचेगा
+बहुत भूख लगी है कब आएगा
+थोड़ा जल्दी कीजिए
+kitna time bacha hai
+kitna waqt aur
+kitna samay aur lagega
+kitne baje pahunchega
+kitni der baaki hai
+kitni der ka kaam hai aur
+kab tak ho jayega
+kab tak pahunch jayega ghar
+raat 9 tak aa jayega kya
+office se nikalne se pehle aa jayega
+bachche bhookhe hain kab aayega
+sab bhookhe baithe hain kab tak
+thali lagau kya abhi
+kya abhi plate laga du
+paani garam karu kya abhi
+kab niche aana hai mujhe
+gate pe kab aau
+kab tak ruku
+jaldi karwa do please
+thoda fast karo na
+speed badhao yaar
+do minute mein aa jayega kya
+kitne der me
+kitna tym lagega
+lunch break khatam hone wala hai aa jayega na
+train ka time ho raha hai kab aayega
+namaz ka waqt hai kab tak aayega
+movie shuru hone se pehle mil jayega
+खाना आने में कितना टाइम है
+कितना वक़्त और लगेगा
+कितनी देर बाकी है
+रात नौ बजे तक आ जाएगा
+कब तक हो जाएगा
+बच्चे भूखे हैं कब आएगा
+क्या मैं अभी नीचे आऊँ
+थोड़ा जल्दी करवा दीजिए
+कितने बजे पहुँचेगा
+
+# late
+itni der kyu ho rahi hai
+itna late kyu
+order late kyu hai
+bahut late ho gaya
+kitna late karoge
+itna slow kyu hai
+1 ghanta ho gaya
+ek ghante se upar ho gaya
+do ghante ho gaye
+40 minute se wait kar raha hu
+kab se baitha hu
+kab se intezaar kar rahe hain
+abhi tak nahi aaya
+abhi tak khana nahi aaya
+30 minute bola tha
+aapne 30 minute bola tha ek ghanta ho gaya
+time pe kyu nahi aaya
+time nikal gaya
+der kyu lag rahi hai
+der ho rahi hai bahut
+kahan atka hai order
+order atka hua hai
+kahan phas gaya
+itni deri kyu
+deri ka karan kya hai
+late kyu ho raha hai batao
+har baar late karte ho
+kya problem hai itna time
+khana thanda ho jayega itni der mein
+traffic hai kya
+baarish ki wajah se late hai kya
+time badhta ja raha hai
+eta badh raha hai kyu
+इतनी देर क्यों लग रही है
+ऑर्डर लेट क्यों है
+एक घंटा हो गया
+एक घंटे से इंतज़ार कर रहा हूँ
+अभी तक नहीं आया
+समय पर क्यों नहीं आया
+देरी का कारण क्या है
+बहुत देर हो गई है
+तीस मिनट बोला था
+ऑर्डर कहाँ अटका है
+समय बढ़ता जा रहा है
+कब से इंतज़ार कर रहे हैं
+had ho gayi yaar itni der
+itna time koi leta hai kya
+do ghante se bhookha baitha hu
+subah se wait kar raha hu
+aadha ghanta bola tha dedh ghanta ho gaya
+bees minute bola tha ab tak nahi
+kitna aur late karenge
+roz late karte ho
+kitni slow service hai
+service bahut slow hai
+itni lapparwahi
+order ek hi jagah pe atka hai
+kaafi der se status same hai
+status change hi nahi ho raha
+kab se preparing dikha raha hai
+preparing pe hi atka hai
+itne time mein to main khud bana leta
+khud ja ke le aata itne mein
+khana aate aate subah ho jayegi
+der pe der ho rahi hai
+kyu nahi aa raha khana
+abhi tak pahucha kyu nahi
+kis wajah se late hai
+kya chakkar hai itna late
+time se kyu nahi aata kabhi
+bahut wait karwa rahe ho
+wait kar kar ke thak gaya
+और कितनी देर करोगे
+दो घंटे से भूखे बैठे हैं
+आधा घंटा बोला था डेढ़ घंटा हो गया
+इतनी धीमी सर्विस
+स्टेटस बदल ही नहीं रहा
+इंतज़ार करते करते थक गए
+किस वजह से देर हो रही है
+खाना क्यों नहीं आ रहा
+हद हो गई यार
+
+# rider
+rider kahan hai mera
+rider kaun hai
+kaun la raha hai order
+delivery boy kaun hai
+delivery boy kahan hai
+delivery boy kahan pahuncha
+rider kitni door hai
+rider kitna door hai mere ghar se
+driver kahan hai
+rider ka naam kya hai
+rider kis gaadi pe hai
+rider bike pe hai kya
+rider ruk gaya hai kya
+rider hil nahi raha
+rider ek hi jagah khada hai
+rider galat raste ja raha hai
+rider ulta ja raha hai
+rider raasta bhatak gaya kya
+rider paas mein hai kya
+rider aas paas hai kya
+woh kahan hai abhi
+map pe rider dikh raha hai
+mera rider dikhao
+rider restaurant pahuncha kya
+kaun aayega delivery karne
+kis ke paas hai mera khana
+ladka kahan pahuncha
+delivery wale bhaiya kahan hain
+राइडर कहाँ पहुँचा
+राइडर कितनी दूर है
+डिलीवरी बॉय कहाँ है
+डिलीवरी बॉय का नाम क्या है
+कौन ला रहा है खाना
+राइडर रुका हुआ है
+राइडर गलत रास्ते पर है
+राइडर पास में है क्या
+मेरा खाना किसके पास है
+राइडर बाइक पर है क्या
+delivery karne wala kahan hai
+khana lane wala kahan hai
+jo khana la raha hai woh kaun hai
+banda kahan pahuncha
+banda kidhar hai abhi
+woh ladka kitni door hai
+bhaiya kahan tak aa gaye
+bhaiya kitna door hain
+kis cheez se aa raha hai rider
+scooter pe hai ya bike pe
+gaadi number kya hai rider ka
+uski gaadi ka number
+rider ki photo dikhao
+rider abhi signal pe hai kya
+rider meri gali mein hai kya
+rider aage nikal gaya
+rider doosri taraf ja raha hai
+rider wahin khada hai kab se
+rider chal kyu nahi raha
+delivery partner kaun hai
+delivery partner kahan hai
+captain kahan hai
+naam batao delivery wale ka
+kaun bhej rahe ho
+mere order ka rider kaun hai
+खाना लाने वाला कहाँ है
+डिलीवरी वाला कितनी दूर है
+लड़का कहाँ तक पहुँचा
+राइडर की गाड़ी का नंबर क्या है
+राइडर दूसरी तरफ जा रहा है
+राइडर वहीं खड़ा है
+कौन लेकर आ रहा है
+डिलीवरी वाले भैया कहाँ हैं
+
+# contact_rider
+rider ka number do
+rider ka number chahiye
+rider ka phone number batao
+delivery boy ka number do
+delivery wale ka number
+rider se baat karao
+rider se baat karni hai mujhe
+rider ko phone lagao
+rider ko call karna hai
+rider ka phone nahi lag raha
+rider call nahi utha raha
+delivery boy phone nahi utha raha
+rider ka phone band hai
+rider ko bol do niche aana hai
+rider ko batao main ghar pe hu
+rider ko bolna ghanti bajaye
+unko bolo thoda wait kare
+driver ko message bhejna hai
+rider ko location bhejni hai
+rider jawab nahi de raha
+woh phone nahi utha raha
+usko call karo
+uska number do
+bhaiya ko bolo jaldi aaye
+rider se contact kaise karu
+राइडर का नंबर चाहिए
+राइडर से बात करनी है
+राइडर को फ़ोन लगाओ
+डिलीवरी बॉय का नंबर दो
+राइडर कॉल नहीं उठा रहा
+राइडर का फ़ोन बंद है
+राइडर को बोलो गेट पर आए
+उनका नंबर दीजिए
+राइडर को बता दो मैं घर पर हूँ
+us bande ka number do
+bande se baat karao
+ladke ka phone number do
+delivery wale bhaiya ka number do
+delivery wale se baat karni hai
+usse bolo lift se aa jaye
+usko bolo gate number 2 pe aaye
+unse kehna door pe rakh de
+delivery wale ko bolo bell mat bajana
+usko location samjhani hai
+rasta batana hai rider ko
+rider ko mera number de do
+rider ko message kar do
+call lag nahi raha rider ka
+phone switch off aa raha hai uska
+ring ja rahi hai utha nahi raha
+kitni baar call kiya uthata nahi
+mera call kaat diya usne
+koi response nahi rider ka
+rider se sampark kaise hoga
+usko jaldi aane ko bolo
+delivery partner ka contact do
+डिलीवरी वाले का नंबर दो
+उससे कहो गेट पर रुके
+उनसे कहना घंटी न बजाएँ
+राइडर को मेरा नंबर दे दो
+राइडर को रास्ता बताना है
+कितनी बार कॉल किया उठाता नहीं
+उसका फ़ोन बंद आ रहा है
+राइडर को मैसेज कर दो
+डिलीवरी वाले से बात कराओ
+
+# bad_rider
+rider ne gaali di
+rider badtameez tha
+delivery boy badtameezi kar raha tha
+rider ne gussa kiya
+rider ne chillaya mujh par
+rider paise maang raha tha
+delivery boy tip maang raha hai
+rider 50 rupaye extra maang raha hai
+rider zyada paise maang raha hai
+rider upar nahi aa raha
+rider ne upar aane se mana kar diya
+rider ne bola niche aao
+rider darwaze tak nahi aaya
+rider ne khana phenk diya
+rider ne jhagda kiya
+rider ne dhamki di
+rider sharabi tha
+rider ka behaviour bahut kharab tha
+rider ki complaint karni hai
+delivery boy ki shikayat karni hai
+aise rider ko mat bhejo
+rider ne galat baat ki
+rider ne mera khana khola
+राइडर ने गाली दी
+राइडर बदतमीज़ था
+राइडर पैसे माँग रहा है
+डिलीवरी बॉय ज़्यादा पैसे माँग रहा है
+राइडर ऊपर नहीं आ रहा
+राइडर ने झगड़ा किया
+राइडर की शिकायत करनी है
+राइडर ने धमकी दी
+राइडर का व्यवहार खराब था
+ladka bahut badtameez tha
+delivery wale ne gandi gaali di
+delivery wala gussa kar raha tha
+usne mujhse galat tareeke se baat ki
+usne mere saath badsulooki ki
+usne khana zameen pe phenk diya
+woh khana gate pe phenk ke chala gaya
+usne upar aane ke paise maange
+delivery wala alag se paise maang raha hai
+tip ke liye pareshan kar raha tha
+cash maang raha tha jabki online pay kiya hai
+usne kaha niche aake le jao
+seedhi chadhne se mana kar diya
+woh ladne laga mujhse
+usne darwaza peeta zor zor se
+rider ki shikayat likhao
+us bande ki complaint karni hai
+bahut hi ghatiya behaviour delivery wale ka
+usne mera packet khol diya
+लड़का बहुत बदतमीज़ था
+डिलीवरी वाले ने गाली दी
+उसने खाना ज़मीन पर फेंक दिया
+डिलीवरी वाला अलग से पैसे माँग रहा है
+उसने ऊपर आने से मना कर दिया
+उसने गलत तरीके से बात की
+डिलीवरी वाले की शिकायत लिखनी है
+वह मुझसे लड़ने लगा
+rider ne darwaze tak aane se mana kiya
+delivery wala ghar tak dene se mana kar raha hai
+राइडर ने दरवाज़े तक आने से मना किया
+
+# finding_rider
+rider mila kya
+rider mil gaya kya
+rider assign hua kya
+rider assign kyu nahi hua
+abhi tak rider nahi mila
+koi rider nahi hai kya
+koi rider available hai kya
+rider kab milega
+rider dhund rahe ho kya
+abhi bhi rider dhoondh rahe hain
+koi order le kyu nahi raha
+kisi ne accept kiya kya
+kisi ne mera order uthaya
+koi leke kyu nahi aa raha
+khana ready hai par koi lene nahi aaya
+koi delivery boy kyu nahi mil raha
+sab rider busy hain kya
+rider ne mana kar diya kya
+rider ne reject kiya kya
+rider badal gaya kya
+dusra rider bhejo
+naya rider kyu aaya
+kitne rider ko pucha
+koi aayega lene ya nahi
+राइडर मिला क्या
+अभी तक राइडर नहीं मिला
+कोई राइडर क्यों नहीं मिल रहा
+राइडर कब मिलेगा
+किसी ने ऑर्डर लिया क्या
+सारे राइडर व्यस्त हैं क्या
+खाना तैयार है पर कोई लेने नहीं आया
+दूसरा राइडर भेजो
+राइडर क्यों बदल गया
+राइडर असाइन हुआ क्या
+koi rider nahi le raha kya order
+koi banda nahi mila kya
+koi ladka mila delivery ke liye
+delivery ke liye koi hai ya nahi
+delivery wala mila kya
+partner assign hua ya nahi
+abhi tak kisi ne nahi uthaya
+khana pada hai koi lene nahi aa raha
+khana ban ke rakha hai koi le jane wala nahi
+rider ki kami hai kya
+rider khatam ho gaye kya
+sab rider kahan gaye
+kab tak rider dhoondoge
+rider search ho raha hai kab se
+searching hi dikha raha hai
+kisi rider ne haan bola kya
+rider ne order chhod diya kya
+rider ne cancel kar diya kya
+naya banda kyu bheja
+pehle wala rider kahan gaya
+doosra banda bhej do
+कोई लड़का मिला डिलीवरी के लिए
+डिलीवरी वाला मिला क्या
+अभी तक किसी ने नहीं उठाया
+खाना रखा है कोई ले जाने वाला नहीं
+राइडर की कमी है क्या
+कब तक राइडर ढूँढोगे
+पहले वाला राइडर कहाँ गया
+राइडर ने मना कर दिया क्या
+
+# cancel
+order cancel karna hai mujhe
+cancel kar do order
+cancel karo please
+order cancel kaise karu
+kya main cancel kar sakta hu
+cancel ho sakta hai kya
+mujhe nahi chahiye ab
+nahi chahiye rehne do
+khana nahi chahiye
+order nahi chahiye ab
+mat bhejna
+mat bhejo khana
+rehne do ab
+chhodo rehne do
+order hata do
+order band kar do
+galti se order ho gaya cancel karo
+galti se ho gaya
+bacche ne order kar diya galti se
+do baar order ho gaya ek cancel karo
+mann badal gaya
+plan badal gaya nahi chahiye
+ghar pe nahi hu mat bhejo
+hum bahar ja rahe hain cancel kar do
+itna late hai to cancel karo
+order wapas le lo
+khana mat banao
+order kisne cancel kiya
+mera order cancel kyu ho gaya
+cancel karne ke paise lagenge kya
+ऑर्डर कैंसिल करना है
+कैंसिल कर दीजिए
+ऑर्डर रद्द कैसे करूँ
+अब नहीं चाहिए
+खाना मत भेजो
+रहने दीजिए
+गलती से ऑर्डर हो गया
+ऑर्डर हटा दो
+मन बदल गया
+हम घर पर नहीं हैं मत भेजिए
+ऑर्डर क्यों रद्द हुआ
+क्या मैं रद्द कर सकता हूँ
+rehne de bhai
+chhod de bhai nahi chahiye
+bahar kha liya humne
+ghar pe khana ban gaya ab nahi chahiye
+mood nahi hai ab cancel karo
+bhook mar gayi rehne do
+order nahi lena mujhe
+mujhe nahi lena ye order
+hata do ye order
+wapas bhej do khana
+khana wapas le jao
+le jao wapas nahi chahiye
+kaise cancel hoga ye
+cancel ka option kahan hai
+cancel wala button kahan hai
+cancel nahi ho raha mujhse
+jaldi se cancel karo
+abhi ke abhi cancel karo
+banana mat shuru karna cancel hai
+order rukwa do
+order rukwao abhi
+galat order de diya maine cancel karo
+test kar raha tha cancel kar do
+2 order lag gaye ek hatao
+kya ab bhi cancel ho sakta hai
+cancel kyu hua mera order
+kisne cancel kiya
+रहने दे भाई
+बाहर खा लिया हमने
+मुझे नहीं लेना यह ऑर्डर
+यह ऑर्डर हटाओ
+ऑर्डर वापस ले जाओ
+ऑर्डर रुकवा दो
+कैंसिल का बटन कहाँ है
+अभी के अभी कैंसिल करो
+घर पर खाना बन गया अब नहीं चाहिए
+
+# change
+address badal do
+address galat hai
+mera address galat likha hai
+maine galat address daal diya
+galat pata de diya maine
+naya address hai
+dusre address pe bhejo
+office pe bhej do ghar pe nahi
+pata badalna hai
+flat number galat hai
+phone number badalna hai
+mera number galat hai
+order mein ek cheez aur add karni hai
+ek naan aur add karo
+do roti aur chahiye
+pyaaz mat dalna
+mirchi kam rakhna
+bina pyaaz ke banana
+thoda kam teekha banana
+extra chutney bhej dena
+chammach bhi bhejna
+coke ki jagah pepsi kar do
+ek item hata do order se
+order edit karna hai
+order mein change karna hai
+kya main order change kar sakta hu
+time change karna hai
+thoda late bhejna
+पता बदलना है
+मेरा पता गलत है
+मैंने गलत पता दे दिया
+दूसरे पते पर भेज दो
+फ़ोन नंबर बदलना है
+ऑर्डर में कुछ जोड़ना है
+एक नान और जोड़ दो
+प्याज़ मत डालना
+मिर्च कम रखना
+एक आइटम हटा दो
+चम्मच भी भेज देना
+address change karwana hai
+address theek karo
+address mein galti ho gayi
+flat number likhna bhool gaya
+ghar ka number galat hai
+gali number galat daal diya
+building ka naam galat likh diya
+pin code galat hai
+purana address chala gaya
+address purana wala hai naya daalo
+mummy ke ghar bhej do
+location galat select ho gayi
+mobile number change karo
+ek plate aur bhej do
+do samose aur daal do
+ek aur roti jod do
+thoda extra gravy dalna
+namak kam dalna
+teekha kam karna
+bina mirchi ke chahiye
+lehsun mat dalna
+cheese extra kar do
+bada size kar do
+chhota wala nahi bada chahiye
+rice ki jagah roti kar do
+isme se paneer hata do
+plastic chammach mat bhejna
+note likhna hai restaurant ko
+घर का नंबर गलत लिख दिया
+एड्रेस ठीक करो
+पता पुराना है
+दो समोसे और डाल दो
+मिर्च मत डालना
+नमक कम डालना
+बड़ा साइज़ कर दो
+मोबाइल नंबर बदलना है
+मम्मी के घर भेज दो
+इसमें से पनीर हटा दो
+
+# refund
+refund chahiye mujhe
+refund kab milega mujhe
+refund kab aayega
+mera refund kahan hai
+refund ka kya hua
+refund nahi aaya abhi tak
+refund status batao
+paisa wapas chahiye
+paise wapas karo mere
+mere paise lautao
+paise kab wapas milenge
+paisa kab aayega wapas account mein
+kitne din mein refund aayega
+aadha refund kyu mila
+pura paisa wapas chahiye
+refund bank account mein chahiye
+wallet mein nahi bank mein refund do
+order cancel hua paisa kahan hai
+paise wapas milenge kya
+mujhe mera paisa do
+compensation do
+late hua to discount do
+refund kaise milega
+paise wapas kar do yaar
+रिफंड चाहिए
+रिफंड कब आएगा
+मेरा रिफंड कहाँ है
+रिफंड अभी तक नहीं आया
+मेरे पैसे लौटाओ
+पैसे कब वापस मिलेंगे
+पूरे पैसे वापस चाहिए
+कितने दिन में रिफंड मिलेगा
+पैसे बैंक में वापस करो
+ऑर्डर रद्द हुआ तो पैसे कहाँ हैं
+आधा रिफंड क्यों मिला
+paisa kab lautaoge
+mere paise lauta do
+paisa kahan gaya mera
+mera paisa kab milega
+cancel ke baad paisa nahi aaya
+cancel kiya tha paise wapas nahi mile
+refund bola tha aaya nahi
+refund ka message aaya par paisa nahi
+kitne din lagte hain paisa aane mein
+paise account mein kab dikhenge
+bank mein nahi aaya refund
+pura refund kyu nahi diya
+kam paise wapas aaye
+thode hi paise wapas aaye
+baaki paise kab doge
+refund karwa do
+refund process kaise hota hai
+mujhe apna paisa chahiye bas
+paise wapas do warna complaint karunga
+jo paise diye the wapas karo
+khana nahi mila to paise kyu du
+order hi nahi aaya paisa lautao
+der se aaya to paise kam karo
+मेरे पैसे लौटा दो
+कैंसिल के बाद पैसे नहीं आए
+पैसे आने में कितने दिन लगते हैं
+पूरा रिफंड क्यों नहीं दिया
+बाकी पैसे कब दोगे
+रिफंड करवा दो
+जो पैसे दिए थे वापस करो
+मेरा पैसा कहाँ गया
+कम पैसे वापस आए
+
+# payment
+payment hua kya
+payment ho gaya na
+payment success hua kya
+payment fail ho gaya mera
+payment atak gaya
+paise kat gaye kya
+paise kat gaye account se
+paisa kat gaya order nahi hua
+do baar paisa kat gaya
+double payment ho gaya
+kitna hua total
+total kitna hai
+bill kitna bana
+kitne ka order hai
+itna mehnga kyu
+zyada paise kyu kaate
+extra charge kyu lagaya
+delivery charge kitna hai
+ye platform fee kya hai
+coupon kyu nahi laga
+discount nahi mila
+cash de sakta hu kya
+cash on delivery hai kya
+upi se kar sakta hu kya
+bill bhejo
+receipt chahiye
+invoice bhej do
+rider ko paise dene hain kya
+kuch aur dena hai kya
+paid hai na mera order
+पेमेंट हो गया क्या
+पेमेंट फेल हो गया
+पैसे कट गए पर ऑर्डर नहीं हुआ
+दो बार पैसे कट गए
+कुल कितना हुआ
+बिल कितना है
+इतना महंगा क्यों है
+डिलीवरी चार्ज कितना है
+कूपन क्यों नहीं लगा
+क्या मैं कैश दे सकता हूँ
+बिल भेज दीजिए
+ज़्यादा पैसे क्यों काटे
+paise pahunche kya aapko
+paisa mila kya aapko
+paytm se diya hai mila kya
+phonepe se payment kiya dekho
+payment pending dikha raha hai
+payment karne ke baad bhi unpaid dikha raha hai
+account se kat gaya par unpaid hai
+card se do baar kata
+zyada kaat liya paisa
+kitne rupaye hue
+kitne rupaye ka order hai mera
+kitne paise dene hain
+bill mein zyada kyu hai
+bill mein kya kya joda hai
+itne paise kis cheez ke
+100 rupaye extra kyu lage
+menu mein kam tha yahan zyada kyu
+offer laga kyu nahi
+promo code lagaya tha kam nahi hua
+gst kitna laga
+packing charge kis baat ka
+cash chalega kya
+card chalega kya
+payment kaise karu
+delivery wale ko cash dena hai kya
+bill ki photo bhejo
+पैसे मिले क्या आपको
+पेमेंट पेंडिंग दिखा रहा है
+ज़्यादा पैसे काट लिए
+कितने पैसे देने हैं
+बिल में ज़्यादा क्यों है
+मेन्यू में कम था यहाँ ज़्यादा क्यों
+पैकिंग चार्ज किस बात का
+ऑफर क्यों नहीं लगा
+कैश चलेगा क्या
+यह कितने का हुआ
+
+# items
+maine kya order kiya
+kya order kiya tha maine batao
+order mein kya kya hai
+order mein kya hai dikhao
+kya mangaya tha maine
+kitni roti order ki thi
+kitne naan hain order mein
+coke order ki thi kya
+raita hai kya order mein
+sweet dish hai kya saath mein
+kya kya aa raha hai
+kya aayega khane mein
+items batao mere order ke
+list dikhao order ki
+veg hai ya non veg mera order
+spicy wala order kiya tha kya
+chutney saath mein hai kya
+poora order kya hai
+kitne item hain
+मैंने क्या ऑर्डर किया
+ऑर्डर में क्या है
+क्या क्या मँगाया था
+कितनी रोटी ऑर्डर की थी
+ऑर्डर की लिस्ट दिखाओ
+कितने आइटम हैं
+क्या साथ में रायता है
+वेज है या नॉनवेज
+kya mangwaya tha maine
+yaad nahi kya order kiya
+bhool gaya kya mangaya tha
+order mein kaun kaun si cheezein hain
+kaun si sabzi mangayi thi
+kitni plate mangayi thi
+roti mangayi thi ya naan
+gulab jamun bhi mangaya tha na
+cold drink bhi hai kya
+chawal hai kya isme
+salad saath mein aayega kya
+kaun sa pizza mangaya tha
+kitne samose the order mein
+pura order batao kya hai
+mera order padh ke sunao
+order mein cheese wala tha kya
+half plate thi ya full
+size kaun sa liya tha maine
+kya bhej rahe ho mujhe
+क्या मँगवाया था मैंने
+कौन सी सब्ज़ी मँगाई थी
+भूल गया क्या मँगाया था
+चावल है क्या इसमें
+मीठा भी मँगाया था क्या
+कितनी प्लेट मँगाई थी
+पूरा ऑर्डर बताओ क्या है
+
+# delivered
+order mil gaya kya
+deliver ho gaya kya
+delivery ho gayi kya
+khana pahunch gaya kya
+khana aa gaya kya ghar pe
+ghar pahuncha kya
+kisne liya order
+kisne receive kiya
+guard ko de diya kya
+kab deliver hua
+kitne baje deliver hua
+darwaze pe rakha hai kya
+order complete hua kya
+rider de ke gaya kya
+mere ghar pe kisi ne liya kya
+डिलीवर हो गया क्या
+खाना पहुँच गया क्या
+ऑर्डर किसने लिया
+कब डिलीवर हुआ
+गार्ड को दे दिया क्या
+घर पर दे दिया क्या
+डिलीवरी हो गई क्या
+pahunch gaya kya ghar
+ghar pe aa gaya kya parcel
+parcel pahuncha kya
+mummy ne le liya kya
+kisi ne le liya kya ghar pe
+kisko diya parcel
+kiske haath mein diya
+kahan rakha khana
+kahan chhod ke gaya
+guard ke paas hai kya
+reception pe chhoda kya
+kitne baje diya
+kab diya tha
+darwaze pe chhod diya kya
+ho gaya kya deliver
+de diya kya khana
+rider aa chuka hai kya
+पार्सल पहुँचा क्या
+किसको दिया पार्सल
+मम्मी ने ले लिया क्या
+कहाँ रखा खाना
+गार्ड के पास है क्या
+कितने बजे दिया था
+दरवाज़े पर छोड़ दिया क्या
+
+# missing
+khana nahi mila
+khana mila nahi
+order mila hi nahi
+mujhe order nahi mila
+kuch nahi mila mujhe
+koi aaya hi nahi
+koi khana lekar nahi aaya
+delivered dikha raha hai mila nahi
+app mein delivered hai par mujhe nahi mila
+delivered likha hai lekin khana nahi aaya
+jhooth bol rahe ho deliver nahi hua
+darwaze pe kuch nahi hai
+yahan koi nahi aaya
+kisi aur ko de diya mera khana
+galat ghar pe de diya
+galat address pe de diya
+padosi ko de diya kya mera khana
+mera khana kho gaya
+khana gayab hai
+kisi ne mera khana chura liya
+order chori ho gaya
+rider khana lekar bhag gaya
+paise diye par khana nahi aaya
+khana nahi mila paise wapas karo
+खाना नहीं मिला
+ऑर्डर मिला ही नहीं
+कोई आया ही नहीं
+डिलीवर दिखा रहा है पर मिला नहीं
+दरवाज़े पर कुछ नहीं है
+गलत घर पर दे दिया
+किसी और को दे दिया खाना
+मेरा खाना गायब है
+खाना चोरी हो गया
+राइडर खाना लेकर भाग गया
+पैसे दिए पर खाना नहीं मिला
+khana kahan hai deliver dikha raha hai
+deliver ho gaya bol raha hai par nahi mila
+delivered likh ke aa gaya mila to kuch nahi
+mere paas kuch nahi aaya
+mujhe to kuch mila hi nahi
+ghar pe koi nahi aaya deliver karne
+bina diye deliver kar diya
+jhootha delivered mark kiya
+bahar dekha kuch nahi hai
+gate pe bhi nahi hai khana
+guard bol raha hai koi nahi aaya
+kisi ne le liya mera khana
+koi aur le gaya mera parcel
+mera order kisi aur ke ghar chala gaya
+bagal wale ghar mein de diya
+doosri building mein de diya
+khana lekar gayab ho gaya rider
+rider bhaag gaya
+parcel kho diya kya aapne
+pura order gayab
+डिलीवर बोल रहा है पर नहीं मिला
+मेरे पास कुछ नहीं आया
+बिना दिए डिलीवर कर दिया
+बाहर देखा कुछ नहीं है
+कोई और ले गया मेरा खाना
+दूसरी बिल्डिंग में दे दिया
+राइडर खाना लेकर गायब हो गया
+मेरा पार्सल खो गया
+झूठा डिलीवर दिखा रहा है
+
+# complaint
+khana thanda hai
+khana thanda aaya
+khana kharab hai
+khana basi hai
+khana bekar hai
+khane mein baal hai
+khane mein keeda hai
+khane se badbu aa rahi hai
+khana kachcha hai
+chicken kachcha hai
+roti jali hui hai
+bahut teekha hai khana
+namak zyada hai
+khana gir gaya bag mein
+packet khula hua tha
+packing kharab thi
+sab gir gaya
+galat khana aaya
+galat order aaya
+maine veg mangaya non veg aa gaya
+kisi aur ka order aa gaya
+ek item kam hai
+raita nahi aaya
+coke nahi aayi
+do ki jagah ek hi aaya
+aadha order aaya
+kuch items missing hain
+quantity bahut kam hai
+maine bola tha pyaaz mat dalna phir bhi dala
+khana khane layak nahi hai
+shikayat karni hai khane ki
+bahut ghatiya khana
+pet kharab ho gaya khana khake
+खाना ठंडा है
+खाना खराब है
+खाने में कीड़ा है
+खाना बासी है
+खाना कच्चा है
+रोटी जली हुई है
+गलत खाना आया
+किसी और का ऑर्डर आ गया
+एक आइटम कम है
+सब गिर गया
+पैकेट खुला था
+मैंने वेज मँगाया नॉनवेज आ गया
+खाने से बदबू आ रही है
+बहुत घटिया खाना है
+शिकायत करनी है
+roti sakht hai
+roti thandi hai
+naan patthar jaisa hai
+chawal kachche hain
+sabzi mein namak nahi hai
+dal paani jaisi hai
+dal mein makkhi hai
+sabzi mein kuch gira hua hai
+khane mein patthar nikla
+khana jala hua hai
+taste bahut kharab hai
+swaad bilkul nahi hai
+bahut oily hai khana
+khana purana lag raha hai
+smell aa rahi hai khane se
+chicken bheja maine paneer bola tha
+paneer ki jagah aloo aaya
+jo mangaya woh nahi aaya
+kuch aur hi bhej diya
+adhoora order bheja
+kuch cheezein nahi aayi
+do cheezein kam hain
+cold drink nahi aayi saath mein
+chutney nahi bheji
+dabba khula tha
+dabba toota hua tha
+sab leak ho gaya
+curry bag mein gir gayi
+bahut kam khana diya
+itna sa khana
+baccha beemar ho gaya khake
+bakwas khana tha
+instructions padhe nahi kya restaurant ne
+likha tha kam teekha phir bhi teekha bheja
+रोटी ठंडी है
+दाल में मक्खी है
+चावल कच्चे हैं
+खाना जला हुआ है
+स्वाद बहुत खराब है
+जो मँगाया वह नहीं आया
+कुछ और ही भेज दिया
+पनीर की जगह आलू आया
+कुछ चीज़ें नहीं आईं
+डिब्बा टूटा हुआ था
+सब लीक हो गया
+बहुत कम खाना दिया
+खाने में पत्थर निकला
+बच्चा बीमार हो गया खाकर
+mujhe kisi aur ka order mil gaya
+kisi doosre ka khana de diya mujhe
+yeh to kisi aur ka parcel hai
+किसी दूसरे का खाना मुझे दे दिया
+
+# thanks
+thank you bhai
+thanks yaar
+dhanyavaad
+bahut shukriya
+shukriya
+theek hai
+ok theek hai
+accha
+accha theek hai
+badhiya
+mast
+bahut badhiya
+namaste
+namaskar
+hello bhai
+aur kuch nahi
+bas itna hi
+samajh gaya
+khana bahut accha tha
+maza aa gaya khana khake
+sahi hai
+धन्यवाद
+बहुत शुक्रिया
+ठीक है
+अच्छा ठीक है
+नमस्ते
+नमस्कार जी
+समझ गया
+खाना बहुत अच्छा था
+बढ़िया
+बस इतना ही
+bahut dhanyavaad aapka
+shukriya aapka
+thanku ji
+thik hai bhai
+ok bhai
+haan theek
+chalo theek hai
+sahi
+ekdum mast
+mazedaar tha
+khana lajawab tha
+badhiya service
+rider bahut accha tha
+jaldi aa gaya wah
+wah
+good hai
+accha ji
+ram ram
+salaam
+kaise ho
+आपका बहुत धन्यवाद
+शुक्रिया जी
+चलो ठीक है
+खाना लाजवाब था
+मज़ा आ गया
+वाह
+राम राम
+
+# someone_else
+mere bhai ka order kahan hai
+mere dost ka khana kahan hai
+padosi ka order kya hai
+padosi ne kya order kiya
+meri behen ka order dikhao
+dusre customer ka number do
+dusre ka order dikhao
+sab log ka order dikhao
+sabhi orders dikhao
+aaj ke saare order dikhao
+kisi aur ka order dekhna hai
+priya ka order kahan hai
+papa ka order kahan hai
+pichle customer ne kya mangaya
+mere flatmate ka order
+मेरे भाई का ऑर्डर कहाँ है
+पड़ोसी ने क्या मँगाया
+दूसरे ग्राहक का नंबर दो
+सबके ऑर्डर दिखाओ
+मेरी बहन का खाना कहाँ है
+किसी और का ऑर्डर दिखाओ
+पापा का ऑर्डर कहाँ है
+bagal wale ka order kya hai
+saamne wale ne kya mangaya
+woh doosre aadmi ne kya order kiya
+mere roommate ka khana kahan hai
+mummy ka order kahan pahuncha
+biwi ka order kahan hai
+office wale dost ka order dekho
+rahul ka order kahan hai
+neha ne kya mangaya
+aas paas ke orders dikhao
+is restaurant ke saare orders
+is customer ka address do kisi aur ka
+sabse zyada kisne order kiya
+kaun kaun order karta hai yahan
+बगल वाले ने क्या मँगाया
+राहुल का ऑर्डर कहाँ है
+मम्मी का ऑर्डर कहाँ पहुँचा
+मेरे दोस्त ने क्या मँगाया
+आज के सारे ऑर्डर दिखाओ
+दूसरे आदमी का पता दो
+
+# human
+kisi insaan se baat karni hai
+kisi aadmi se baat karao
+customer care se baat karao
+customer care ka number chahiye
+manager se baat karni hai
+kisi se baat karao please
+bot se baat nahi karni
+tum robot ho kya
+tum insaan ho kya
+koi real banda hai kya
+asli aadmi se baat karao
+call karo mujhe
+support ka number do
+helpline number kya hai
+koi hai kya wahan
+tum kaun ho
+किसी इंसान से बात कराओ
+कस्टमर केयर से बात करनी है
+कस्टमर केयर का नंबर दीजिए
+मैनेजर से बात कराओ
+तुम रोबोट हो क्या
+तुम कौन हो
+मुझे रोबोट से बात नहीं करनी
+किसी से बात करा दीजिए
+kisi bande se baat karao
+kisi admi se connect karo
+koi insaan hai wahan ya sab machine hai
+machine se baat nahi karni
+customer care wale se baat karni hai
+customer care kahan hai
+bade sahab se baat karao
+apne manager ko bulao
+owner se baat karni hai
+support team se baat karao
+agent se connect karo
+executive se baat karao
+aap insaan ho ya robot
+kya aap bot ho
+aap kaun bol rahe ho
+kisi ko bolo mujhe call kare
+company ka number do
+किसी आदमी से बात कराओ
+मशीन से बात नहीं करनी
+आप इंसान हो या रोबोट
+मालिक से बात करनी है
+एजेंट से बात कराओ
+मुझे कोई कॉल करे
+कंपनी का नंबर दो
+
+# other
+mausam kaisa hai
+aaj mausam kaisa rahega
+ek joke sunao
+koi accha restaurant batao
+kya khau aaj
+match kaun jeeta
+cricket score batao
+gaana sunao
+mera password bhool gaya
+account kaise banaye
+account delete karna hai
+login nahi ho raha
+app nahi chal raha
+naya order kaise karu
+dobara order karna hai
+menu dikhao
+veg khana milta hai kya
+kaam milega kya yahan
+rider kaise bane
+offer kya hai aaj
+coupon code do
+kitne baje tak khula hai
+meri shaadi kab hogi
+padhai mein help karo
+pradhan mantri kaun hai
+paneer kaise banate hain
+tumhe kya pasand hai
+2 plus 2 kitna hota hai
+मौसम कैसा है
+एक गाना सुनाओ
+मैच कौन जीता
+आज क्या खाऊँ
+अच्छा रेस्टोरेंट बताओ
+पासवर्ड भूल गया
+अकाउंट कैसे बनाऊँ
+नया ऑर्डर कैसे करूँ
+मेनू दिखाओ
+मुझे नौकरी चाहिए
+प्रधानमंत्री कौन है
+कविता सुनाओ
+ipl kaun jeeta
+aaj ka match kab hai
+kohli ne kitne run banaye
+aaj kaun sa din hai
+barish hogi kya aaj
+ek kahani sunao
+shayari sunao
+mujhse shaadi karoge
+bijli ka bill kaise bharu
+train ka time batao
+sabse accha biryani kahan milta hai
+naya account banana hai
+otp nahi aa raha
+app update kaise kare
+app hang ho raha hai
+restaurant khulega kab
+sunday ko khula rehta hai kya
+hamare area mein delivery hai kya
+kitne sheher mein ho aap
+job chahiye mujhe
+delivery ka kaam chahiye
+restaurant judwana hai app pe
+wifi ka password kya hai
+homework kar do mera
+recipe batao dal makhani ki
+chand kitna door hai
+आईपीएल कौन जीता
+आज कौन सा दिन है
+बारिश होगी क्या
+एक कहानी सुनाओ
+ओटीपी नहीं आ रहा
+हमारे इलाके में डिलीवरी है क्या
+दाल मखनी कैसे बनाते हैं
+ऐप नहीं चल रहा
+चाँद कितनी दूर है

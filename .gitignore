@@ -10,3 +10,6 @@ htmlcov/
 *.log
 sim-report*.json
 deploy/.previous-version
+
+# questions of other people, which training/check.py reads from their page
+training/public.json

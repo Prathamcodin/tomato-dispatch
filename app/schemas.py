@@ -561,6 +561,12 @@ class DelayReport(BaseModel):
     reasons: list[DelayReason]
 
 
+class Understood(BaseModel):
+    topics: list[str] = Field(description="What the question is about, the main topic first")
+    by: Literal["our model", "word rules"] = Field(description="Our own small model, or word rules where it is not sure")
+    sure: float | None = Field(description="How sure the model was, from 0 to 1. From 0.5 on it decides")
+
+
 class SupportAnswer(BaseModel):
     answer: str
     order_id: str | None
@@ -571,4 +577,5 @@ class SupportAnswer(BaseModel):
     evidence: dict[str, dict[str, Any]] = Field(default={}, description="What each tool returned: every fact in the answer comes from here")
     source: Literal["claude", "fallback"]
     language: Literal["en", "hi", "hi-Latn"] = Field(description="Of the question, as we understood it. hi-Latn is Hindi in Latin letters")
+    understood: Understood | None = Field(default=None, description="How a plain answer (source: fallback) took the question")
     model: str | None = None

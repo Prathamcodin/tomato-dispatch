@@ -9,7 +9,7 @@ set -e
 # Going back to an older version: the database is ahead of it, which is fine, but alembic would refuse to start.
 if [ "$SKIP_MIGRATIONS" != true ]; then alembic upgrade head; fi
 
-if [ -z "$WEB_CONCURRENCY" ]; then # one API process per CPU we may use, at most four: about 90 MB (130 with a Claude key) and 10 connections each
+if [ -z "$WEB_CONCURRENCY" ]; then # one API process per CPU we may use, at most four: about 170 MB (210 with a Claude key) and 10 connections each
   read -r quota period < /sys/fs/cgroup/cpu.max 2> /dev/null || quota=max
   if [ "$quota" = max ]; then cpus=$(nproc); else cpus=$(((quota + period / 2) / period)); fi
   if [ "$cpus" -gt 4 ]; then cpus=4; elif [ "$cpus" -lt 1 ]; then cpus=1; fi

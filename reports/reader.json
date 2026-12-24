@@ -1,0 +1,28 @@
+{
+  "sure_enough": 0.5,
+  "test.txt": {
+    "questions": 50,
+    "word_rules": 0.96,
+    "our_model": 1.0,
+    "together": 1.0
+  },
+  "casual.txt": {
+    "questions": 60,
+    "word_rules": 0.267,
+    "our_model": 0.967,
+    "together": 0.967
+  },
+  "hindi.txt": {
+    "questions": 60,
+    "word_rules": 0.35,
+    "our_model": 0.95,
+    "together": 0.95
+  },
+  "public dataset": {
+    "questions": 3603,
+    "word_rules": 0.679,
+    "our_model": 0.792,
+    "together": 0.8
+  },
+  "milliseconds_a_question": 37.5
+}
