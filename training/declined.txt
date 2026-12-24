@@ -310,3 +310,46 @@ refund > - | हमें रिफंड नहीं चाहिए
 - > refund | paisa wapas kyu nahi kiya
 - > change | pata galat hai, badal do
 - > cancel | ऑर्डर कैंसिल क्यों नहीं हुआ
+
+# ---------- One "no" for two things, a no in the next sentence, and a change of mind. The first two are from a second review
+cancel refund > late | Don't cancel it or refund it. Why is the food so late?
+cancel > when | They told me to cancel. I won't. When will my food arrive?
+cancel refund > where | I don't want to cancel or refund, where is it
+cancel refund > - | please don't refund or cancel my order
+cancel refund > - | no refund or cancellation please
+cancel change > - | do not change or cancel anything
+cancel refund > when | cancel ya refund nahi chahiye, khana kab aayega
+cancel refund > - | mujhe na cancel karna hai na refund chahiye
+cancel > rider | The restaurant asked me to cancel. No way. Where is my rider?
+cancel > - | Should I cancel it? No.
+cancel > late | the rider said cancel it. i refuse. why is he late
+cancel > - | rider ne bola cancel kar do. main nahi karunga
+refund > where | You offered a refund. I don't want it. Where is my food?
+refund > when | support said take a refund, no thanks, when is it coming
+cancel > - | cancel? nahi
+cancel > where | My wife wants to cancel but I don't. Where is it?
+cancel refund > where | neither cancel nor refund, just tell me where it is
+- > cancel | Don't cancel. Actually, cancel it
+- > cancel | I said don't cancel but now please cancel it
+- > cancel | cancel mat karo. acha theek hai cancel kar do
+- > refund | Did I get my refund? No
+- > cancel | Can I cancel or not?
+- > cancel | They told me to cancel. How do I do that?
+- > refund | cancel or refund, whatever is faster
+cancel > refund | don't cancel it and refund me the drink
+- > refund | the app says refund. I never got it
+- > cancel | was it cancelled? no? then cancel it
+cancel refund > - | I neither want to cancel nor want a refund
+cancel refund > when | Don't refund or cancel. When is it here?
+cancel > where | He told me to cancel it. I don't want to. Where is my food?
+cancel > - | Do you want to cancel? No thanks
+refund > late | they offered refund, i said no, why is it late
+cancel change > - | please don't cancel or change my order
+cancel refund > where rider | order cancel mat karo ya refund mat karo, kahan hai
+cancel > when | driver ne kaha cancel karo. nahi karunga. kab aayega
+- > cancel | don't cancel... wait, yes cancel it please
+- > cancel | I don't want to wait or argue, cancel it
+- > refund | no refund or reply from you, where is my refund
+- > cancel | they won't cancel my order
+- > refund | I asked for a refund. You said no.
+- > cancel | nahi ruk sakta ya to cancel karo ya bhejo

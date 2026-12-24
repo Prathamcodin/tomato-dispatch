@@ -8,7 +8,7 @@ only its result, `app/support/reader.npz`.
 | `practice.txt`, `practice-hindi.txt` | The practice questions, topic by topic, in English and in Hindi and Hinglish. Written with the help of Claude |
 | `test.txt` | 50 typical questions, put together by Pratham. Never practised |
 | `casual.txt`, `hindi.txt` | 60 each, the way people type when they are hungry. Never practised |
-| `declined.txt` | 294 sentences with a "not" in them: "don't cancel it", and "why was it not cancelled?". They test the rules in `app/support/declined.py`, which come before the model |
+| `declined.txt` | 335 sentences with a "not" in them: "don't cancel it", and "why was it not cancelled?". They test the rules in `app/support/declined.py`, which come before the model |
 | `train.py` | Trains the model, rounds its numbers and writes `reader.npz` |
 | `check.py` | Asks it all test questions, and with `--public` some thousand from a public dataset |
 | `original.json` | What the original library makes of the test questions. `tests/test_reader.py` compares the server's own code with it |
