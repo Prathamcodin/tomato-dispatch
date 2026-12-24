@@ -193,7 +193,8 @@ def _apology(topics: tuple[str, ...], tools: SupportTools, say: Voice) -> str:
 
 def answer(question: str, tools: SupportTools, say: Voice | None = None, reading: Reading | None = None) -> str:
     say = say or Voice(language_of(question))
-    topics = ("someone_else",) if tools.names_another_order(question) else (reading or by_rules(question)).topics
+    reading = reading or by_rules(question)
+    topics, declined = ("someone_else",) if tools.names_another_order(question) else reading.topics, reading.declined
     order = tools.run("get_order_status")
     status, where, when = order["status"], _where(tools, say), _when(tools, say)
     if status == "DELIVERED":
@@ -203,10 +204,14 @@ def answer(question: str, tools: SupportTools, say: Voice | None = None, reading
             where = say("yes_delivered", time=say.how_long(order["seconds_since_delivery"]))
         if {"where", "when", "delivered", "rider"} & set(topics):
             where = _join(where, say("somebody_took_it_in"))
-    if topics == ("when",) and when:
+    if topics == ("when",) and when and not declined:
         return _join(when, where, _worry(tools, say))
 
     said = [sentence for topic in topics for sentence in _about(topic, question, tools, say, len(topics) == 1)]
+    if declined and status not in ("DELIVERED", "CANCELLED"):
+        said.insert(0, say("we_change_nothing"))
+    if "cancel" in declined and status == "CANCELLED":  # "I never cancelled it!"
+        said.append(_owed(tools, say))
     if topics[0] == "complaint":  # the food may be there already, although nobody has told us that it was delivered
         said = [say("sorry"), say("food_trouble"), *said] if status in ("READY", "PICKED_UP") else [say("not_delivered"), *said]
     searching = "finding_rider" in topics and status == "READY" and not order["rider_assigned"]  # that story says where it is

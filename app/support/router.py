@@ -80,7 +80,7 @@ async def ask(
         tools = SupportTools(ctx)
         reading = await understand_beside(body.question)
         text, source, model = fallback.answer(body.question, tools, reading=reading), "fallback", None
-        understood = {"topics": list(reading.topics), "by": reading.by, "sure": reading.sure}
+        understood = {"topics": list(reading.topics), "by": reading.by, "sure": reading.sure, "declined": list(reading.declined)}
 
     delay = tools.report
     return {

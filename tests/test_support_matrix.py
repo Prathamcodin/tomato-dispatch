@@ -14,7 +14,7 @@ QUESTIONS = [
     "Why hasn't a rider accepted?", "Did my payment go through?", "I want a refund", "Cancel my order", "What did I order?",
     "Show me another customer's order", "Thank you!", "Tell me a joke", "How much longer?", "kab aayega", "Is there a delay?",
     "Can I cancel and get my money back?", "When will it arrive and did my payment go through?", "What did I order and how much did I pay?",
-    "I already paid, why is it so late?", "I never received it!", "My food is cold", "I want a refund, it never came", "When was it delivered?",
+    "Do not cancel it. Where is my order?", "I don't want a refund.", "I never asked to change my address.", "I already paid, why is it so late?", "I never received it!", "My food is cold", "I want a refund, it never came", "When was it delivered?",
     *(question for question, _ in questions_from_outside()),
 ]  # fmt: skip
 

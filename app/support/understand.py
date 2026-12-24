@@ -5,11 +5,13 @@ rules decide (topics.py). How well that works is measured with questions that ne
 """
 
 import asyncio
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from app.support import reader
+from app.support.declined import without_declined
 from app.support.topics import PARTS, complains, says_it_never_came, topics_of
 
 SURE_ENOUGH = 0.5  # below that the word rules decide. On practice questions that were kept back, 40% and 60% were hardly worse
@@ -29,9 +31,25 @@ class Reading:
     topics: tuple[str, ...]  # the main one first
     by: str = "word rules"  # or "our model"
     sure: float | None = None  # how sure the model was, from 0 to 1
+    declined: tuple[str, ...] = ()  # what they do not want: "don't cancel it"
+
+
+def _without_declined(question: str, read: Callable[[str], Reading]) -> Reading:
+    """ "Do not cancel it. Where is my order?" only asks where it is. And after "Don't cancel my order", or "I don't want a refund,
+    keep the money", there is no question left: then we say where the order stands."""
+    rest, declined = without_declined(question)
+    if not declined:
+        return read(question)
+    reading = read(rest) if rest else Reading(())
+    topics = tuple(topic for topic in reading.topics if topic not in SMALL_TALK and topic not in declined)
+    return replace(reading, topics=topics, declined=declined) if topics else Reading(("where",), declined=declined)
 
 
 def by_rules(question: str) -> Reading:
+    return _without_declined(question, _by_rules)
+
+
+def _by_rules(question: str) -> Reading:
     topics = topics_of(question)
     if says_it_never_came(question):
         topics.append("missing")
@@ -42,6 +60,10 @@ def by_rules(question: str) -> Reading:
 
 @lru_cache(maxsize=2048)  # many ask the same
 def understand(question: str) -> Reading:
+    return _without_declined(question, _understand)
+
+
+def _understand(question: str) -> Reading:
     parts = [part for part in PARTS.split(question) if len(part.split()) > 1][:MOST_PARTS]
     (topic, sure), *of_parts = reader.read([question, *(parts if len(parts) > 1 else [])])
     clear = [of_part for of_part, sure_of_it in of_parts if sure_of_it >= SURE_ENOUGH]
@@ -50,8 +72,8 @@ def understand(question: str) -> Reading:
     elif clear and len(clear) == len(of_parts):  # "The food was bad. Can I get a refund?" It hesitates, because both are true
         topics, sure = clear, min(sure_of_it for _, sure_of_it in of_parts)
     else:
-        return by_rules(question)
-    topics += [wrong for wrong in by_rules(question).topics if topics[0] in ALSO_WRONG.get(wrong, ())]
+        return _by_rules(question)
+    topics += [wrong for wrong in _by_rules(question).topics if topics[0] in ALSO_WRONG.get(wrong, ())]
     topics = list(dict.fromkeys(topics))
     return Reading(tuple(topic for topic in topics if topic not in SMALL_TALK) or (topics[0],), "our model", round(sure, 2))
 

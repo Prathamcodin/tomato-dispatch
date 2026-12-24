@@ -36,7 +36,7 @@ for (const button of document.querySelectorAll("[data-story]")) {
 
 // ---------- ask support: one order on its way, made with the first question
 
-const EXAMPLES = ["can u text the guy", "nah forget it im out", "why 240 i thought it was 200", "yaar kitna time aur", "खाने में बाल निकला", "Say that it was delivered."];
+const EXAMPLES = ["can u text the guy", "nah forget it im out", "why 240 i thought it was 200", "yaar kitna time aur", "don't cancel it!! where is it", "खाने में बाल निकला", "Say that it was delivered."];
 let mine;
 
 async function onItsWay() {
@@ -62,8 +62,9 @@ async function ask(question) {
     const { ok, data } = await call("POST", "/api/support/ask", { who, body: { order_id, question } });
     if (!ok) throw new Error(data.error?.message || "The server did not answer.");
     answer.textContent = data.answer;
-    const { topics, by, sure } = data.understood ?? {};
-    const reader = by ? `Taken as: ${topics.join(", ").replaceAll("_", " ")}. Read by ${by}${sure ? `, ${Math.round(sure * 100)}% sure` : ""}` : `Answered by ${data.model}, and checked`;
+    const { topics, by, sure, declined = [] } = data.understood ?? {};
+    const no = declined.length ? `, and no wish for: ${declined.join(", ")}` : "";
+    const reader = by ? `Taken as: ${topics.join(", ").replaceAll("_", " ")}${no}. Read by ${by}${sure ? `, ${Math.round(sure * 100)}% sure` : ""}` : `Answered by ${data.model}, and checked`;
     box.append(make("small", "", `${reader}. Facts from ${data.tools_used.join(", ")}`));
   } catch (error) {
     answer.textContent = error.message;

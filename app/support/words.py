@@ -97,6 +97,11 @@ SENTENCES: dict[str, tuple[str, str, str]] = {
         "यह ऑर्डर रद्द हो गया है ({reason})।",
         "Yeh order cancel ho gaya hai ({reason}).",
     ),
+    "we_change_nothing": (
+        "All right, we are not changing anything about your order.",
+        "ठीक है, हम आपके ऑर्डर में कुछ नहीं बदल रहे हैं।",
+        "Theek hai, hum aapke order mein kuch nahi badal rahe hain.",
+    ),
     "not_yet": ("No, not yet.", "नहीं, अभी नहीं।", "Nahi, abhi nahi."),
     "not_delivered": ("It has not been delivered.", "यह डिलीवर नहीं हुआ है।", "Yeh deliver nahi hua hai."),
     # ---- when, and why so late

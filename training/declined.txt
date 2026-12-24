@@ -1,0 +1,312 @@
+# What a customer does not want is not what they ask for: "Do not cancel it. Where is my order?" For testing only, like test.txt.
+# Written before the rules in app/support/declined.py. In front: what they decline > what they ask about (or - for nothing at all).
+# The first five are from a review. The second half turns it around: there is a "not" in it, and they do want it.
+
+cancel > where | Do not cancel it. Where is my order?
+refund > - | I don't want a refund.
+cancel > - | Don't cancel my order.
+change > - | I never asked to change my address.
+cancel > where | Cancel mat karna, bas location batao.
+
+# ---------- English
+cancel > - | please dont cancel my order
+cancel > - | pls do not cancel
+cancel > where | I don't want to cancel, just tell me where it is
+cancel > where | i dont want to cancel just tell me where my food is
+cancel > when | don't cancel it!! when will it come
+cancel > - | I'm not trying to cancel
+cancel > late | I am not asking you to cancel, I'm asking why it is so late
+cancel > - | No need to cancel the order
+cancel > - | I did not cancel my order
+cancel > - | i never cancelled anything
+cancel > - | I don't want it cancelled
+cancel > - | whatever you do, don't cancel my food
+cancel > - | I said don't cancel
+cancel > - | I told you not to cancel it
+cancel > contact_rider | don't cancel, can I call the rider?
+refund > when | I don't need a refund, when is my food coming
+refund > rider | not asking for a refund, just want to know where the rider is
+refund > - | please do not refund me
+refund > - | I didn't ask for a refund
+refund > where | no refund needed, where is my order
+refund > - | I do not want my money back
+refund > missing | I want my food, not a refund
+refund > - | I'd rather have my food instead of a refund
+refund > late | I'm not looking for a refund but why is it late
+change > rider | I don't want to change my address. Where is my rider?
+change > - | don't change my address
+change > - | please do not change the order
+change > - | I didn't change my address
+change > - | no need to change anything
+cancel refund > where | I don't want to cancel and I don't want a refund, where is it
+cancel > refund | don't cancel, but can I get a refund for the missing drink
+cancel > refund | don't cancel it, refund me
+
+# ---------- Hinglish
+cancel > - | cancel mat karo
+cancel > - | order cancel mat karna please
+cancel > where | bhai cancel mat krna, kahan hai order
+cancel > - | cancel nahi karna hai
+cancel > when | mujhe cancel nahi karna, kab aayega khana
+cancel > - | maine cancel nahi kiya
+cancel > - | cancel karne ki zaroorat nahi hai
+cancel > - | order cancel na karein
+cancel > - | mat karna cancel
+cancel > late | cancel nahi karwana hai bas itna batao late kyu ho raha hai
+refund > - | refund nahi chahiye
+refund > when | refund nahi chahiye mujhe, khana kab tak aayega
+refund > - | mujhe paise wapas nahi chahiye
+refund > - | maine refund nahi manga
+refund > - | refund ki zarurat nahi
+change > - | address change mat karna
+change > - | pata nahi badalna hai
+change > - | maine address change karne ko nahi bola
+change > rider | address mat badlo, rider kahan hai
+
+# ---------- Hindi
+cancel > - | ऑर्डर कैंसिल मत करना
+cancel > where | कैंसिल मत कीजिए, मेरा ऑर्डर कहाँ है?
+cancel > - | मेरा ऑर्डर रद्द न करें
+cancel > - | मुझे ऑर्डर रद्द नहीं करना है
+cancel > - | मैंने कैंसिल नहीं किया
+refund > when | मुझे रिफंड नहीं चाहिए, खाना कब आएगा?
+refund > - | रिफंड की ज़रूरत नहीं है
+refund > - | मैंने रिफंड नहीं माँगा
+change > - | पता मत बदलना
+change > - | मैंने पता बदलने को नहीं कहा
+
+# ---------- the other way round: there is a "not" in it, and that is what they want, or what went wrong
+- > cancel | Cancel my order
+- > cancel | why can't I cancel
+- > cancel | I can't cancel my order
+- > cancel | the app won't let me cancel
+- > cancel | I don't know how to cancel
+- > cancel | why don't you cancel my order
+- > cancel | why was my order not cancelled
+- > cancel | you did not cancel my order
+- > cancel | my order is still not cancelled
+- > cancel | I don't want the order anymore
+- > cancel | I don't want it cancel it
+- > cancel | i dont want this order cancel it please
+- > cancel | I don't want to wait any longer, cancel it
+- > cancel | dont send it, cancel
+- > cancel | if it's not here in 10 minutes cancel it
+- > cancel | not hungry anymore, please cancel
+- > refund | I did not get my refund
+- > refund | why don't I get a refund
+- > refund | you never refunded me
+- > refund | I still have not received my refund
+- > refund | they don't want to refund me
+- > refund | don't I get a refund?
+- > refund | I don't see my refund
+- > refund | no refund yet??
+- > refund | I don't want the food, I want a refund
+- > refund | if you don't refund me I will complain
+- > change | I can't change my address
+- > change | why can't I change my order
+- > change | my address did not change, please change it
+- > cancel | order nahi chahiye
+- > cancel | nahi chahiye ab, cancel kar do
+- > cancel | cancel nahi ho raha hai
+- > cancel | cancel kyu nahi kar rahe ho
+- > cancel | abhi tak cancel nahi hua
+- > cancel | cancel kar do na
+- > cancel | der mat karo cancel kar do
+- > cancel | app cancel nahi karne de raha
+- > cancel | mat bhejo ab
+- > refund | refund nahi mila
+- > refund | refund abhi tak nahi aaya
+- > refund | mera refund kyu nahi diya
+- > refund | khana nahi chahiye refund chahiye
+- > change | address change nahi ho raha
+- > cancel | ऑर्डर नहीं चाहिए
+- > cancel | कैंसिल नहीं हो रहा है
+- > refund | रिफंड नहीं मिला
+- > refund | अभी तक रिफंड नहीं आया
+
+# ---------- A second set, written after the first rules: 54 of 74 at first sight, and the rules learned from the others
+cancel > where | hey dont go cancelling my order, whats the status
+cancel > - | Please make sure you don't cancel this order
+cancel > when | Do NOT cancel. how many more minutes
+cancel > - | I hope you don't cancel it
+cancel > - | nobody asked you to cancel
+cancel > late | i dont wanna cancel but this is taking forever
+cancel > - | keep my order, don't cancel
+cancel > - | not cancelling, relax
+cancel > - | I haven't cancelled anything
+cancel > - | I am not going to cancel my order
+cancel > - | why would I cancel it, I'm hungry
+cancel > late | plz dont cancel im starving
+cancel > payment | Don't cancel my order, I have already paid
+cancel > - | I don't want you to cancel my order because of the rain
+refund > - | Keep the money, I don't want a refund
+refund > where | forget the refund, where is my food
+refund > - | I would not like a refund
+refund > when | I am not interested in a refund. When does it arrive?
+refund > - | don't send me the money back, send me the food
+refund > - | a refund is not what I want
+refund > - | who asked for a refund? not me
+change > - | Please leave my address as it is, don't change it
+change > - | I haven't changed my address
+change > - | don't modify my order please
+change > - | there is no need for changing the address
+cancel > - | cancel mat kar dena yaar
+cancel > where | order ko cancel mat karo aur batao kahan pahuncha
+cancel > - | mujhe order cancel nahi karwana
+cancel > - | cancel nhi krna h
+cancel > - | kisi ne cancel karne ko nahi bola
+cancel > - | main cancel nahi kar raha hu
+cancel > - | order cancel mat kijiyega
+cancel > - | galti se bhi cancel mat karna
+refund > - | refund nhi chaiye mujhe khana chahiye
+refund > - | mujhe refund ki koi zarurat nahi hai
+refund > - | refund mat karo, khana bhejo
+change > - | mera address change nahi karna hai
+change > - | number mat badalna
+change > - | address wahi rehne do, change mat karo
+cancel > when | कृपया ऑर्डर कैंसिल न करें, कब तक आएगा?
+cancel > - | मुझे कैंसिल नहीं करवाना
+refund > where | रिफंड मत करो, खाना कहाँ है
+change > - | एड्रेस चेंज मत करो
+- > cancel | I do not want this food any more
+- > cancel | you didn't even cancel it
+- > cancel | nobody cancelled my order yet
+- > cancel | is it not possible to cancel?
+- > cancel | don't bother, just cancel
+- > cancel | I don't care, cancel it
+- > cancel | don't make me wait, cancel my order
+- > cancel | I asked you to cancel, why is it not cancelled
+- > cancel | not coming? then cancel
+- > refund | I don't have my refund
+- > refund | there is no refund in my account
+- > refund | do I not get a refund
+- > refund | never got my money back
+- > refund | why was I not refunded
+- > refund | I don't want anything else, only a refund
+- > change | I didn't mean to use that address, change it
+- > change | not my current address, please change
+- > cancel | ab nahi chahiye cancel karo
+- > cancel | mujhe nahi khana cancel karo
+- > cancel | cancel nahi kiya abhi tak aapne
+- > cancel | order cancel kyu nahi hota
+- > cancel | nahi aana to cancel karo
+- > refund | paise wapas nahi aaye
+- > refund | refund nahi doge kya
+- > refund | mera refund nahi dikh raha
+- > refund | order nahi aaya refund karo
+- > change | address galat hai, wahan mat jao, change karo
+- > cancel | खाना नहीं चाहिए, कैंसिल करो
+- > refund | पैसे वापस नहीं आए
+- > cancel | कैंसिल क्यों नहीं कर रहे
+
+# ---------- A third set: 54 of 69 at first sight. The others were nearly all more ways to say no
+cancel > - | listen, under no circumstances cancel this order
+cancel > where | Kindly do not cancel my order and tell me its status
+cancel > - | I was not planning to cancel
+cancel > when | please dont cancel the order i will wait, how long will it take
+cancel > - | who told you to cancel??
+cancel > - | I never said cancel
+cancel > - | never cancel my order without asking
+cancel > - | my kid pressed something, I don't want my order cancelled
+cancel > late | no no don't cancel, I only asked why it is late
+cancel > - | cancelling is not needed
+cancel > - | you don't need to cancel it
+cancel > - | I'd prefer not to cancel
+refund > - | I really don't need my money back
+refund > where | I don't want money, I want to know where my food is
+refund > - | nobody is asking for a refund
+refund > - | It's fine, no refund required
+refund > when | leave the refund, when will the food come
+refund > - | i didnt request any refund
+change > - | the address is correct, do not change it
+change > - | please don't edit my order
+change > - | I don't want any changes to my order
+cancel > late | arey cancel mat karna bhai main wait kar lunga
+cancel > where | cancel nahi karna, sirf status batao
+cancel > - | order ko cancel karne ki koi jarurat nahi
+cancel > - | main ne order cancel nahi kiya hai
+cancel > - | bina puche cancel mat karna
+cancel > when | cancel mat krna plz, kitna time lagega
+cancel > - | kisne bola cancel karne ko
+refund > - | refund nahi lena mujhe
+refund > - | paise nahi chahiye khana chahiye
+refund > where | refund wefund nahi chahiye, order kahan hai
+refund > - | maine kab refund manga
+change > - | pata sahi hai, mat badlo
+change > - | mujhe address change nahi karana
+change > - | order me kuch change mat karna
+cancel > - | ऑर्डर रद्द मत कीजिएगा
+cancel > where | कैंसिल नहीं करना है, बस बताइए ऑर्डर कहाँ है
+refund > - | मुझे पैसे वापस नहीं चाहिए, खाना चाहिए
+change > - | मेरा पता मत बदलिए
+- > cancel | I don't want to eat this now, cancel please
+- > cancel | don't deliver it, cancel the order
+- > cancel | it's not what I ordered, cancel it
+- > cancel | I haven't got it yet, cancel
+- > cancel | why have you not cancelled it yet
+- > cancel | don't ignore me and cancel my order
+- > cancel | never coming again, cancel this
+- > cancel | do not send the rider, I want to cancel
+- > cancel | I do not need it, please cancel
+- > cancel | can't you just cancel it
+- > refund | no one gave me my refund
+- > refund | why don't you refund me
+- > refund | I was not given a refund
+- > refund | don't tell me stories, refund my money
+- > refund | I do not accept this, I want a refund
+- > refund | didn't you promise a refund
+- > refund | the refund is not showing
+- > change | the address is not right, please change it
+- > change | I don't live there anymore, change the address
+- > cancel | mujhe nahi chahiye, order cancel kar dijiye
+- > cancel | mat lao, cancel karo
+- > cancel | cancel nahi kar pa raha hu
+- > cancel | cancel ka button nahi mil raha
+- > refund | refund kyu nahi mil raha
+- > refund | aapne refund nahi diya
+- > refund | khana mat bhejo, refund karo
+- > change | address nahi badal raha app me
+- > cancel | अब नहीं चाहिए, रद्द कर दीजिए
+- > refund | रिफंड क्यों नहीं आया
+
+# ---------- A fourth set, written after the last rules: 39 of 40 at first sight, all but "refund rehne do"
+cancel > where | excuse me, do not cancel anything, I just need the status
+cancel > - | I don't wish to cancel the order
+cancel > when | pls dont cancel, will it come soon?
+cancel > - | I haven't asked for cancellation
+cancel > - | there's no need to cancel, thanks
+cancel > late | I am not cancelling but this delay is ridiculous
+cancel > - | don't you dare cancel my biryani
+refund > - | I didn't want a refund, I wanted dinner
+refund > where | no i dont need refund i need my order where is it
+refund > - | please don't process a refund
+refund > - | Why would I need a refund?
+change > - | I do not need to change the address
+change > - | never told anyone to change my order
+change > when | don't change anything, only tell me the time left
+cancel > - | cancel nahi chahiye mujhe
+cancel > late | cancel mat karna but itna late kyun
+cancel > - | hum cancel nahi karna chahte
+cancel > where | order cancel na kare, status bata do
+refund > - | humein refund nahi chahiye
+refund > when | refund rehne do, khana kab milega
+refund > - | refund mat dijiye
+change > - | address change mat kar dena
+cancel > - | कृपया मेरा ऑर्डर कैंसिल मत करो
+cancel > when | ऑर्डर रद्द नहीं करना, कितनी देर लगेगी
+refund > - | हमें रिफंड नहीं चाहिए
+- > cancel | I do want to cancel
+- > cancel | not needed anymore, cancel the order
+- > cancel | you haven't cancelled it, have you?
+- > cancel | why is it impossible to cancel
+- > cancel | I didn't like the wait, so cancel it
+- > refund | I still didn't get the refund
+- > refund | nobody refunded me
+- > refund | why haven't I been refunded
+- > change | the app does not let me change the address
+- > cancel | khana mat banao, cancel karna hai
+- > cancel | nahi rukna mujhe, cancel karo order
+- > refund | refund nahi hua abhi tak
+- > refund | paisa wapas kyu nahi kiya
+- > change | pata galat hai, badal do
+- > cancel | ऑर्डर कैंसिल क्यों नहीं हुआ

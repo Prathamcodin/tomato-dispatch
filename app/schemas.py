@@ -565,6 +565,7 @@ class Understood(BaseModel):
     topics: list[str] = Field(description="What the question is about, the main topic first")
     by: Literal["our model", "word rules"] = Field(description="Our own small model, or word rules where it is not sure")
     sure: float | None = Field(description="How sure the model was, from 0 to 1. From 0.5 on it decides")
+    declined: list[str] = Field(default=[], description="What they say they do not want, as in \"don't cancel it\". It is no topic then")
 
 
 class SupportAnswer(BaseModel):
