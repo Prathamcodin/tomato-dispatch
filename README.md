@@ -109,7 +109,8 @@ other's way:
 | "Make test logins" on the start page | A customer, a restaurant and a rider, each with a token. In `/docs`, press *Authorize* and paste one |
 | `POST /api/eval/actors`, the brief's test hook | As many as you like, with tokens, and no login needed (example below) |
 | `POST /api/auth/register` | A customer, restaurant or rider of your own, with an email and a password. No mail is sent, so any address will do |
-| Admin | On your own computer `admin@tomato.local` / `admin-password-change-me`. The live server's admin is not public, because an admin can cancel anybody's order. `/live` shows the same map to everybody |
+| Admin who may only look, on the live server | `judge@tomato.test` / `look-but-do-not-touch`, for `/ops` and everything under `/api/ops`: delay reasons, dispatch times, the counters of the safety rules. It sees every order there, so please test with made-up addresses |
+| Admin | On your own computer `admin@tomato.local` / `admin-password-change-me`. The live server's is not public, because an admin can cancel anybody's order |
 
 ```bash
 curl -X POST https://tomato-f9a0c7.indiasouthcentral.cloudapp.azure.com/api/eval/actors -H "Content-Type: application/json" \
@@ -122,13 +123,13 @@ Test riders are online where the hook put them for 60 s, and longer with every l
 
 | The brief asks for | Status | Checked by (in `tests/`, unless it says otherwise) |
 |---|---|---|
-| **M1** Four roles with JWT, validation, one error format | done | `test_security`, `test_sessions`, `test_contract`, `test_hostile` |
+| **M1** Four roles with JWT, validation, one error format | done | `test_security`, `test_sessions`, `test_viewer`, `test_contract`, `test_hostile` |
 | **M2** Order states, cancellation rules, idempotent creation | done | `test_orders`, `test_chaos`, `test_every_order` |
 | **M3** Rider positions in Redis GEO, offline after 60 s | done | `test_dispatch`, `test_hardening`, and [2,000 pings a second](#how-location-writes-scale) |
 | **M4** Nearest free rider first, 30 s to accept, safe in parallel | done | `test_dispatch`, `test_queue`, `test_every_order`, and the [load runs](#the-load-simulator) |
 | **M5** Live tracking with an ETA that updates | done, with SSE | `test_tracking`, `test_usual`, and the load runs, which follow 20 orders live |
 | **M6** Signed payment webhook, each event once, no cooking before the payment | done | `test_payments` |
-| **M7** Support answers from real order data through tool calls, delay reasons for ops | done. Claude needs `ANTHROPIC_API_KEY`; without it, plain answers from the same data | `test_support`, `test_support_matrix`, `test_support_hindi`, `test_reader`, `test_ops` |
+| **M7** Support answers from real order data through tool calls, delay reasons for ops | done. Claude needs `ANTHROPIC_API_KEY`; without it, plain answers from the same data | `test_support`, `test_support_matrix`, `test_support_hindi`, `test_reader`, `test_declined`, `test_ops` |
 | **G1** Tests for dispatch races | done | [`test_every_order`](#every-order-of-events), `test_dispatch`, `test_queue`, `test_chaos` |
 | **G2** Simulator with 200 orders and 100 moving riders | done, usually with 300 orders | `scripts/simulate.py`; `test_simulator` checks that it notices what is wrong |
 | **Bonus** Two orders on one route, surge, rate limits | done | the start page, `scripts/demo_bonus.py`, `test_route`, `test_dispatch`, `test_ratelimit` |
@@ -413,7 +414,7 @@ of its SSE connections, so thousands of open streams cost one Redis connection p
 | Valid, new event | 200; order PAID (accepted at once for auto-accept restaurants) |
 | Wrong signature, or body changed after signing | `401 INVALID_SIGNATURE` (constant-time comparison) |
 | Timestamp more than 5 minutes off | `401 STALE_WEBHOOK`: a captured old request cannot be replayed |
-| The very same request again within the 5 minutes: same event, same signature | `409 WEBHOOK_REPLAYED`: that is a recording. Nothing changes |
+| The very same request again within the 5 minutes: same event, same signature | `409 WEBHOOK_REPLAYED` with `"duplicate": true` in its `details`: that is a recording. Nothing changes |
 | The same event sent again and signed anew, as a provider does when it is not sure that we got it | 200 with `"duplicate": true`; nothing changes |
 | Missing or malformed header | `401 MALFORMED_SIGNATURE` |
 | Amount missing, negative, not a number, absurdly large, or with more than two decimals (99.999 is not 100) | `400 INVALID_PAYLOAD`: we never assume how much was paid |
@@ -421,6 +422,15 @@ of its SSE connections, so thousands of open streams cost one Redis connection p
 | The same event id for a different payment (other order, amount or type) | `409 EVENT_ID_REUSED`: calling it a duplicate would lose that payment without a word |
 | Paid twice, or more than the total | order stays PAID and goes on; the extra shows as its `refund_due` |
 | Payment for a cancelled order | order marked REFUND_DUE, `refund_due` is everything they paid |
+
+**When our answer got lost,** a sender does not know whether we have the payment. Whatever they do then, it counts once:
+
+| They send | They get | Which means |
+|---|---|---|
+| the event again, signed anew | 200, `"duplicate": true`, and what came of it | we had it already |
+| the very same bytes, because their HTTP library repeats requests by itself | `409 WEBHOOK_REPLAYED`, also with `"duplicate": true` | we had it already, so they can stop. To hear what came of it: sign it anew |
+| the very same bytes, and the first attempt had broken off before it was saved (a `500`, a dead server) | 200, `"duplicate": false` | nothing was left of the first attempt, so this one counts |
+| the very same bytes, more than 5 minutes later | `401 STALE_WEBHOOK` | sign it anew |
 
 The event id is inserted (`ON CONFLICT DO NOTHING`) in the same transaction that updates the order, so an event
 takes effect exactly once even when copies arrive at the same moment. A provider's repeat gets a 200 rather than an error,
@@ -471,6 +481,11 @@ understands "ditch", "the chicken was rancid" and "i want my dough back", althou
 - **How it learned:** from about 2,750 practice questions, nearly half of them in Hindi and Hinglish. That takes ten minutes on a laptop without a
   graphics card ([`training/`](training/README.md)). Hindi letters become Latin ones first: "मेरा ऑर्डर कहाँ है" is read as "mera order kahan hai".
 - **What it does:** it says what a question is about, and how sure it is. Below 50% the word rules decide.
+- **"Do not cancel it. Where is my order?"** only asks where it is. Anybody who looks for what a question is about also finds the
+  cancelling in it, the model as well as the word rules. So [one file of rules](app/support/declined.py) comes first and takes out what
+  somebody turns down, in English, Hindi and Hinglish. Everything else with a "not" in it stays a question: "why was it not cancelled",
+  "cancel nahi ho raha". Of 40 sentences written after the rules, it read 39 correctly at first sight. All 294 are in
+  [`training/declined.txt`](training/declined.txt), and the answer's `understood.declined` says what was turned down.
 - **What it cannot do:** write. The answer is put together from the database, as always. It can misunderstand a question, but it
   cannot invent a status.
 - **How it runs:** inside the API, about 10 ms a question on one processor. Reading means multiplying tables of numbers, and that is
@@ -510,6 +525,8 @@ first, then the late deliveries of the last 24 hours (`delivered_late`), and cou
 - **Admins** come from `ADMIN_EMAIL` / `ADMIN_PASSWORD` only. Neither sign-up nor the test hook can create one. Somebody may
   have changed them because others know the old ones: a new password logs the admin out everywhere, and a new address locks
   the old account.
+- **An admin who may only look** (`VIEWER_EMAIL`, `VIEWER_PASSWORD`) gets `403 READ_ONLY` for everything else. That is decided in the one place
+  every endpoint with a login goes through, so none can forget it, and `test_viewer` tries them all. Without the settings nobody can log in.
 - **Staying logged in.** An access token cannot be taken back, so a login's ends after 12 hours. A refresh token (30 days, only its
   hash is stored) gets the next one. Each works once; if a used one comes back, somebody copied it, and every token from that
   login stops working. `/api/auth/logout` does the same on purpose. (Tokens of the test hook last seven days.)
@@ -562,18 +579,18 @@ See all three on the start page, or in 15 seconds from a terminal, on any server
 
 ```bash
 docker compose up -d postgres redis
-pytest -q          # 952 tests, nearly all against a real Postgres and a real Redis
+pytest -q          # 976 tests, nearly all against a real Postgres and a real Redis
 ```
 
 | What | Where | Among other things |
 |---|---|---|
 | **Matching** | `test_dispatch`, `test_queue`, `test_route`, `test_fleets`, `test_explain` | a free rider behind 70 full ones, 20 dispatchers for one order, 24 for 8 riders without a deadlock, three workers with every accept sent twice, workers that die or stand still, lost jobs, a hundred riders coming online at once |
-| **Every order of events** | `test_every_order` | see below |
+| **Every order of events** | `test_every_order`, `test_schedules` | see below |
 | **Money and orders** | `test_orders`, `test_payments` | one key sent 20 times at once, forged, changed, old and recorded webhooks, ten copies of one payment at the same moment, part payments, refunds, prices from the menu, what nobody pays for or can deliver |
 | **Tracking and ETA** | `test_tracking`, `test_eta`, `test_usual`, `test_privacy` | every message arrives or is made up for, the ETA in every state against numbers worked out on paper, who may see what and until when |
-| **Support** | `test_support`, `test_support_matrix`, `test_support_hindi`, `test_reader`, `test_delays` | each check on Claude's answers through the real SDK, every order state against every kind of question, the same facts in three languages, our own model against the original library and against questions from outside, every delay reason from both sides of its limit |
+| **Support** | `test_support`, `test_support_matrix`, `test_support_hindi`, `test_reader`, `test_declined`, `test_delays` | each check on Claude's answers through the real SDK, every order state against every kind of question, the same facts in three languages, our own model against the original library and against questions from outside, every delay reason from both sides of its limit |
 | **Everybody at once** | `test_chaos` | 300 random actions by everybody, some at the same moment, with every bookkeeping rule checked after each step (`CHAOS_SEED` repeats a run) |
-| **Enemies and accidents** | `test_security`, `test_sessions`, `test_hostile`, `test_hardening`, `test_ratelimit`, `test_resilience`, `test_faults` | absurd input, somebody else's things on every endpoint, limits that made-up addresses cannot escape, working without Redis, connections that break in the middle of a statement |
+| **Enemies and accidents** | `test_security`, `test_sessions`, `test_viewer`, `test_hostile`, `test_hardening`, `test_ratelimit`, `test_resilience`, `test_faults` | absurd input, somebody else's things on every endpoint, limits that made-up addresses cannot escape, working without Redis, connections that break in the middle of a statement |
 | **The contract** | `test_brief`, `test_contract`, `test_geo` | the brief's own examples, field by field; every answer of every endpoint against what `/docs` promises; places in whatever shape they are sent |
 | **Running it** | `test_watch`, `test_ops` | one alert when something breaks and one when it is over; the pages, and that they run nothing a user typed |
 | **Our own tools** | `test_simulator`, `test_lab`, `test_bugs` | the simulator fails a bad run; the test city decides as the real server does; the bugs made on purpose are the ones that were promised |
@@ -598,6 +615,12 @@ for it. The short ones run in every order there is, the long ones in every order
 
 Would it notice a mistake? We built nine into the code, one at a time: a lock left out, a rider's load not checked again under the lock, an
 accept that does not look at the deadline, and so on. It noticed all nine, and printed the order of steps that leads there.
+
+Waiting is no deadlock. Who waits for a lock that another one of them holds is stuck until that one goes on, and if all are stuck, it is a
+deadlock. But somebody from outside can hold a lock for a moment as well: Postgres itself does when it cleans a table up. The test took
+any wait for one of ours. So it could fail for no good reason, and a reviewer saw it fail once. Now it looks at who holds the lock
+(`tests/test_schedules.py`): with an outsider who locked a table for 20 ms again and again, all four situations we tried failed before,
+and none does now.
 
 Its limit: it cannot stop Postgres in the middle of a single statement. For those moments there are the constraints in the
 database, and the tests with many requests at once.
@@ -625,6 +648,12 @@ poll and answer (each accept sent twice at once, 15% of the offers ignored on pu
 placed, paid through signed webhooks and made ready. It fails if an order was accepted twice, if a rider ever had too much, if **an
 order waited although a free rider was in range** (checked every second), if a customer saw something wrong at the end, or if the run
 proves nothing. `--strict` also wants 95% of the first offers within half a second and 99% within one, over all orders.
+
+**On the live server** (2 processors in Hyderabad, the simulator on a laptop about 90 ms away, 24 December) all 300 orders got a rider, none
+got two, and no rider had too much. The first offer came after 38 / 72 / 133 / 189 ms (median / 95% / 99% / slowest), nothing failed, and all 20
+live connections held ([report](reports/live-server.json)). 299 meals arrived: one was with a rider who had gone silent on purpose.
+Without such riders all 300 arrived ([report](reports/live-server-all-delivered.json)). Half of the processor time was still free. These two
+ran without an admin's login, so whether an order waited although a rider was free was only checked in the runs below.
 
 Three ways, on a laptop (i5-13500H) on 24 December, **all passed:**
 
@@ -703,7 +732,7 @@ not when it looked right: against real Postgres and Redis, under load, and with 
 | **21 Dec** | A first version of everything the brief asks for. Then prices from menus, private secrets, the checks on AI answers | Dispatch looked at the nearest 60 riders only, full ones included, so 40 of 100 riders never got an order. The README blamed the orders left over on full riders, without having checked. **A load run** found it. **A review** found that the ops page ran names as HTML, and that a customer could still see the rider after the delivery |
 | **22 Dec** | A dispatch worker of its own with a stopwatch for every stage, plain answers that fit the question, the public map, the server setup | `{"delivery_window": [12, 14]}` was taken for a place on the map (**a review**). Riders who came online searched for orders that had a job already, and orders nobody can take stood in front of new ones, so first offers took up to half a minute (**a review** saw it, and **runs of both versions side by side** showed the reasons) |
 | **23 Dec** | Logins that renew themselves, backups, alerts, updates without a break, runs with a month of orders and with a server killed. The start page | A backup at full speed held up the whole app (**a load run**). The simulator left a live connection closed after a break, and the latency it printed left out the slowest orders (**a review**). A new query took over 20 s with old table statistics (**the test suite** hung, and has a test for it now). The safety net took orders for lost whose offer had just been closed (**a run with a killed server**) |
-| **24 Dec** | The test city, every order of events, the ETA that learns, a reason for every choice of a rider, answers in Hindi and Hinglish, the stories and checks on the start page, bugs on purpose, our own small model and its practice questions | The waiting rule, there since the first day, made everybody wait longer in a rush (**the test city**). The tests ran many lines without noticing what they did: of the first 144 small bugs put in on purpose, 46 went unnoticed (**bugs on purpose**). A server said that it was listening for live messages before Redis had confirmed it (**a test written because of those bugs**). What a request costs was measured three times too high, because a health check in the same container was counted too (**looking into the container**). The word rules for support looked thorough and understood 14 of 40 casual questions, and four things that customers ask for had no answer at all (**questions from outside**) |
+| **24 Dec** | The test city, every order of events, the ETA that learns, a reason for every choice of a rider, answers in Hindi and Hinglish, the stories and checks on the start page, bugs on purpose, our own small model and its practice questions | The waiting rule, there since the first day, made everybody wait longer in a rush (**the test city**). The tests ran many lines without noticing what they did: of the first 144 small bugs put in on purpose, 46 went unnoticed (**bugs on purpose**). A server said that it was listening for live messages before Redis had confirmed it (**a test written because of those bugs**). What a request costs was measured three times too high, because a health check in the same container was counted too (**looking into the container**). The word rules for support looked thorough and understood 14 of 40 casual questions, and four things that customers ask for had no answer at all (**questions from outside**). "Do not cancel it" was taken for a wish to cancel (**a review**) |
 
 **What no AI decides in this system:** who gets an order, what was paid, what status an order has, and when the food will come.
 That is ordinary code. Claude only puts into words what the database says, and only answers that pass
@@ -736,4 +765,5 @@ That is ordinary code. Claude only puts into words what the database says, and o
 | `RATE_LIMIT_ENABLED` | `true` | Turn rate limiting off for local load tests if needed |
 | `CLIENT_IP_HEADER` | detected on Railway and Render | The header with the caller's address that your proxy always overwrites |
 | `WEB_CONCURRENCY` | one per CPU, at most 4 | API processes in the image, about 170 MB each (80 of them for our own model), and 210 with a Claude key |
+| `VIEWER_EMAIL`, `VIEWER_PASSWORD` | unset | An admin who may look at everything and change nothing, for judges or a screen on the wall. Everything but looking gets `403 READ_ONLY` |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | unset | The admin account, created or updated on startup. A new password ends its logins, a new address locks the account before |
