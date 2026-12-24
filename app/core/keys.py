@@ -16,6 +16,11 @@ def rider_orders(rider_id: object) -> str:
     return f"rider:{rider_id}:orders"
 
 
+def usual_extra(fleet: str, north: int, east: int) -> str:
+    """How the last deliveries from one neighbourhood went: app/tracking/usual.py."""
+    return f"usual:{fleet}:{north}:{east}"
+
+
 def order_track(order_id: object) -> str:
     """Cached tracking state of an order, so location pings never touch Postgres."""
     return f"order:{order_id}:track"

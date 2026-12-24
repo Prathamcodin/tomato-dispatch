@@ -9,10 +9,12 @@ that comes before their own door. Reading an order and following it live use the
 
 Stages:
   awaiting_confirmation  PLACED: payment / restaurant confirmation still pending
-  preparing              ACCEPTED: kitchen time left + finding a rider + the ride
-  finding_rider          READY, no rider yet
+  preparing              ACCEPTED: kitchen time left + what it usually takes to get a rider there + the ride
+  finding_rider          READY, no rider yet: the same without the kitchen
   rider_to_restaurant    rider assigned: their stops up to this delivery, with a handover at each one
   on_the_way             PICKED_UP: the same, starting from where the rider is now
+
+What it usually takes comes with the order, from the last deliveries around there (app/tracking/usual.py).
 """
 
 import math
@@ -25,7 +27,7 @@ from app.core.time import iso
 from app.dispatch.route import ACTIVE, Point, km, plan_route
 
 HANDOVER_SECONDS = 90
-ASSIGNMENT_ESTIMATE_SECONDS = 120
+ASSIGNMENT_ESTIMATE_SECONDS = 120  # until we know what is usual around here
 CONFIRMATION_ESTIMATE_SECONDS = 60
 MIN_SPEED_KMH = 8.0
 MAX_SPEED_KMH = 45.0
@@ -63,14 +65,10 @@ def rider_speed(rider: dict | None) -> float:
 
 
 def prep_remaining_seconds(state: dict, now: float) -> float:
-    status = state["status"]
-    if status in ("READY", "PICKED_UP", "DELIVERED", "CANCELLED"):
-        return 0.0
+    """Until the food is ready, for an order that is not."""
     prep = float(state.get("prep_minutes") or 15) * 60
-    accepted_at = state.get("accepted_at")
-    if status == "ACCEPTED" and accepted_at:
-        # If the kitchen is already late, assume at least another minute.
-        return max(60.0, float(accepted_at) + prep - now)
+    if state["status"] == "ACCEPTED" and state.get("accepted_at"):
+        return max(60.0, float(state["accepted_at"]) + prep - now)  # if the kitchen is late already, at least another minute
     return prep
 
 
@@ -101,6 +99,7 @@ def compute_eta(state: dict, rider: dict | None, now: float | None = None) -> Et
     drop = (float(state["dropoff_lat"]), float(state["dropoff_lng"]))
     ride = travel_seconds(haversine_km(*pickup, *drop), settings.default_speed_kmh)
     located = rider if state.get("rider_id") and rider and rider.get("lat") is not None else None
+    usual = state.get("usual_extra") or ASSIGNMENT_ESTIMATE_SECONDS
 
     if status == "PICKED_UP":
         if located:
@@ -113,22 +112,22 @@ def compute_eta(state: dict, rider: dict | None, now: float | None = None) -> Et
         seconds = seconds_until_delivered(state, located)
         stage = "rider_to_restaurant"
     elif status == "PLACED":
-        seconds = CONFIRMATION_ESTIMATE_SECONDS + prep_remaining_seconds(state, now) + ASSIGNMENT_ESTIMATE_SECONDS
-        seconds += HANDOVER_SECONDS + ride
+        seconds = CONFIRMATION_ESTIMATE_SECONDS + prep_remaining_seconds(state, now) + usual + HANDOVER_SECONDS + ride
         stage = "awaiting_confirmation"
     elif status == "ACCEPTED":
-        seconds = prep_remaining_seconds(state, now) + ASSIGNMENT_ESTIMATE_SECONDS + HANDOVER_SECONDS + ride
+        seconds = prep_remaining_seconds(state, now) + usual + HANDOVER_SECONDS + ride
         stage = "preparing"
     else:  # READY, and either no rider yet or we do not know where they are
-        seconds = ASSIGNMENT_ESTIMATE_SECONDS + HANDOVER_SECONDS + ride
+        seconds = usual + HANDOVER_SECONDS + ride
         stage = "rider_to_restaurant" if state.get("rider_id") else "finding_rider"
 
     seconds = max(0, int(round(seconds)))
     return Eta(seconds, stage, now + seconds)
 
 
-def promised_seconds(pickup: Point, drop: Point, prep_minutes: int) -> int:
-    """The delivery time we promise when the order is placed (used to decide if it is late)."""
+def promised_seconds(pickup: Point, drop: Point, prep_minutes: int, usual_extra: int = ASSIGNMENT_ESTIMATE_SECONDS) -> int:
+    """The delivery time we promise when the order is placed (used to decide if it is late). In a rush it is longer: better
+    to say so before somebody orders than to be sorry afterwards."""
     ride = travel_seconds(haversine_km(*pickup, *drop), settings.default_speed_kmh)
     buffer = 300
-    return int(CONFIRMATION_ESTIMATE_SECONDS + prep_minutes * 60 + ASSIGNMENT_ESTIMATE_SECONDS + HANDOVER_SECONDS + ride + buffer)
+    return int(CONFIRMATION_ESTIMATE_SECONDS + prep_minutes * 60 + usual_extra + HANDOVER_SECONDS + ride + buffer)

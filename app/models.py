@@ -136,6 +136,8 @@ class Order(Base):
     dropoff_lat: Mapped[float] = mapped_column(Float)
     dropoff_lng: Mapped[float] = mapped_column(Float)
     prep_minutes: Mapped[int] = mapped_column(Integer, default=15)
+    # What deliveries from around there took on top of the ride, when this one was placed or became ready: tracking/usual.py.
+    usual_extra_seconds: Mapped[int | None] = mapped_column(Integer)
     notes: Mapped[str | None] = mapped_column(Text)
     fleet: Mapped[str | None] = mapped_column(String(32))  # the restaurant's, see Rider.fleet
     version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")

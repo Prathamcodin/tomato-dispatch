@@ -20,7 +20,7 @@ from app.core.config import settings
 from app.core.db import worker_session_factory
 from app.core.errors import BadRequest, Conflict, Forbidden, NotFound, Unprocessable
 from app.core.geo import haversine_km
-from app.core.redis import get_redis
+from app.core.redis import get_redis, redis_is_away
 from app.core.security import Principal
 from app.core.time import utcnow
 from app.dispatch import queue
@@ -30,6 +30,7 @@ from app.orders import state_machine
 from app.schemas import OrderCreate
 from app.tracking.eta import compute_eta, promised_seconds
 from app.tracking.state import (
+    load_order_state,
     load_riders,
     order_state,
     public_rider,
@@ -37,6 +38,7 @@ from app.tracking.state import (
     publish_rider_event,
     save_order_state,
 )
+from app.tracking.usual import learn, usual_extra_seconds
 
 log = logging.getLogger("tomato.orders")
 
@@ -257,10 +259,9 @@ async def create_order(
                 )
 
             items, total = price_order(payload, restaurant)
+            usual = await usual_extra_seconds(get_redis(), restaurant.fleet, restaurant.lat, restaurant.lng)
             now = utcnow()
-            eta_promise = promised_seconds(
-                (restaurant.lat, restaurant.lng), (drop_lat, drop_lng), restaurant.prep_minutes
-            )
+            eta_promise = promised_seconds((restaurant.lat, restaurant.lng), (drop_lat, drop_lng), restaurant.prep_minutes, usual)
             order = Order(
                 id=uuid.uuid4(),
                 customer_id=customer_id,
@@ -274,6 +275,7 @@ async def create_order(
                 dropoff_lat=drop_lat,
                 dropoff_lng=drop_lng,
                 prep_minutes=restaurant.prep_minutes,
+                usual_extra_seconds=usual,
                 notes="\n".join(text for text in (payload.address and f"Address: {payload.address}", payload.notes) if text) or None,
                 fleet=restaurant.fleet,
                 created_at=now,
@@ -380,6 +382,8 @@ async def apply_transition(
 
         after.append(free_the_rider)
 
+    if target == "DELIVERED":
+        after.append(lambda: learn(redis, order))
     if target == "CANCELLED":
         closed = await session.execute(
             update(Offer)
@@ -407,10 +411,23 @@ async def _lock_order(session: AsyncSession, order_id: uuid.UUID) -> Order:
     return order
 
 
+async def _usual_by_now(order_id: uuid.UUID) -> int | None:
+    """What is usual around the restaurant now that the food is ready. Asked before the order is locked: nobody should wait
+    for Redis while they hold a lock."""
+    if redis_is_away():
+        return None
+    try:
+        state = await load_order_state(get_redis(), order_id)
+    except (RedisError, OSError):
+        return None
+    return await usual_extra_seconds(get_redis(), state.get("fleet"), state["pickup_lat"], state["pickup_lng"]) if state else None
+
+
 async def change_status(
     session: AsyncSession, principal: Principal, order_id: uuid.UUID, target: str, reason: str | None
 ) -> tuple[Order, bool]:
     after: list[Step] = []
+    usual = await _usual_by_now(order_id) if target == "READY" else None
     async with session.begin():
         order = await _lock_order(session, order_id)
         if not state_machine.is_party(principal, order):
@@ -420,6 +437,7 @@ async def change_status(
             after = await apply_transition(
                 session, order, target, actor_role=principal.role, actor_id=principal.id, reason=reason
             )
+            order.usual_extra_seconds = usual or order.usual_extra_seconds
     await run_after_commit(f"{target} {order_id}", after)
     return order, changed
 
