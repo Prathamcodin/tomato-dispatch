@@ -5,11 +5,15 @@ When food is ready, the nearest free rider gets a 30-second offer; if they don't
 No order ever goes to two riders, no rider ever carries more than they can, and the customer watches the
 rider move with an ETA that updates on every ping.
 
+**It is live: [tomato-f9a0c7.indiasouthcentral.cloudapp.azure.com](https://tomato-f9a0c7.indiasouthcentral.cloudapp.azure.com)** · [API docs](https://tomato-f9a0c7.indiasouthcentral.cloudapp.azure.com/docs) ·
+[live map](https://tomato-f9a0c7.indiasouthcentral.cloudapp.azure.com/live) · [a rush evening](https://tomato-f9a0c7.indiasouthcentral.cloudapp.azure.com/evening) · [test logins](#test-logins), no sign-up needed
+
 ![The start page: one order from payment to delivery, with a forged payment, 20 accepts at once and a question to support](docs/images/start-page.png)
 
 ## Look at it in two minutes
 
-Open `/` on a server in test mode. (On your own computer: `docker compose up --build`, then http://localhost:8000.)
+Open **[the live server](https://tomato-f9a0c7.indiasouthcentral.cloudapp.azure.com)**. (On your own computer: `docker compose up --build`, then
+http://localhost:8000.)
 
 1. **Watch** one order from the payment to the door, two orders on one trip, or more orders than riders. Your browser plays
    the customers, the restaurant and the riders with real requests, and the server says why it asked this rider and not another.
@@ -21,7 +25,11 @@ Open `/` on a server in test mode. (On your own computer: `docker compose up --b
 
 ![The same rush evening at 21:02: under the old rule 78 meals are waiting for a rider, under the new one 26](docs/images/evening.png)
 
-The same checks from a terminal, against any server: `node --experimental-eventsource scripts/checks.mjs https://...`
+The same checks from a terminal, against any server:
+
+```bash
+node --experimental-eventsource scripts/checks.mjs https://tomato-f9a0c7.indiasouthcentral.cloudapp.azure.com
+```
 
 Then there are the API docs (`/docs`, `/redoc`), a public live map (`/live`, test mode only) and the admin's map (`/ops`).
 
@@ -104,7 +112,7 @@ other's way:
 | Admin | On your own computer `admin@tomato.local` / `admin-password-change-me`. The live server's admin is not public, because an admin can cancel anybody's order. `/live` shows the same map to everybody |
 
 ```bash
-curl -X POST http://localhost:8000/api/eval/actors -H "Content-Type: application/json" \
+curl -X POST https://tomato-f9a0c7.indiasouthcentral.cloudapp.azure.com/api/eval/actors -H "Content-Type: application/json" \
   -d '{"riders": 3, "restaurants": 1, "customers": 1, "near": {"lat": 12.9716, "lng": 77.5946}, "rider_capacity": 2}'
 ```
 
@@ -647,8 +655,9 @@ All of it, with how it was done: [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md).
 
 **One small server, everything on it** (`deploy/`): any Ubuntu machine with 2 CPUs and 4 GB, for example a free one from a
 cloud's trial or student credit. (`deploy/azure.sh`, run in the Azure Cloud Shell, creates one from an Azure for Students
-credit, opens its ports and gives it a web address. `deploy/aws.sh`, in the AWS CloudShell, creates one from the credit of a new AWS
-account.) Anywhere else, allow ports 80 and 443 in the cloud's firewall. Unless it is on Azure, point a free
+credit, opens its ports and gives it a web address. It takes the nearest region this account may use, and no size that would eat up
+the credit too soon. The live server was made this way: 2 processors and 8 GB in Hyderabad. `deploy/aws.sh`, in the AWS CloudShell,
+creates one from the credit of a new AWS account.) Anywhere else, allow ports 80 and 443 in the cloud's firewall. Unless it is on Azure, point a free
 [DuckDNS](https://www.duckdns.org) name at the server. Then, on the server:
 
 ```bash
