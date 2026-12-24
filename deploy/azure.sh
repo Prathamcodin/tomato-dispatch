@@ -18,13 +18,22 @@ az account show -o none 2> /dev/null || { echo "Please log in first: az login"; 
 echo "Subscription: $(az account show --query name -o tsv)"
 
 ready() { # <group>: how to go on
-  local ip; ip=$(az vm show -d -g "$1" -n tomato --query publicIps -o tsv)
+  local ip name; ip=$(az vm show -d -g "$1" -n tomato --query publicIps -o tsv); name=$(az vm show -d -g "$1" -n tomato --query fqdns -o tsv)
   say "The server is ready: $ip"
-  echo "1. On https://www.duckdns.org (log in with GitHub) add a name, e.g. tomato-dispatch, and set its current ip to $ip"
-  echo "2. Then copy these two lines, one after the other:"
+  echo "Copy these two lines, one after the other:"
   echo
   echo "   ssh -o StrictHostKeyChecking=accept-new tomato@$ip"
   echo "   curl -fsSL https://raw.githubusercontent.com/Prathamcodin/tomato-dispatch/main/deploy/setup.sh -o setup.sh && sudo bash setup.sh"
+  echo
+  if [ -n "$name" ]; then
+    echo "It asks for a web address. This server already has one, copy it from here:"
+    echo
+    echo "   $name"
+    echo
+    echo "(You would like a nicer one? On https://www.duckdns.org, log in with GitHub, add a name and set its current ip to $ip.)"
+  else
+    echo "It asks for a web address. On https://www.duckdns.org (log in with GitHub) add one and set its current ip to $ip."
+  fi
   echo
   echo "If ssh is refused in a later Cloud Shell (it forgets its key), first run:"
   echo "   ssh-keygen -q -t rsa -N '' -f ~/.ssh/id_rsa <<< n; az vm user update -g $1 -n tomato -u tomato --ssh-key-value ~/.ssh/id_rsa.pub -o none"
@@ -44,6 +53,7 @@ for region in $NEAREST $allowed; do # the near ones first, then whatever else is
 done
 regions=$(echo $regions | cut -d' ' -f1-$MOST_REGIONS)
 echo "trying: $regions"
+name="tomato-$(openssl rand -hex 3)" # becomes <name>.<region>.cloudapp.azure.com, and nobody else may have it already
 
 for region in $regions; do
   group="tomato-$region"
@@ -52,7 +62,7 @@ for region in $regions; do
     printf '%s, %s: ' "$region" "$size"
     if error=$(az vm create -g "$group" -n tomato -l "$region" --size "$size" \
       --image Canonical:ubuntu-24_04-lts:server:latest --admin-username tomato --generate-ssh-keys \
-      --public-ip-sku Standard --public-ip-address-allocation static --nsg-rule SSH \
+      --public-ip-sku Standard --public-ip-address-allocation static --public-ip-address-dns-name "$name" --nsg-rule SSH \
       --os-disk-size-gb 32 --storage-sku StandardSSD_LRS --only-show-errors -o none 2>&1); then
       echo "created"
       az vm open-port -g "$group" -n tomato --port 80,443 --priority 900 --only-show-errors -o none

@@ -57,12 +57,13 @@ if [ ! -f "$ENV_FILE" ]; then
   address=$(curl -4 -fsS --max-time 10 https://api.ipify.org || curl -4 -fsS --max-time 10 https://ifconfig.me)
   default_site="${address//./-}.sslip.io"
   echo "This server's address is $address."
-  echo "Best: a free name from https://www.duckdns.org (log in with GitHub, add a name, set its current ip to $address)."
-  read -r -p "Web address, e.g. tomato-dispatch.duckdns.org (Enter for $default_site): " site < /dev/tty
+  echo "Its web address: on Azure the one that azure.sh showed you (tomato-....cloudapp.azure.com). Anywhere else a free name from"
+  echo "https://www.duckdns.org (log in with GitHub, add a name, set its current ip to $address)."
+  read -r -p "Web address (Enter for $default_site): " site < /dev/tty
   site="${site#http://}"; site="${site#https://}"; site="${site%%/*}"; site="${site:-$default_site}"
   # The certificate is only given out when the name already leads here, and after a few failures not at all for an hour.
   while leads_to=$(getent ahostsv4 "$site" | awk 'NR == 1 { print $1 }'); [ "$leads_to" != "$address" ]; do
-    echo "$site leads to ${leads_to:-nowhere}, not to this server. On duckdns.org, set its current ip to $address, wait a minute,"
+    echo "$site leads to ${leads_to:-nowhere}, not to this server. Is it spelled right? On duckdns.org, set its current ip to $address, wait a minute,"
     read -r -p "then press Enter to look again (or type skip): " answer < /dev/tty
     [ "$answer" != skip ] || break
   done

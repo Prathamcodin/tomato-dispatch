@@ -24,11 +24,16 @@ cleanup() { [ -z "${asking:-}" ] || kill "$asking" 2> /dev/null || true; dc --pr
 trap cleanup EXIT
 orders() { dc exec -T postgres psql -U tomato -XAtc "SELECT count(*) FROM orders" | tr -d '\r'; }
 smoke() { "$PYTHON" "$SOURCE/scripts/smoke.py" --base-url "http://localhost:$PORT" > "$WORK/smoke.log" 2>&1 || { tail -5 "$WORK/smoke.log"; fail "an order does not go through"; }; }
-# Somebody asks twice a second whether the app is there, through Caddy like everybody else
-ask() { while :; do curl -fsS -m 5 -o /dev/null "http://localhost:$PORT/healthz" 2> /dev/null || echo "no answer"; sleep 0.5; done > "$WORK/asked.log" & asking=$!; began=$SECONDS; }
+# Somebody asks twice a second whether the app is there, through Caddy like everybody else. They sit in a container beside it:
+# Docker Desktop loses requests from outside for some seconds when the disk is busy, and that says nothing about our server.
+ask() {
+  dc exec -T receiver sh -c 'touch /tmp/asking; while [ -e /tmp/asking ]; do
+    why=$(wget -q -T 5 -O /dev/null http://caddy/healthz 2>&1) || echo "$(date +%T) $why"; sleep 0.5; done' < /dev/null > "$WORK/asked.log" &
+  asking=$!; began=$SECONDS
+}
 answered() { # <what happened>: always?
-  kill "$asking"; asking=
-  if [ -s "$WORK/asked.log" ]; then fail "$1: $(wc -l < "$WORK/asked.log") times nobody answered"; fi
+  dc exec -T receiver sh -c 'rm /tmp/asking'; wait "$asking"; asking=
+  if [ -s "$WORK/asked.log" ]; then cat "$WORK/asked.log"; fail "$1: $(wc -l < "$WORK/asked.log") times nobody answered"; fi
   [ -z "$(dc ps -aq app-beside)" ] || fail "$1: a second app is still there"
   echo "$1 in $((SECONDS - began)) s, and every question was answered meanwhile"
 }
@@ -45,7 +50,8 @@ commit() { git -C "$SOURCE_COPY" -c user.name=drill -c user.email=drill@example.
 
 step "0  A copy of the code, with a GitHub of its own"
 SOURCE_COPY=$WORK/github
-mkdir "$SOURCE_COPY"; (cd "$SOURCE" && git ls-files -z --cached --others --exclude-standard | tar --null -cf - -T - ) | tar -xf - -C "$SOURCE_COPY"
+# (--ignore-failed-read: a file that was moved and is not committed yet is still on git's list)
+mkdir "$SOURCE_COPY"; (cd "$SOURCE" && git ls-files -z --cached --others --exclude-standard | tar --null --ignore-failed-read -cf - -T - ) | tar -xf - -C "$SOURCE_COPY"
 git -C "$SOURCE_COPY" init -q -b main; git -C "$SOURCE_COPY" config core.autocrlf false; git -C "$SOURCE_COPY" add -A 2> /dev/null; commit "the version of today"
 git -c core.autocrlf=false clone -q "$SOURCE_COPY" "$SERVER"
 cat > "$ENV_FILE" <<END
