@@ -330,9 +330,14 @@ async def test_a_browser_stays_away_from_a_stream_that_is_over(client):
     order = await place(client, cust, rest)
     track, feed = f"/api/orders/{order['id']}/track", f"/api/riders/{rider['id']}/stream"
 
+    def streams() -> set:
+        return {stream for listening in hub._queues.values() for stream in listening}
+
     async def opened(path: str, who: dict, last_seen: str = "") -> asyncio.Task:
+        """Until the stream is open, or was answered at once: on a busy machine that takes longer than any fixed time."""
+        before = streams()
         task = asyncio.create_task(client.get(path, headers=auth(who) | ({"Last-Event-ID": last_seen} if last_seen else {})))
-        await asyncio.sleep(0.1)
+        await until(lambda: task.done() or streams() - before)
         return task
 
     def last_id(body: str) -> str:
@@ -340,6 +345,8 @@ async def test_a_browser_stays_away_from_a_stream_that_is_over(client):
 
     for path, who in ((track, cust), (feed, rider)):
         pages = [await opened(path, who) for _ in range(6)]
+        await until(pages[0].done)
+        await asyncio.sleep(0.1)  # and nobody else has to go
         assert [page.done() for page in pages] == [True] + [False] * 5
         back = await opened(path, who, last_id(pages[0].result().text))
         assert back.done() and back.result().status_code == 204 and [page.done() for page in pages] == [True] + [False] * 5
@@ -354,7 +361,7 @@ async def test_a_browser_stays_away_from_a_stream_that_is_over(client):
                 again = await opened(path, who, last_id(response.text))
                 assert again.done() and again.result().status_code == 204
     missed_the_end = await opened(track, cust, "1766500000000")  # cut off earlier: they do not know yet
-    assert events_of(missed_the_end.result().text)[-1]["status"] == "CANCELLED"
+    assert events_of((await asyncio.wait_for(missed_the_end, timeout=5)).text)[-1]["status"] == "CANCELLED"
     assert (await opened(track, stranger, "end")).result().status_code == 403
 
 

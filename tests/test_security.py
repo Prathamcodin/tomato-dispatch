@@ -3,6 +3,7 @@
 import asyncio
 import time
 import uuid
+from types import SimpleNamespace
 
 import jwt
 import pytest
@@ -68,6 +69,15 @@ def test_production_refuses_to_start_with_a_published_secret():
     assert Settings.model_fields["environment"].default == "production"
 
 
+@pytest.fixture
+def clock(monkeypatch) -> SimpleNamespace:
+    """The limiter's clock stands still until a test moves it. Limits refill all the time and checking a password is slow on
+    purpose: on a busy machine, 25 logins took so long that a few were earned back, and the test failed."""
+    clock = SimpleNamespace(now=float(int(time.time())))
+    monkeypatch.setattr(ratelimit, "time", SimpleNamespace(time=lambda: clock.now))
+    return clock
+
+
 async def _wrong_logins(client, n: int, email: str = "nobody{i}@example.com", real_ip: str = "198.51.100.7") -> list[int]:
     codes = []
     for i in range(n):  # the caller makes up X-Forwarded-For; X-Real-IP is what the host's edge says
@@ -77,22 +87,22 @@ async def _wrong_logins(client, n: int, email: str = "nobody{i}@example.com", re
     return codes
 
 
-async def test_made_up_forwarding_headers_do_not_escape_the_login_limit(client, monkeypatch):
+async def test_made_up_forwarding_headers_do_not_escape_the_login_limit(client, monkeypatch, clock):
     monkeypatch.setattr(settings, "rate_limit_enabled", True)
     for header in ("", "X-Real-IP"):  # no proxy in front, and behind Railway's edge
         monkeypatch.setattr(settings, "client_ip_header", header)
-        codes = await _wrong_logins(client, 25)
-        assert codes[:20] == [401] * 20 and set(codes[21:]) == {429}, header
+        assert await _wrong_logins(client, 25) == [401] * 20 + [429] * 5, header
     monkeypatch.setattr(settings, "client_ip_header", "")  # without a proxy, a made-up X-Real-IP is worth nothing either
-    assert (await _wrong_logins(client, 8, real_ip="203.0.113.{i}")).count(429) >= 6  # one token comes back every 3 s
+    assert await _wrong_logins(client, 3, real_ip="203.0.113.{i}") == [429] * 3
+    clock.now += 4  # one more try every 3 s
+    assert await _wrong_logins(client, 3, real_ip="203.0.113.{i}") == [401, 429, 429]
 
 
-async def test_a_whole_ipv6_network_counts_as_one_caller(client, monkeypatch):
+async def test_a_whole_ipv6_network_counts_as_one_caller(client, monkeypatch, clock):
     """Every home gets 2^64 addresses. Whoever took a new one for each guess was somebody new each time, and no limit held."""
     monkeypatch.setattr(settings, "rate_limit_enabled", True)
     monkeypatch.setattr(settings, "client_ip_header", "X-Real-IP")
-    codes = await _wrong_logins(client, 25, real_ip="2001:db8:1:2:{i}::7")
-    assert codes[:20] == [401] * 20 and set(codes[21:]) == {429}
+    assert await _wrong_logins(client, 25, real_ip="2001:db8:1:2:{i}::7") == [401] * 20 + [429] * 5
     assert await _wrong_logins(client, 1, real_ip="2001:db8:1:3::7") == [401]  # the network next door
     assert set(await _wrong_logins(client, 25, real_ip="::ffff:192.0.2.{i}")) == {401}  # IPv4 written as IPv6: 25 different people
 
@@ -109,11 +119,10 @@ async def test_every_door_without_a_login_has_a_limit(client, monkeypatch):
     assert {path for path, status in answers.items() if status != 429} == {"/api/payments/webhook", "/health", "/healthz", "/readyz"}
 
 
-async def test_guessing_one_account_from_many_addresses_is_limited(client, monkeypatch):
+async def test_guessing_one_account_from_many_addresses_is_limited(client, monkeypatch, clock):
     monkeypatch.setattr(settings, "rate_limit_enabled", True)
     monkeypatch.setattr(settings, "client_ip_header", "X-Real-IP")
-    codes = await _wrong_logins(client, 36, email="asha@example.com", real_ip="192.0.2.{i}")
-    assert codes[:30] == [401] * 30 and 429 in codes[30:]  # (the limit refills a little while the passwords are checked)
+    assert await _wrong_logins(client, 33, email="asha@example.com", real_ip="192.0.2.{i}") == [401] * 30 + [429] * 3
     assert await _wrong_logins(client, 1, email="ravi@example.com", real_ip="192.0.2.99") == [401]  # others can still log in
 
 
