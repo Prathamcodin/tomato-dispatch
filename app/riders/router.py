@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
-from app.core.db import get_read_session, get_session
+from app.core.db import fetch, get_read_session, get_session
 from app.core.errors import Forbidden, NotFound
 from app.core.ratelimit import rate_limit
 from app.core.redis import get_redis
@@ -93,6 +93,8 @@ async def post_location(
     goes offline and stops getting offers. Customers tracking this rider's orders get the new
     position and ETA immediately."""
     ensure_self(principal, rider_id)
+    if principal.is_admin and not await fetch("SELECT 1 FROM riders WHERE id = $1", rider_id):  # a rider's own token says enough
+        raise NotFound("Rider not found", code="RIDER_NOT_FOUND")
     result = await locations.record_ping(get_redis(), rider_id, ping.lat, ping.lng, ping.speed_kmh, ping.heading)
     return {
         "rider_id": result.rider_id,

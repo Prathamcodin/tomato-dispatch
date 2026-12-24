@@ -101,7 +101,7 @@ async def test_taking_an_order_back_ends_the_first_riders_access_and_their_open_
     await give(client, order, near)
     stream = asyncio.create_task(client.get(f"/api/orders/{order['id']}/track", headers=auth(near)))
     await asyncio.sleep(0.3)
-    assert (await client.post(f"/api/ops/orders/{order['id']}/take-back", headers=auth(an_admin()))).status_code == 200
+    assert (await client.post(f"/api/ops/orders/{order['id']}/take-back", json={"rider_id": near["id"]}, headers=auth(an_admin()))).status_code == 200
     events = events_of((await asyncio.wait_for(stream, timeout=5)).text)
     assert all(e["rider"] is None or e["rider"]["id"] == near["id"] for e in events)
     assert await codes(client, order, near) == [403, 403, 403]

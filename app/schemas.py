@@ -353,6 +353,7 @@ class OrderOut(BaseModel):
 
 class OrderList(BaseModel):
     orders: list[OrderOut]
+    next_offset: int | None = Field(default=None, description="Where the next page begins (`offset`), or null after the last one")
 
 
 class OrderEventOut(BaseModel):
@@ -504,6 +505,7 @@ class MenuOut(BaseModel):
 
 
 class TakeBackIn(BaseModel):
+    rider_id: uuid.UUID | None = Field(default=None, description="From whom. If somebody else has the order by now, nothing changes")
     reason: Text | None = Field(default=None, max_length=255)
 
 

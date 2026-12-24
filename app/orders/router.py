@@ -72,6 +72,9 @@ async def list_orders(
     status: str | None = Query(default=None, description=f"One of {', '.join(ORDER_STATUSES)}"),
     refund_due: bool = Query(default=False, description="Only orders with money to give back"),
     limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0, le=100_000, description="Skip so many: `next_offset` of the page before"),
+    restaurant_id: uuid.UUID | None = Query(default=None, description="Only this restaurant's"),
+    customer_id: uuid.UUID | None = Query(default=None, description="Only this customer's"),
     principal: Principal = Depends(current_principal),
     session: AsyncSession = Depends(get_read_session),
 ) -> dict:
@@ -79,8 +82,10 @@ async def list_orders(
         wanted = normalize_status(status) if status else None
     except ValueError as exc:
         raise Unprocessable(str(exc), details=[{"field": "status", "message": str(exc)}]) from exc
-    orders = await service.list_orders(session, principal, wanted, limit, refund_due=refund_due)
-    return {"orders": await service.order_views(orders, principal)}
+    found = await service.list_orders(
+        session, principal, wanted, limit + 1, refund_due=refund_due, offset=offset, restaurant_id=restaurant_id, customer_id=customer_id
+    )
+    return {"orders": await service.order_views(found[:limit], principal), "next_offset": offset + limit if len(found) > limit else None}
 
 
 @router.get("/{order_id}", response_model=OrderOut, summary="Get one order", responses=ERRORS)

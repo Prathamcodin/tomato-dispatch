@@ -171,10 +171,15 @@ class Room:
 async def orders_waiting_near(session: AsyncSession, lat: float, lng: float, km: float, fleet: str | None) -> int:
     """READY orders around here that nobody has and nobody is being asked about. An order with an open offer is not
     waiting for a rider: it has one who is thinking, and who does not count as free either (free_riders)."""
+    return len(await fleets_waiting_near(session, lat, lng, km, fleet))
+
+
+async def fleets_waiting_near(session: AsyncSession, lat: float, lng: float, km: float, fleet: str | None) -> list[str | None]:
+    """The same orders, each by its fleet."""
     rows = await session.execute(
-        select(Order.pickup_lat, Order.pickup_lng).where(*_waiting_near(lat, lng, km, fleet), ~_has_open_offer())
+        select(Order.pickup_lat, Order.pickup_lng, Order.fleet).where(*_waiting_near(lat, lng, km, fleet), ~_has_open_offer())
     )
-    return sum(haversine_km(lat, lng, pickup_lat, pickup_lng) <= km for pickup_lat, pickup_lng in rows)
+    return [its_fleet for pickup_lat, pickup_lng, its_fleet in rows if haversine_km(lat, lng, pickup_lat, pickup_lng) <= km]
 
 
 async def free_riders(

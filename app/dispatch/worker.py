@@ -41,9 +41,9 @@ from app.dispatch.engine import DispatchResult, Nobody, anybody_left_waiting, di
 from app.dispatch.route import ACTIVE
 from app.dispatch.timing import Stopwatch, trigger_of
 from app.models import Order, OrderEvent
-from app.orders.service import cancel_undeliverable, cancel_unpaid
+from app.orders.service import cancel_left_tests, cancel_undeliverable, cancel_unpaid
 from app.orders.state_machine import TERMINAL
-from app.riders.locations import sweep_offline
+from app.riders.locations import RIDER_ORDERS_KEPT_SECONDS, sweep_offline
 from app.tracking.state import load_order_states, publish_order_event, publish_rider_event, save_order_state
 
 log = logging.getLogger("tomato.worker")
@@ -350,6 +350,7 @@ async def reconcile_once() -> int:
     """Bring everything back in line with Postgres. Returns how many orders had lost their job."""
     await cancel_unpaid()
     await cancel_undeliverable()
+    await cancel_left_tests()
     lost = await recover_once()
     redis = get_redis()
     started = time.time()
@@ -389,6 +390,9 @@ async def _repair_caches(current: Sequence[Row]) -> None:
         for row in current:
             if row.rider_id and row.status in ACTIVE:
                 pipe.sadd(keys.rider_orders(row.rider_id), str(row.id))
+                pipe.expire(keys.rider_orders(row.rider_id), RIDER_ORDERS_KEPT_SECONDS)
+            elif row.rider_id:  # finished for good, so nobody can be adding it at this moment
+                pipe.srem(keys.rider_orders(row.rider_id), str(row.id))
         await pipe.execute()
 
 

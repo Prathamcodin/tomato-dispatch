@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     unpaid_order_timeout_minutes: int = 30
     # Food that nobody could collect for this long is not worth bringing any more: the order is cancelled, the money goes back.
     no_rider_timeout_minutes: int = 120
+    # An order of a test run (never a real one) that nobody has touched for so long is closed, whatever it was waiting for.
+    test_order_timeout_hours: int = 3
 
     # Test hook POST /api/eval/actors; off unless EVAL_MODE=true
     eval_mode: bool = False

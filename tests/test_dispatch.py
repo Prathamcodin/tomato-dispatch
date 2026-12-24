@@ -506,7 +506,10 @@ async def test_orders_that_already_have_an_offer_do_not_count_as_waiting(client)
         await ping(client, rider, 12.971, 77.59)
 
     async def ops_view() -> dict:
-        return (await client.get("/api/ops/surge?lat=12.97&lng=77.59", headers=auth(an_admin()))).json()
+        view = (await client.get("/api/ops/surge?lat=12.97&lng=77.59", headers=auth(an_admin()))).json()
+        (run,) = view.pop("fleets")  # nobody else is around, so the city and this test run have the same numbers
+        assert view.pop("scope") == "citywide" and {**run, "area_km": 3.0} == {"fleet": run["fleet"], **view}
+        return view
 
     for asked in range(9):
         order = await ready_order(client, cust, rest)

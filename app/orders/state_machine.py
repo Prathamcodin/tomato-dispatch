@@ -10,6 +10,7 @@ Cancellation rules:
   READY             restaurant or admin (food is made; the customer can no longer cancel)
                     also the system, when no rider takes it for two hours (service.cancel_undeliverable)
   PICKED_UP         admin only (food is on the road)
+  Any of these      the system, for an order of a test run that nobody has touched for three hours (service.cancel_left_tests)
   DELIVERED, CANCELLED are final.
 
 Guards:

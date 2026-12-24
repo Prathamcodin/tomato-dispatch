@@ -545,15 +545,15 @@ async def test_ops_can_take_an_order_back_from_a_rider_who_vanished(client):
     await ping(client, backup, rest["lat"] + 0.01, rest["lng"])
     order = await ready_order(client, cust, rest)
     url = f"/api/ops/orders/{order['id']}/take-back"
-    assert (await client.post(url, headers=auth(an_admin()))).status_code == 409  # nobody has it yet
+    assert (await client.post(url, json={"rider_id": gone["id"]}, headers=auth(an_admin()))).status_code == 409  # nobody has it yet
     await give(client, order, gone)
     assert (await client.post(url, headers=auth(rest))).status_code == 403
-    back = await client.post(url, json={"reason": "phone is dead"}, headers=auth(an_admin()))
+    back = await client.post(url, json={"rider_id": gone["id"], "reason": "phone is dead"}, headers=auth(an_admin()))
     assert back.status_code == 200 and back.json()["rider_id"] is None and back.json()["status"] == "READY"
     assert (await client.get(f"/api/riders/{gone['id']}", headers=auth(gone))).json()["active_orders"] == 0
     await give(client, order, backup)  # not offered to the first rider again, although they are nearer
     assert (await set_status(client, order, gone, "PICKED_UP")).status_code == 403
-    assert (await client.post(url, headers=auth(an_admin()))).status_code == 200
+    assert (await client.post(url, json={"rider_id": backup["id"]}, headers=auth(an_admin()))).status_code == 200
     assert (await set_status(client, order, backup, "PICKED_UP")).status_code == 403
     history = (await client.get(f"/api/orders/{order['id']}/events", headers=auth(an_admin()))).json()["events"]
     assert [event["data"] for event in history if event["type"] == "rider_released"] == [

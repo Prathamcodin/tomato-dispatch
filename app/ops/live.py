@@ -54,7 +54,8 @@ async def _test_orders(session: AsyncSession, ids: list[str]) -> set[str]:
 async def _look(session: AsyncSession) -> dict:
     numbers = await ops.overview(None, session)
     riders = (await ops.riders(None, session))["riders"]
-    orders = (await ops.active_orders(500, None, session))["orders"]
+    everybody = {"offset": 0, "restaurant_id": None, "fleet": None}
+    orders = (await ops.active_orders(limit=500, **everybody, _=None, session=session))["orders"]
     shown_riders = await _test_riders(session, [r["id"] for r in riders]) if riders else set()
     shown_orders = await _test_orders(session, [o["id"] for o in orders]) if orders else set()
     number_of = {r["id"]: n for n, r in enumerate((r for r in riders if r["id"] in shown_riders), start=1)}

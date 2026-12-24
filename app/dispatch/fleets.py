@@ -36,3 +36,13 @@ def fits(column: ColumnElement, fleet: str | None) -> ColumnElement[bool]:
     if fleet.endswith("+"):
         return or_(column.is_(None), helpers, column.collate("C") < fleet)
     return or_(column == fleet, and_(helpers, column.collate("C") > fleet))
+
+
+def works_with(mine: str | None, fleet: str | None) -> bool:
+    """The same question as `fits`, for two fleets we have in hand."""
+    helper = mine is not None and mine.endswith("+")
+    if fleet is None:
+        return mine is None or helper
+    if fleet.endswith("+"):
+        return mine is None or helper or mine < fleet
+    return mine == fleet or (helper and mine > fleet)

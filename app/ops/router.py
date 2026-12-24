@@ -5,7 +5,7 @@ import uuid
 from collections import Counter
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,8 +15,8 @@ from app.core.redis import get_redis
 from app.core.security import Principal, require_roles
 from app.core.time import utcnow
 from app.dispatch import queue, scoring, timing
-from app.dispatch.engine import free_riders, orders_waiting_near, reach_km
-from app.dispatch.fleets import EVERYBODY
+from app.dispatch.engine import fleets_waiting_near, free_riders, reach_km
+from app.dispatch.fleets import EVERYBODY, works_with
 from app.dispatch.route import ACTIVE
 from app.models import Offer, Order, OrderEvent, Rider, owes_refund, still_open
 from app.orders import service as orders
@@ -73,6 +73,11 @@ async def overview(_: Principal = Depends(admin_only), session: AsyncSession = D
     }
 
 
+def _only(restaurant_id: uuid.UUID | None, fleet: str | None) -> list:
+    """On a server where many people test, everybody finds their own orders."""
+    return [Order.restaurant_id == restaurant_id] * (restaurant_id is not None) + [Order.fleet == fleet] * (fleet is not None)
+
+
 async def _late(session: AsyncSession, query: Select, limit: int, *, on_time_too: bool = False) -> dict:
     """Classify the first `limit` orders of the query and keep the late ones."""
     found = list((await session.scalars(query.limit(limit + 1))).all())
@@ -102,20 +107,27 @@ async def delays(
     include_on_time: bool = Query(default=False, description="List every open order, not only late and at-risk ones"),
     delivered_hours: int = Query(default=24, ge=0, le=168, description="How far back to look for late deliveries"),
     limit: int = Query(default=200, ge=1, le=1000, description="The most orders to look at, open and delivered each"),
+    offset: int = Query(default=0, ge=0, le=100_000, description="Skip so many open orders"),
+    restaurant_id: uuid.UUID | None = Query(default=None, description="Only this restaurant's"),
+    fleet: str | None = Query(default=None, max_length=32, description="Only this test run's (the `fleet` in /api/ops/orders)"),
     _: Principal = Depends(admin_only),
     session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     """`orders` are the open ones, to act on. The one promised earliest comes first, and orders still waiting for their
     payment come last: nobody is cooking those. `delivered_late` holds the late deliveries of the last hours, newest
     first. `truncated` says that there were more than `limit` to look at."""
+    only = _only(restaurant_id, fleet)
     open_orders = (
-        select(Order).where(Order.status.in_(("PLACED", "ACCEPTED", *ACTIVE))).order_by(Order.payment_status != "PAID", Order.promised_at)
+        select(Order)
+        .where(Order.status.in_(("PLACED", "ACCEPTED", *ACTIVE)), *only)
+        .order_by(Order.payment_status != "PAID", Order.promised_at, Order.id)
+        .offset(offset)
     )
     since = utcnow() - timedelta(hours=delivered_hours)
     delivered_late = (
         select(Order)
         .where(Order.status == "DELIVERED", Order.delivered_at > Order.promised_at, Order.delivered_at > since)
-        .where(Order.updated_at > since)  # says nothing new, but there is an index on it
+        .where(Order.updated_at > since, *only)  # the first says nothing new, but there is an index on it
         .order_by(Order.delivered_at.desc())
     )
     return {
@@ -163,12 +175,16 @@ async def riders(_: Principal = Depends(admin_only), session: AsyncSession = Dep
 @router.get("/orders", summary="Active orders with pickup, drop-off and rider (for a live map)")
 async def active_orders(
     limit: int = Query(default=500, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0, le=100_000),
+    restaurant_id: uuid.UUID | None = Query(default=None, description="Only this restaurant's"),
+    fleet: str | None = Query(default=None, max_length=32, description="Only this test run's"),
     _: Principal = Depends(admin_only),
     session: AsyncSession = Depends(get_read_session),
 ) -> dict:
-    rows = await session.scalars(
-        select(Order).where(Order.status.in_(("PLACED", "ACCEPTED", "READY", "PICKED_UP"))).order_by(Order.created_at.desc()).limit(limit)
-    )
+    """The newest first. `next_offset` is where the next page begins, or null after the last one."""
+    open_orders = select(Order).where(Order.status.in_(("PLACED", "ACCEPTED", "READY", "PICKED_UP")), *_only(restaurant_id, fleet))
+    found = (await session.scalars(open_orders.order_by(Order.created_at.desc(), Order.id).offset(offset).limit(limit + 1))).all()
+    rows, more = found[:limit], len(found) > limit
     offered = set(await session.scalars(select(Offer.order_id).where(still_open())))
     return {
         "orders": [
@@ -184,7 +200,8 @@ async def active_orders(
                 "dropoff": {"lat": o.dropoff_lat, "lng": o.dropoff_lng},
             }
             for o in rows
-        ]
+        ],
+        "next_offset": offset + limit if more else None,
     }
 
 
@@ -195,26 +212,47 @@ async def surge(
     _: Principal = Depends(admin_only),
     session: AsyncSession = Depends(get_read_session),
 ) -> dict:
-    """Counted exactly as the dispatcher counts it, for riders and orders of every fleet."""
+    """The numbers at the top are for everybody around here together (`scope`: citywide), and decide nothing. Dispatch only
+    counts the riders who may take an order: each test run is a world of its own (app/dispatch/fleets.py). `fleets` has the
+    numbers it decides by, for every fleet with orders waiting here, the greatest need first. `fleet: null` is the real city."""
     nearby = await nearby_online_riders(get_redis(), lat, lng, scoring.SURGE_AREA_KM)
-    supply = len(await free_riders(session, [r.id for r in nearby], EVERYBODY))
-    demand = await orders_waiting_near(session, lat, lng, scoring.SURGE_AREA_KM, EVERYBODY)
-    return {"area_km": scoring.SURGE_AREA_KM, **scoring.surge_level(demand, supply).as_dict()}
+    riders = [room.fleet for room in (await free_riders(session, [r.id for r in nearby], EVERYBODY)).values()]
+    waiting = await fleets_waiting_near(session, lat, lng, scoring.SURGE_AREA_KM, EVERYBODY)
+    fleets = [
+        {"fleet": fleet, **scoring.surge_level(sum(works_with(f, fleet) for f in waiting), sum(works_with(f, fleet) for f in riders)).as_dict()}
+        for fleet in set(waiting)
+    ]
+    fleets.sort(key=lambda row: (-row["ratio"], -row["demand"], row["fleet"] or ""))
+    return {
+        "area_km": scoring.SURGE_AREA_KM,
+        "scope": "citywide",
+        **scoring.surge_level(len(waiting), len(riders)).as_dict(),
+        "fleets": fleets[:50],
+    }
 
 
 @router.post(
     "/orders/{order_id}/take-back",
     response_model=OrderOut,
     summary="Take an accepted order back from its rider and find another one",
-    responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse, "description": "Not waiting for pickup by a rider"}},
+    responses={
+        400: {"model": ErrorResponse, "description": "FROM_WHOM_REQUIRED: neither rider_id nor an Idempotency-Key"},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse, "description": "NOT_AWAITING_PICKUP, or NOT_THEIR_ORDER: that rider does not have it"},
+    },
 )
 async def take_back(
     order_id: uuid.UUID,
     body: TakeBackIn | None = None,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=255),
     principal: Principal = Depends(admin_only),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """For a rider who accepted and then cannot collect the food (dead phone, breakdown): `/api/ops/delays`
-    shows them as RIDER_OFFLINE. The system never moves an accepted order by itself."""
-    order = await orders.take_back(session, principal, order_id, body.reason if body else None)
+    shows them as RIDER_OFFLINE. The system never moves an accepted order by itself.
+
+    Say from whom (`rider_id`), or send an `Idempotency-Key`: otherwise a repeat that arrives late would take the order from
+    the rider who has it by then. A repeat changes nothing and gets the order as it is now."""
+    body = body or TakeBackIn()
+    order = await orders.take_back(session, principal, order_id, body.reason, rider_id=body.rider_id, key=(idempotency_key or "").strip() or None)
     return await orders.order_view(order, principal)

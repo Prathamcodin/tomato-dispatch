@@ -164,7 +164,7 @@ checks each answer against the documented status and schema):
 |---|---|---|
 | `POST /api/orders` | customer | Place an order. The `Idempotency-Key` header is required (`400` without it); a repeat within seven days returns the same order (`Idempotent-Replayed: true`) |
 | `GET /api/orders/{id}` | parties of the order | Order with `id`, `status`, `total`, live ETA, and the rider's position while they work on it |
-| `GET /api/orders` | anyone logged in | My orders, newest first (admins: everybody's). Filters: `status`, `refund_due=true` |
+| `GET /api/orders` | anyone logged in | My orders, newest first (admins: everybody's). Filters: `status`, `refund_due=true`, `restaurant_id`, `customer_id`. Pages: `limit` and `offset`; `next_offset` is the next one |
 | `POST /api/orders/{id}/status` | per transition | Body `{"status": "READY"}`. Only legal moves, by the right role |
 | `GET /api/orders/{id}/track` | parties of the order | **SSE** live stream (see below) |
 | `GET /api/orders/{id}/events` | parties of the order | Full timeline: status changes, offers, payments. Only admins see which riders were asked, from how far, and what an offer was batched with |
@@ -180,7 +180,7 @@ checks each answer against the documented status and schema):
 | `GET`, `PUT /api/restaurants/{id}/menu` | anyone logged in; that restaurant | Read or publish a menu |
 | `GET /api/ops/overview`, `/delays`, `/riders`, `/orders`, `/surge`, `/dispatch` | admin | Live numbers, delay reasons, map data, surge; how long each stage of dispatch takes, how many searches it needed, what is waiting |
 | `GET /api/live/map` | anyone (test mode only) | What `/live` shows: test riders and orders, no ids or names |
-| `POST /api/ops/orders/{id}/take-back` | admin | Take an accepted order back from a rider who cannot collect it |
+| `POST /api/ops/orders/{id}/take-back` | admin | Take an accepted order back from a rider who cannot collect it. Say from whom (`rider_id`) or send an `Idempotency-Key`: a repeat that arrives late must not take it from the next rider |
 | `POST /api/auth/register`, `/login`, `GET /api/auth/me` | anyone | Accounts and tokens |
 | `POST /api/auth/refresh`, `/logout` | whoever has the refresh token | Renew a login without the password; end it on this device |
 | `GET /api/ops/health` | admin | What is wrong right now, if anything: the watchdog's checks |
@@ -484,7 +484,7 @@ understands "ditch", "the chicken was rancid" and "i want my dough back", althou
 - **"Do not cancel it. Where is my order?"** only asks where it is. Anybody who looks for what a question is about also finds the
   cancelling in it, the model as well as the word rules. So [one file of rules](app/support/declined.py) comes first and takes out what
   somebody turns down, in English, Hindi and Hinglish. Everything else with a "not" in it stays a question: "why was it not cancelled",
-  "cancel nahi ho raha". Of 40 sentences written after the rules, it read 39 correctly at first sight. All 294 are in
+  "cancel nahi ho raha". Of 40 sentences written after the rules, it read 39 correctly at first sight. All 335 are in
   [`training/declined.txt`](training/declined.txt), and the answer's `understood.declined` says what was turned down.
 - **What it cannot do:** write. The answer is put together from the database, as always. It can misunderstand a question, but it
   cannot invent a status.
@@ -564,7 +564,7 @@ first, then the late deliveries of the last 24 hours (`delivered_late`), and cou
   with supply (riders with a free slot there): normal, busy (up to 2x) or surge (over 2x). Under pressure batching gets a
   bonus, and in a surge the search radius grows from 8 to 12 km. An order that has an open offer is not waiting, and the
   rider who is thinking about it is not free: neither is counted. The level is stored on every offer and shown at
-  `GET /api/ops/surge`.
+  `GET /api/ops/surge`, for the whole city and for each test run: those are worlds of their own, and dispatch goes by theirs.
 - **Batching 2 orders on one route.** Two orders share a bag when the route planner collects the second on the way and
   it still arrives at most 3 km later than it would alone. The rider app gets the combined stops from
   `GET /api/riders/{id}`: collect, collect, deliver, deliver.
@@ -579,7 +579,7 @@ See all three on the start page, or in 15 seconds from a terminal, on any server
 
 ```bash
 docker compose up -d postgres redis
-pytest -q          # 976 tests, nearly all against a real Postgres and a real Redis
+pytest -q          # 986 tests, nearly all against a real Postgres and a real Redis
 ```
 
 | What | Where | Among other things |
@@ -589,7 +589,7 @@ pytest -q          # 976 tests, nearly all against a real Postgres and a real Re
 | **Money and orders** | `test_orders`, `test_payments` | one key sent 20 times at once, forged, changed, old and recorded webhooks, ten copies of one payment at the same moment, part payments, refunds, prices from the menu, what nobody pays for or can deliver |
 | **Tracking and ETA** | `test_tracking`, `test_eta`, `test_usual`, `test_privacy` | every message arrives or is made up for, the ETA in every state against numbers worked out on paper, who may see what and until when |
 | **Support** | `test_support`, `test_support_matrix`, `test_support_hindi`, `test_reader`, `test_declined`, `test_delays` | each check on Claude's answers through the real SDK, every order state against every kind of question, the same facts in three languages, our own model against the original library and against questions from outside, every delay reason from both sides of its limit |
-| **Everybody at once** | `test_chaos` | 300 random actions by everybody, some at the same moment, with every bookkeeping rule checked after each step (`CHAOS_SEED` repeats a run) |
+| **Everybody at once** | `test_chaos` | 300 random actions by everybody, some at the same moment, with every bookkeeping rule checked after each step (`CHAOS_SEED` repeats a run). Then the same while messages to Redis get lost or come too late, and old requests come a second time: a repeat changes nothing, and in the end Redis and the database agree |
 | **Enemies and accidents** | `test_security`, `test_sessions`, `test_viewer`, `test_hostile`, `test_hardening`, `test_ratelimit`, `test_resilience`, `test_faults` | absurd input, somebody else's things on every endpoint, limits that made-up addresses cannot escape, working without Redis, connections that break in the middle of a statement |
 | **The contract** | `test_brief`, `test_contract`, `test_geo` | the brief's own examples, field by field; every answer of every endpoint against what `/docs` promises; places in whatever shape they are sent |
 | **Running it** | `test_watch`, `test_ops` | one alert when something breaks and one when it is over; the pages, and that they run nothing a user typed |
@@ -733,6 +733,7 @@ not when it looked right: against real Postgres and Redis, under load, and with 
 | **22 Dec** | A dispatch worker of its own with a stopwatch for every stage, plain answers that fit the question, the public map, the server setup | `{"delivery_window": [12, 14]}` was taken for a place on the map (**a review**). Riders who came online searched for orders that had a job already, and orders nobody can take stood in front of new ones, so first offers took up to half a minute (**a review** saw it, and **runs of both versions side by side** showed the reasons) |
 | **23 Dec** | Logins that renew themselves, backups, alerts, updates without a break, runs with a month of orders and with a server killed. The start page | A backup at full speed held up the whole app (**a load run**). The simulator left a live connection closed after a break, and the latency it printed left out the slowest orders (**a review**). A new query took over 20 s with old table statistics (**the test suite** hung, and has a test for it now). The safety net took orders for lost whose offer had just been closed (**a run with a killed server**) |
 | **24 Dec** | The test city, every order of events, the ETA that learns, a reason for every choice of a rider, answers in Hindi and Hinglish, the stories and checks on the start page, bugs on purpose, our own small model and its practice questions | The waiting rule, there since the first day, made everybody wait longer in a rush (**the test city**). The tests ran many lines without noticing what they did: of the first 144 small bugs put in on purpose, 46 went unnoticed (**bugs on purpose**). A server said that it was listening for live messages before Redis had confirmed it (**a test written because of those bugs**). What a request costs was measured three times too high, because a health check in the same container was counted too (**looking into the container**). The word rules for support looked thorough and understood 14 of 40 casual questions, and four things that customers ask for had no answer at all (**questions from outside**). "Do not cancel it" was taken for a wish to cancel (**a review**) |
+| **25 Dec** | Tests in which messages get lost and requests come a second time, much later | An order could be taken from the wrong rider: "take it back" meant whoever has it, so a repeat that came late hit the next one. Finished orders stayed on a rider's list if one message got lost (**a review**). My first test for this passed with both bugs put back in, so it was made harder until it failed. A new filter broke the public live map (**the test suite**) |
 
 **What no AI decides in this system:** who gets an order, what was paid, what status an order has, and when the food will come.
 That is ordinary code. Claude only puts into words what the database says, and only answers that pass
@@ -759,6 +760,7 @@ That is ordinary code. Claude only puts into words what the database says, and o
 | `RIDER_REOFFER_COOLDOWN_SECONDS` | 60 | How long a rider who let an order go is not asked about it again |
 | `RIDER_OFFLINE_AFTER_SECONDS` | 60 | Silence before a rider goes offline |
 | `UNPAID_ORDER_TIMEOUT_MINUTES` | 30 | When an order that is not paid for is cancelled |
+| `TEST_ORDER_TIMEOUT_HOURS` | 3 | When an order of a test run that nobody touches any more is closed. Real orders never are |
 | `NO_RIDER_TIMEOUT_MINUTES` | 120 | When an order that no rider takes is cancelled, and its money due back |
 | `MAX_DELIVERY_KM` | 15 | How far from the restaurant we deliver, in a straight line |
 | `DISPATCH_RADIUS_KM` | 8 | Search radius (×1.5 in a surge) |

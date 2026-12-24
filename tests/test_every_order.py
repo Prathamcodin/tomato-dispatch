@@ -10,6 +10,7 @@ import os
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -356,7 +357,7 @@ async def test_time_is_up_and_the_next_one_is_asked_while_the_first_still_accept
 async def test_ops_take_an_order_back_while_the_rider_collects_it(client):
     async def prepare(director: Director) -> dict[str, Operation]:
         await world(director, carried=((FIRST, ANNA),))
-        return {"take back": with_session(take_back, ADMIN, FIRST, None), "collect": move(Principal(ANNA, "rider"), "PICKED_UP")}
+        return {"take back": with_session(partial(take_back, rider_id=ANNA), ADMIN, FIRST, None), "collect": move(Principal(ANNA, "rider"), "PICKED_UP")}
 
     async def check(director: Director, run: Run) -> None:
         now = await order_now(director)

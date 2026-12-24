@@ -167,7 +167,7 @@ async def test_take_back_racing_pickup_leaves_the_books_straight(client):
         order = await ready_order(client, cust, rest)
         await give(client, order, rider)
         back, picked = await asyncio.gather(
-            client.post(f"/api/ops/orders/{order['id']}/take-back", headers=auth(an_admin())), set_status(client, order, rider, "PICKED_UP")
+            client.post(f"/api/ops/orders/{order['id']}/take-back", json={"rider_id": rider["id"]}, headers=auth(an_admin())), set_status(client, order, rider, "PICKED_UP")
         )
         seen = (await client.get(f"/api/orders/{order['id']}", headers=auth(an_admin()))).json()
         me = (await client.get(f"/api/riders/{rider['id']}", headers=auth(rider))).json()

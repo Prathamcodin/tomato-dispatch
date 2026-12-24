@@ -14,10 +14,15 @@ import pytest
 from sqlalchemy import text
 
 from app.core import keys
+from app.core.after import run_after_commit
 from app.core.db import session_factory
 from app.core.redis import get_redis
 from app.dispatch.engine import dispatch_order
+from app.dispatch.queue import planned
 from app.dispatch.worker import expire_offers, presence_once, reconcile_once, retry_once, run_job, serve_riders_once
+from app.orders import service as orders_service
+from app.payments import service as payments_service
+from app.riders import offers as riders_offers
 from app.tracking.state import load_order_state
 from tests.helpers import actors, an_admin, auth, keyed, send_webhook, set_status, sql, webhook_body
 
@@ -29,7 +34,7 @@ async def rows(statement: str, **params: object) -> list:
         return list((await s.execute(text(statement), params)).all())
 
 
-async def check(where: str) -> None:
+async def check(where: str, *, redis_too: bool = True) -> None:
     """Everything that must hold between any two actions."""
     problems = []
 
@@ -60,7 +65,13 @@ async def check(where: str) -> None:
                          OR (picked_up_at IS NOT NULL AND picked_up_at < ready_at) OR (ready_at IS NOT NULL AND ready_at < accepted_at)"""),
            "steps in the wrong order")  # fmt: skip
 
-    redis = get_redis()
+    if redis_too:
+        problems += await redis_disagrees()
+    assert not problems, f"after {where}:\n" + "\n".join(problems)
+
+
+async def redis_disagrees() -> list[str]:
+    problems, redis = [], get_redis()
     carried: dict[str, set[str]] = {}
     for rider_id, order_id in await rows("SELECT rider_id, id FROM orders WHERE status IN ('READY', 'PICKED_UP') AND rider_id IS NOT NULL"):
         carried.setdefault(str(rider_id), set()).add(str(order_id))
@@ -72,7 +83,7 @@ async def check(where: str) -> None:
         state = await load_order_state(redis, order_id)
         if state and (state["v"] != version or state["status"] != status):
             problems.append(f"Redis has order {str(order_id)[:8]} as {state['status']} v{state['v']}, the database {status} v{version}")
-    assert not problems, f"after {where}:\n" + "\n".join(problems)
+    return problems
 
 
 class World:
@@ -175,7 +186,8 @@ class World:
         found = await rows("SELECT id, rider_id FROM orders WHERE status = 'READY' AND rider_id IS NOT NULL")
         if found:
             order_id, rider_id = self.pick(found)
-            r = await set_status(self.c, {"id": str(order_id)}, self.rider(rider_id), "PICKED_UP")
+            who = self.pick([self.rider(rider_id)] * 3 + [self.order(str(order_id))["restaurant"], self.admin])
+            r = await set_status(self.c, {"id": str(order_id)}, who, "PICKED_UP")
             assert r.status_code in (200, 403, 409), r.text  # 403/409: taken back or cancelled a moment ago
 
     async def deliver(self) -> None:
@@ -188,7 +200,10 @@ class World:
     async def take_back(self) -> None:
         order_id = self.pick(await self.orders_where("status = 'READY' AND rider_id IS NOT NULL"))
         if order_id:
-            r = await self.c.post(f"/api/ops/orders/{order_id}/take-back", headers=auth(self.admin))
+            rider_id = (await rows("SELECT rider_id FROM orders WHERE id = :id", id=uuid.UUID(order_id)))[0][0]
+            named, key = {"rider_id": str(rider_id)} if rider_id else {}, {"Idempotency-Key": uuid.uuid4().hex}
+            by_key = self.rng.random() < 0.5 or not named
+            r = await self.c.post(f"/api/ops/orders/{order_id}/take-back", json={} if by_key else named, headers=auth(self.admin) | (key if by_key else {}))
             assert r.status_code in (200, 409), r.text
 
     async def ping(self, rider: dict | None = None) -> None:
@@ -215,6 +230,11 @@ class World:
         for _, job in await redis.xrange(keys.DISPATCH_STREAM):
             await run_job(job)
         await redis.delete(keys.DISPATCH_STREAM, keys.DISPATCH_QUEUED)
+
+    async def forget(self) -> None:
+        """What is cached about finished orders runs out, and Redis loses one of the others."""
+        for order_id in [*await self.orders_where("status IN ('DELIVERED', 'CANCELLED')"), self.pick(await self.orders_where("true"))]:
+            await get_redis().delete(keys.order_track(order_id))
 
     async def unpaid(self) -> None:
         order_id = self.pick(await self.orders_where("status = 'PLACED' AND payment_status <> 'PAID'"))
@@ -257,3 +277,89 @@ async def test_the_books_stay_straight_whatever_happens(client, run):
     offers = dict(await rows("SELECT coalesce(close_reason, status), count(*) FROM offers GROUP BY 1"))
     print(f"\nseed {seed}: orders {reached}, offers {offers}")
     assert reached.get("DELIVERED", 0) >= 3 and reached.get("CANCELLED", 0) >= 3, "the run did too little to prove anything"
+
+
+# ---------- the same with messages that get lost and requests that come again
+
+
+EVERYTHING = """
+    SELECT 'order', id::text, status, coalesce(rider_id::text, ''), payment_status, amount_paid::text, version::text FROM orders
+    UNION ALL SELECT 'offer', id::text, status, rider_id::text, coalesce(close_reason, ''), '', '' FROM offers
+    UNION ALL SELECT 'rider', id::text, active_orders::text, '', '', '', '' FROM riders ORDER BY 1, 2
+"""
+# More of what goes wrong when it comes twice: riders lose orders, and others get them
+ROUGH = {**ACTIONS, "take_back": 5, "dispatch": 6, "answer_offer": 9, "pick_up": 4, "deliver": 5, "cancel": 2, "forget": 6}
+DOES_NOT_COUNT = ("/location", "/api/auth", "/api/eval")  # a second ping is a new ping
+
+
+@pytest.mark.parametrize("run", range(int(os.environ.get("CHAOS_RUNS", "1"))))
+async def test_lost_messages_and_late_repeats_do_no_lasting_harm(client, monkeypatch, run):
+    """After every commit there is work left to do in Redis, and any of it can get lost or come too late. And any request can
+    come a second time, much later: whatever has happened since, a repeat of something that was done must change nothing."""
+    seed = int(os.environ.get("CHAOS_SEED", random.randrange(10**9)))
+    rng, late = random.Random(seed), []
+
+    async def unreliable(what: str, steps) -> None:
+        for step in steps:
+            fate = rng.random()
+            if fate < 0.15:
+                continue
+            if fate < 0.3:
+                late.append(step)
+            else:
+                await run_after_commit(what, [step])
+
+    for module in (orders_service, riders_offers, payments_service):
+        monkeypatch.setattr(module, "run_after_commit", unreliable)
+
+    done: list[tuple] = []
+    send = client.request
+
+    async def remembered(method, url, **kwargs):
+        response = await send(method, url, **kwargs)
+        if method != "GET" and response.status_code < 300 and not any(part in str(url) for part in DOES_NOT_COUNT):
+            done.append((method, url, kwargs))
+        return response
+
+    monkeypatch.setattr(client, "request", remembered)
+    a = await actors(client, riders=6, restaurants=2, customers=5, capacity=2)
+    world, names, weights, repeats = World(client, rng, a), list(ROUGH), list(ROUGH.values()), 0
+    for rider in a["riders"]:
+        await world.ping(rider)
+    try:
+        for step in range(STEPS):
+            await world.phones()
+            chosen = rng.choice(["repeat", "late", *rng.choices(names, weights, k=5)])
+            world.log.append(f"{step}: {chosen}")
+            if chosen == "late" and late:
+                await run_after_commit("late", [late.pop(rng.randrange(len(late)))])
+            elif chosen == "repeat" and done:
+                method, url, kwargs = rng.choice([call for call in done if "take-back" in call[1]] or done if rng.random() < 0.5 else done)
+                before = await rows(EVERYTHING)
+                response = await send(method, url, **kwargs)
+                after = await rows(EVERYTHING)
+                assert before == after, f"a repeat of {method} {url} {kwargs.get('json')} got {response.status_code} and changed {sorted(set(before) ^ set(after))}"
+                repeats += 1
+            elif chosen in names:
+                await getattr(world, chosen)()
+            await check(f"step {step} ({chosen})", redis_too=False)
+        assert repeats > 10
+        # Now nothing gets lost any more: the workers do their rounds, the riders go on sending where they are, and all is well again
+        for module in (orders_service, riders_offers, payments_service):
+            monkeypatch.setattr(module, "run_after_commit", run_after_commit)
+        await run_after_commit("late", late)
+        for order_id in await world.orders_where("status IN ('DELIVERED', 'CANCELLED')"):  # hours later
+            await get_redis().delete(keys.order_track(order_id))
+        await sql("""UPDATE orders SET accepted_at = accepted_at - interval '1 hour', ready_at = ready_at - interval '10 seconds',
+                     last_dispatch_at = last_dispatch_at - interval '1 hour' WHERE status = 'READY'""")
+        for _ in range(2):
+            await reconcile_once()
+            world.pinged.clear()
+            world.silent_until.clear()
+            await world.phones()
+        await check("everything has settled")
+        waiting = [str(r[0]) for r in await rows("""SELECT id FROM orders o WHERE status = 'READY' AND rider_id IS NULL
+                                                    AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING')""")]  # fmt: skip
+        assert await planned(get_redis(), waiting) == set(waiting), "an order that nobody is going to look at"
+    except AssertionError as exc:
+        raise AssertionError(f"CHAOS_SEED={seed}\n" + "\n".join(world.log[-8:]) + f"\n{exc}") from None

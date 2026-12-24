@@ -14,6 +14,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from redis.asyncio import Redis
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core import keys
 from app.core.config import settings
@@ -21,7 +22,10 @@ from app.core.redis import LuaScript
 from app.core.time import iso
 from app.dispatch import queue
 from app.dispatch.route import ACTIVE
-from app.tracking.state import load_order_states, tracking_payload
+from app.tracking.state import current_order_state, load_order_states, tracking_payload
+
+# Who carries what is forgotten after a day without a ping or a repair (worker.reconcile_once puts back what is missing)
+RIDER_ORDERS_KEPT_SECONDS = 86400
 
 _PING = LuaScript("""
 local function hav(lat1, lng1, lat2, lng2)
@@ -72,6 +76,7 @@ redis.call('HSET', KEYS[3], 'lat', ARGV[3], 'lng', ARGV[2], 'ts', ARGV[4], 'spee
   'heading', ARGV[6], 'moved_at', tostring(moved_at), 'ride_kmh', tostring(ride),
   'anchor_lat', tostring(anchor_lat), 'anchor_lng', tostring(anchor_lng))
 redis.call('EXPIRE', KEYS[3], 86400)
+redis.call('EXPIRE', KEYS[4], 86400)
 local came_online = 1
 if was_online then came_online = 0 end
 return {tostring(speed), tostring(moved_at), came_online, redis.call('SMEMBERS', KEYS[4]), tostring(ride)}
@@ -168,6 +173,8 @@ async def record_ping(
 async def _fan_out(redis: Redis, rider: dict, order_ids: list[str], now: float) -> None:
     rider["updated_at"] = iso(now)
     states = [s for s in await load_order_states(redis, order_ids) if s]
+    if len(states) < len(order_ids):
+        states += await _look_up(redis, rider["id"], set(order_ids) - {s["id"] for s in states})
     carried = [s for s in states if s["status"] in ACTIVE and s["rider_id"] == rider["id"]]
     rider["orders"] = carried
     async with redis.pipeline(transaction=False) as pipe:
@@ -177,6 +184,22 @@ async def _fan_out(redis: Redis, rider: dict, order_ids: list[str], now: float) 
             if state not in carried:  # finished, or no longer theirs: stop following it
                 pipe.srem(keys.rider_orders(rider["id"]), state["id"])
         await pipe.execute()
+
+
+async def _look_up(redis: Redis, rider_id: str, order_ids: set[str]) -> list[dict]:
+    """Orders of this rider that the cache has forgotten: most likely finished long ago, and the message that they are no longer
+    theirs got lost. The database knows. Its answer goes into the cache, so it is asked once and not with every ping."""
+    found = []
+    for order_id in order_ids:
+        try:
+            state = await current_order_state(redis, uuid.UUID(order_id))
+        except (SQLAlchemyError, OSError):  # the database is away: the ping counts, and the next one asks again
+            return found
+        if state:
+            found.append(state)
+        else:
+            await redis.srem(keys.rider_orders(rider_id), order_id)
+    return found
 
 
 async def sweep_offline(redis: Redis, now: float | None = None) -> list[str]:

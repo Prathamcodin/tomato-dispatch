@@ -458,6 +458,15 @@ async def cancel_undeliverable() -> int:
     return await _give_up(f"No rider was found within {minutes} minutes", Order.ready_at, waited, Order.status == "READY", Order.rider_id.is_(None), ~asked)
 
 
+async def cancel_left_tests() -> int:
+    """Close the orders of test runs that everybody has walked away from. Real ones are never touched: a person decides about
+    those. But a tester who stops halfway leaves cooking food and riders on the road for ever, and the next one cannot find
+    their own orders among them."""
+    hours = settings.test_order_timeout_hours
+    left = Order.updated_at < utcnow() - timedelta(hours=hours)
+    return await _give_up(f"Test run left alone for {hours} hours", Order.updated_at, left, Order.fleet.is_not(None), Order.status.in_(("PLACED", "ACCEPTED", *ACTIVE)))
+
+
 async def _give_up(reason: str, oldest_first: ColumnElement, *stuck: ColumnElement[bool]) -> int:
     """No order stays open for ever: every few seconds the worker cancels those that got stuck."""
     after: list[Step] = []
@@ -474,11 +483,24 @@ async def _give_up(reason: str, oldest_first: ColumnElement, *stuck: ColumnEleme
     return len(orders)
 
 
-async def take_back(session: AsyncSession, principal: Principal, order_id: uuid.UUID, reason: str | None) -> Order:
+async def take_back(
+    session: AsyncSession, principal: Principal, order_id: uuid.UUID, reason: str | None, *, rider_id: uuid.UUID | None = None, key: str | None = None
+) -> Order:
     """Ops only: the rider accepted but cannot collect the food (dead phone, breakdown). Free them and find
-    someone else. A person decides this: the system never moves an accepted order on its own."""
+    someone else. A person decides this: the system never moves an accepted order on its own.
+
+    It is always taken from somebody in particular. A repeat may arrive when the next rider has the order already, and must
+    not take it from them. So the caller names the rider (who is never asked again for this order, so that is clear for good),
+    or sends a key that is written down with what it did. Both are looked at while the order is locked."""
+    if rider_id is None and key is None:
+        raise BadRequest("Say from whom: rider_id in the body, or an Idempotency-Key header", code="FROM_WHOM_REQUIRED")
     async with session.begin():
         order = await _lock_order(session, order_id)
+        if await _taken_back_before(session, order_id, rider_id, key):
+            return order
+        if rider_id is not None and order.rider_id != rider_id:
+            raise Conflict("That rider does not have this order", code="NOT_THEIR_ORDER",
+                           details={"rider_id": str(order.rider_id) if order.rider_id else None, "status": order.status})
         rider_id = order.rider_id
         if order.status != "READY" or rider_id is None:
             raise Conflict("Only an order still waiting to be collected by its rider can be taken back",
@@ -497,7 +519,7 @@ async def take_back(session: AsyncSession, principal: Principal, order_id: uuid.
         )
         session.add(
             OrderEvent(order_id=order_id, type="rider_released", actor_role=principal.role, actor_id=principal.id,
-                       data={"rider_id": str(rider_id), "reason": reason or "taken back by ops"})
+                       data={"rider_id": str(rider_id), "reason": reason or "taken back by ops", **({"key": key} if key else {})})
         )
     redis = get_redis()
     changed, gone = {"dispatch": "rider_changed"}, {"type": "order_taken_back", "order_id": str(order_id)}
@@ -514,13 +536,27 @@ async def take_back(session: AsyncSession, principal: Principal, order_id: uuid.
     return order
 
 
+async def _taken_back_before(session: AsyncSession, order_id: uuid.UUID, rider_id: uuid.UUID | None, key: str | None) -> bool:
+    if key is not None:
+        released = await session.scalars(select(OrderEvent.data).where(OrderEvent.order_id == order_id, OrderEvent.type == "rider_released"))
+        for data in released:
+            if data.get("key") == key:
+                if rider_id is not None and data["rider_id"] != str(rider_id):
+                    raise Conflict("This Idempotency-Key was used to take the order from somebody else", code="IDEMPOTENCY_KEY_REUSED")
+                return True
+    return rider_id is not None and None is not await session.scalar(
+        select(Offer.id).where(Offer.order_id == order_id, Offer.rider_id == rider_id, Offer.close_reason == TAKEN_BACK).limit(1)
+    )
+
+
 # ---------- lists and timeline ----------
 
 
 async def list_orders(
-    session: AsyncSession, principal: Principal, status: str | None, limit: int, *, refund_due: bool = False
-) -> list[Order]:
-    query = select(Order).order_by(Order.created_at.desc()).limit(limit)
+    session: AsyncSession, principal: Principal, status: str | None, limit: int, *, refund_due: bool = False,
+    offset: int = 0, restaurant_id: uuid.UUID | None = None, customer_id: uuid.UUID | None = None,
+) -> list[Order]:  # fmt: skip
+    query = select(Order).order_by(Order.created_at.desc(), Order.id).offset(offset).limit(limit)
     if principal.role == "customer":
         query = query.where(Order.customer_id == principal.id)
     elif principal.role == "restaurant":
@@ -531,6 +567,10 @@ async def list_orders(
         query = query.where(Order.status == status)
     if refund_due:
         query = query.where(owes_refund())
+    if restaurant_id:
+        query = query.where(Order.restaurant_id == restaurant_id)
+    if customer_id:
+        query = query.where(Order.customer_id == customer_id)
     return list((await session.scalars(query)).all())
 
 
