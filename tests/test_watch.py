@@ -2,7 +2,9 @@
 
 import asyncio
 import os
+import shutil
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -14,9 +16,22 @@ from app.dispatch import queue
 from app.dispatch.worker import consumer_name
 from app.ops.health import Problem, find_problems, ready
 from app.watch import LOOKS_BEFORE_OVER, REPEAT_SECONDS, Alarms, Watch, payload
-from tests.helpers import actors, an_admin, auth, ready_order, sql
+from tests.helpers import actors, an_admin, auth, pay, place, ready_order, sql
 
 DOWN = Problem("API_DOWN", "gone")
+
+
+@pytest.fixture(autouse=True)
+def disk(monkeypatch) -> SimpleNamespace:
+    """A disk with room, however full this machine's own is. A test may change that, or look which one we asked about."""
+    disk = SimpleNamespace(total=1000, free=500, path=None)
+
+    def usage(path: str) -> SimpleNamespace:
+        disk.path = str(path)
+        return disk
+
+    monkeypatch.setattr(shutil, "disk_usage", usage)
+    return disk
 
 
 async def a_worker_asks_for_jobs() -> None:
@@ -157,6 +172,18 @@ async def test_orders_without_a_rider_count_unless_they_are_left_over_tests(clie
     assert await codes() == {"ORDERS_STUCK"}
 
 
+async def test_a_paid_order_that_the_restaurant_does_not_look_at_is_noticed(client):
+    await a_worker_asks_for_jobs()
+    a = await actors(client)
+    await sql("UPDATE restaurants SET auto_accept = false")
+    paid, _ = [await place(client, a["customers"][0], a["restaurants"][0]) for _ in range(2)]
+    await pay(client, paid)
+    await sql("UPDATE orders SET created_at = now() - interval '12 minutes', fleet = NULL")
+    assert await codes() == set()
+    await sql("UPDATE orders SET paid_at = paid_at - interval '11 minutes'")
+    assert [p.message for p in await find_problems()] == ["Nothing has happened for 10 minutes: 0 orders ready without a rider, 1 paid but not confirmed"]
+
+
 async def test_a_long_wait_for_a_worker_is_noticed(client):
     await a_worker_asks_for_jobs()
     await get_redis().zadd(keys.DISPATCH_QUEUED, {"an-order": time.time() - 60})
@@ -173,6 +200,34 @@ async def test_backups_have_to_be_fresh_and_tried_out(client, tmp_path, monkeypa
     assert not await codes() & {"BACKUP_OLD", "RESTORE_UNTESTED", "BACKUP_NOT_COPIED"}
     os.utime(tmp_path / "last-backup", (time.time() - 5 * 3600,) * 2)
     assert "BACKUP_OLD" in await codes()
+
+
+@pytest.mark.parametrize(("free", "alert"), [(0, True), (50, True), (99, True), (100, False), (101, False), (1000, False)])
+async def test_an_alert_as_soon_as_less_than_a_tenth_of_the_disk_is_free(client, disk, free, alert):
+    await a_worker_asks_for_jobs()
+    disk.free = free
+    assert await codes() == ({"DISK_FULL"} if alert else set())
+
+
+async def test_a_full_disk_is_told_once_and_so_is_the_end_of_it(watched, disk):
+    phone, watch = watched
+    disk.free = 40
+    for _ in range(4):
+        await watch.look()
+    assert phone.alerts == ["PROBLEM DISK_FULL: Only 4.0% of the disk is free"] and phone.heartbeats == 0
+    disk.free = 300  # somebody made room
+    for _ in range(LOOKS_BEFORE_OVER):
+        await watch.look()
+    assert phone.alerts[1:] == ["OK again: DISK_FULL"] and phone.heartbeats == LOOKS_BEFORE_OVER
+
+
+async def test_it_is_the_disk_with_the_backups_that_counts(client, disk, tmp_path, monkeypatch):
+    """In production that is the one PostgreSQL is on, too."""
+    await codes()
+    assert disk.path == os.getcwd()
+    monkeypatch.setattr(settings, "backup_dir", str(tmp_path))
+    await codes()
+    assert disk.path == str(tmp_path)
 
 
 async def test_metrics_for_the_monitoring_and_nobody_else(client, monkeypatch):
@@ -206,6 +261,22 @@ async def test_counting_goes_on_while_redis_is_away(client):
         await metrics.flush(Away())
     await asyncio.gather(metrics.flush(get_redis()), metrics.flush(get_redis()))
     assert int(await get_redis().hget(keys.HTTP_COUNTS, "requests|GET|/y|200")) >= 1
+
+
+async def test_counting_ends_with_the_app_whatever_it_is_doing(client, monkeypatch):
+    """It was cancelled once. On Python 3.11 a cancel in the middle of a Redis command can get lost, and the app never stopped.
+    Whatever was counted until then still arrives."""
+    monkeypatch.setattr(metrics, "FLUSH_SECONDS", 0)
+    for turns in range(60):
+        stop = asyncio.Event()
+        counting = asyncio.create_task(metrics.flush_loop(get_redis(), stop))
+        for _ in range(turns):
+            metrics.observe("GET", "/z", 200, 5, stream=False)
+            await asyncio.sleep(0)
+        metrics.observe("GET", "/z", 200, 5, stream=False)
+        stop.set()
+        await asyncio.wait_for(counting, 2)
+    assert int(await get_redis().hget(keys.HTTP_COUNTS, "requests|GET|/z|200")) == sum(range(61))
 
 
 def test_every_receiver_gets_its_own_format():

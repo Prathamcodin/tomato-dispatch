@@ -31,8 +31,11 @@ crashes: `sudo tomato logs app`, logger `tomato.worker`.
 **DISPATCH_SLOW** Orders wait for a worker, not for a rider. Look at `GET /api/ops/dispatch`: the stage with the largest p95
 is where the time goes. If it is `in_queue`, add a worker (see below).
 
-**ORDERS_STUCK** (warning) Ready for ten minutes and no rider. Usually there really is none: compare `GET /api/ops/surge` and
-`/api/ops/delays`. If riders are free nearby, it is a bug: save the output of `/api/ops/dispatch` and restart the app.
+**ORDERS_STUCK** (warning) Paid for, and for ten minutes nothing has happened. `GET /api/ops/delays` lists them.
+- *Ready without a rider:* usually there really is none, compare `GET /api/ops/surge`. If riders are free nearby, it is a
+  bug: save the output of `/api/ops/dispatch` and restart the app.
+- *Not confirmed:* the restaurant does not look at its orders. Call it, or cancel them (`POST /api/orders/{id}/status`):
+  what the customer paid is then listed as due back to them.
 
 **RULE_BROKEN** An order accepted twice, a rider over capacity, or a load that does not match their orders. PostgreSQL refuses
 the first two, so somebody changed data by hand, or a constraint is missing. Do not restart anything. Read the order's
@@ -110,5 +113,8 @@ In this order, because this is the order in which things fill up:
 All in `deploy/.env`, which only root can read. To replace one: edit, then `sudo tomato update`.
 
 - `JWT_SECRET`: everybody's access token stops working; apps get a new one with their refresh token, without a password.
+- `ADMIN_PASSWORD`: a new one logs the admin out everywhere. `ADMIN_EMAIL`: a new one makes a new admin and locks the old
+  account. An access token that somebody has already goes on working, for at most 12 hours: if it cannot wait, change
+  `JWT_SECRET` as well.
 - `WEBHOOK_SECRET`: change it at the payment provider at the same moment. Refused webhooks are repeated by the provider.
 - `ALERT_URL`: whoever knows the ntfy topic can read the alerts. They never say anything about a person.

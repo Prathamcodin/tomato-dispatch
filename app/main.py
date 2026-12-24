@@ -88,23 +88,19 @@ async def lifespan(app: FastAPI):
         await ensure_admin()
     except Exception:
         log.exception("could not set up the admin account; the API still starts")
-    counting = asyncio.create_task(metrics.flush_loop(get_redis()), name="metrics")
     stop = asyncio.Event()
-    worker_task = None
+    beside_the_api = [asyncio.create_task(metrics.flush_loop(get_redis(), stop), name="metrics")]
     if settings.worker_mode == "embedded":
-        worker_task = asyncio.create_task(run_worker(stop), name="dispatch-worker")
+        beside_the_api.append(asyncio.create_task(run_worker(stop), name="dispatch-worker"))
     log.info("api started", extra={"data": {"worker_mode": settings.worker_mode, "eval_mode": settings.eval_mode}})
     try:
         with streams_end_when_told_to_stop():
             yield
     finally:
         stop.set()
-        if worker_task:
+        for task in beside_the_api:
             with contextlib.suppress(Exception):
-                await asyncio.wait_for(worker_task, timeout=10)
-        counting.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await counting
+                await asyncio.wait_for(task, timeout=10)
         await hub.stop()
         await close_redis()
         await close_db()

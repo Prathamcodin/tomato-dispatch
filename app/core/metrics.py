@@ -47,14 +47,15 @@ async def flush(redis: Redis) -> None:
             del _counts[name]
 
 
-async def flush_loop(redis: Redis) -> None:
-    try:
-        while True:
-            await asyncio.sleep(FLUSH_SECONDS)
-            with contextlib.suppress(RedisError, OSError):  # Redis is away: others say so already
-                await flush(redis)
-    finally:
-        with contextlib.suppress(Exception):
+async def flush_loop(redis: Redis, stop: asyncio.Event) -> None:
+    """Until stop is set, and then once more. It is told, and not cancelled: on Python 3.11 a cancel that arrives in the middle
+    of a Redis command can get lost (asyncio.wait_for), and an app that waits for the end of this would never stop."""
+    last = False
+    while not last:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), FLUSH_SECONDS)
+        last = stop.is_set()
+        with contextlib.suppress(RedisError, OSError):  # Redis is away: others say so already
             await flush(redis)
 
 

@@ -49,11 +49,15 @@ RULES = text(
        WHERE coalesce(r.active_orders, 0) <> coalesce(o.n, 0)) AS riders_with_a_wrong_load
     """
 )
-# Real orders only: an abandoned test run leaves orders behind that nobody will ever collect.
+# Orders the customer has paid for and nobody does anything about. Real ones only: an abandoned test run leaves orders behind
+# that nobody will ever collect.
 STUCK = text(
     """
-    SELECT count(*) FROM orders WHERE status = 'READY' AND rider_id IS NULL AND fleet IS NULL
-      AND ready_at < now() - make_interval(mins => :minutes)
+    SELECT
+      (SELECT count(*) FROM orders WHERE status = 'READY' AND rider_id IS NULL AND fleet IS NULL
+         AND ready_at < now() - make_interval(mins => :minutes)) AS no_rider,
+      (SELECT count(*) FROM orders WHERE status = 'PLACED' AND payment_status = 'PAID' AND fleet IS NULL
+         AND paid_at < now() - make_interval(mins => :minutes)) AS not_confirmed
     """
 )
 
@@ -61,12 +65,13 @@ STUCK = text(
 async def _rules() -> list[Problem]:
     async with read_session_factory()() as session:
         broken = {name: n for name, n in (await session.execute(RULES)).one()._mapping.items() if n}
-        stuck = await session.scalar(STUCK, {"minutes": STUCK_MINUTES})
+        stuck = (await session.execute(STUCK, {"minutes": STUCK_MINUTES})).one()
     problems = []
     if broken:
         problems.append(Problem("RULE_BROKEN", ", ".join(f"{name.replace('_', ' ')}: {n}" for name, n in broken.items())))
-    if stuck:
-        problems.append(Problem("ORDERS_STUCK", f"{stuck} orders are ready and have had no rider for {STUCK_MINUTES} minutes", critical=False))
+    if any(stuck):
+        what = f"{stuck.no_rider} orders ready without a rider, {stuck.not_confirmed} paid but not confirmed"
+        problems.append(Problem("ORDERS_STUCK", f"Nothing has happened for {STUCK_MINUTES} minutes: {what}", critical=False))
     return problems
 
 
@@ -120,7 +125,7 @@ async def _backups() -> list[Problem]:
 async def _disk() -> list[Problem]:
     usage = await asyncio.to_thread(shutil.disk_usage, settings.backup_dir or os.getcwd())
     share = usage.free / usage.total
-    return [Problem("DISK_FULL", f"Only {share:.0%} of the disk is free")] if share < DISK_FREE_SHARE else []
+    return [Problem("DISK_FULL", f"Only {share:.1%} of the disk is free")] if share < DISK_FREE_SHARE else []
 
 
 async def _reachable(code: str, what: str, ask: Callable[[], Awaitable[object]]) -> list[Problem]:
