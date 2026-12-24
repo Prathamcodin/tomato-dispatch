@@ -3,7 +3,7 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,7 +13,7 @@ from app.core.db import get_read_session, get_session, session_factory
 from app.core.errors import BadRequest, Conflict, NotFound, TooManyRequests, Unauthorized
 from app.core.ratelimit import client_ip, rate_limit, take_token
 from app.core.security import Principal, create_token, current_principal, hash_password, verify_password
-from app.models import Customer, Restaurant, Rider, User
+from app.models import Customer, RefreshToken, Restaurant, Rider, User
 from app.schemas import ErrorResponse, LoginIn, MeOut, RefreshIn, RegisterIn, TokenOut
 
 router = APIRouter(prefix="/api/auth", tags=["Auth"])
@@ -107,7 +107,11 @@ async def refresh(
 
 
 @router.post("/logout", status_code=204, summary="Log out on this device")
-async def logout(body: RefreshIn, session: AsyncSession = Depends(get_session)) -> None:
+async def logout(
+    body: RefreshIn,
+    session: AsyncSession = Depends(get_session),
+    _: None = Depends(rate_limit("refresh", capacity=300, per_minute=300, by="ip")),
+) -> None:
     """The refresh token and every one that followed from the same login stop working. The access token cannot be taken
     back: it ends by itself, at most 12 hours after it was given out. Forget it."""
     await sessions.end(session, body.refresh_token)
@@ -122,21 +126,34 @@ async def me(principal: Principal = Depends(current_principal), session: AsyncSe
 
 
 async def ensure_admin() -> None:
-    """Make ADMIN_EMAIL / ADMIN_PASSWORD work: create the account on startup, or apply a changed password."""
+    """Make ADMIN_EMAIL / ADMIN_PASSWORD work, and nothing else: on startup, create the account or apply what has changed.
+
+    They may have been changed because somebody else knows the old ones. So a new password logs the admin out everywhere,
+    and a new address locks the account that was the admin before. (Access tokens cannot be taken back: see logout.)"""
     if not settings.admin_email or not settings.admin_password:
         return
     email = settings.admin_email.lower()
     async with session_factory()() as session:
-        admin = await session.scalar(select(User).where(User.email == email, User.role == "admin"))
-        if admin is not None and await verify_password(admin.password_hash, settings.admin_password):
+        admins = (await session.scalars(select(User).where(User.role == "admin"))).all()
+        admin = next((user for user in admins if user.email == email), None)
+        replaced = [user for user in admins if user is not admin and user.password_hash]
+        right = admin is not None and await verify_password(admin.password_hash, settings.admin_password)
+        if right and not replaced:
             return
         password_hash = await hash_password(settings.admin_password)
+        for user in replaced:
+            user.password_hash = None
+        if admin is None:
+            session.add(User(id=uuid.uuid4(), role="admin", name="Admin", email=email, password_hash=password_hash))
+        elif not right:
+            admin.password_hash = password_hash
         try:
-            if admin is None:
-                session.add(User(id=uuid.uuid4(), role="admin", name="Admin", email=email, password_hash=password_hash))
-            else:
-                admin.password_hash = password_hash
+            await session.execute(delete(RefreshToken).where(RefreshToken.user_id.in_([user.id for user in admins])))
             await session.commit()
-        except IntegrityError:
-            return  # another process created it at the same moment
-    log.info("admin account ready")
+        except IntegrityError:  # the address is taken: by another process that is starting too, or by somebody who signed up
+            await session.rollback()
+            owner = await session.scalar(select(User.role).where(User.email == email))
+            if owner != "admin":
+                log.error("ADMIN_EMAIL belongs to the account of a %s, so the admin was not changed: use another address", owner)
+            return
+    log.info("admin account ready", extra={"data": {"locked": len(replaced)}})

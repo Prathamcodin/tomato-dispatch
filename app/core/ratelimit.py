@@ -12,6 +12,7 @@ import math
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from ipaddress import AddressValueError, IPv6Address
 from typing import Literal
 
 from fastapi import Request, Response
@@ -54,10 +55,17 @@ return {allowed, tostring(tokens), retry_ms}
 
 
 def client_ip(request: Request) -> str:
-    """The caller's address. X-Forwarded-For is never used: anyone can send one with whatever they like."""
-    if settings.client_ip_header and (address := request.headers.get(settings.client_ip_header)):
+    """The caller's address. X-Forwarded-For is never used: anyone can send one with whatever they like.
+
+    Of an IPv6 address only the first half, the network. Every home has one to itself, with 2^64 addresses to choose from:
+    if each of them were a new caller, no limit would ever be reached."""
+    address = request.headers.get(settings.client_ip_header) if settings.client_ip_header else None
+    address = address or (request.client.host if request.client else "unknown")
+    try:
+        ip = IPv6Address(address)
+    except AddressValueError:  # IPv4
         return address
-    return request.client.host if request.client else "unknown"
+    return str(ip.ipv4_mapped or IPv6Address(int(ip) >> 64 << 64))
 
 
 def _subject(request: Request, by: str) -> str:

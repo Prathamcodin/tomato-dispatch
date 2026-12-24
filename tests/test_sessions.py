@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import text
 
 from app.auth import sessions
+from app.auth.router import ensure_admin
 from app.core.config import settings
 from app.core.db import session_factory
 from tests.helpers import actors, place, sql
@@ -123,3 +124,62 @@ async def test_the_database_never_holds_the_token_itself(client):
     async with session_factory()() as s:
         rows = (await s.execute(text("SELECT * FROM refresh_tokens"))).all()
     assert rows and token not in str(rows)
+
+
+# ---------- the admin account, which comes from the server's settings
+
+
+async def admin_is(monkeypatch, email: str, password: str) -> None:
+    """The app starts with these settings."""
+    monkeypatch.setattr(settings, "admin_email", email)
+    monkeypatch.setattr(settings, "admin_password", password)
+    await ensure_admin()
+
+
+async def log_in(client, email: str, password: str):
+    return await client.post("/api/auth/login", json={"email": email, "password": password})
+
+
+async def test_a_new_admin_password_logs_out_whoever_knew_the_old_one(client, monkeypatch):
+    await admin_is(monkeypatch, "Boss@example.com", "first-password")
+    thief = (await log_in(client, "boss@example.com", "first-password")).json()
+    assert thief["role"] == "admin"
+    await admin_is(monkeypatch, "Boss@example.com", "first-password")  # a restart changes nothing
+    thief = (await refresh(client, thief["refresh_token"])).json()
+    await admin_is(monkeypatch, "Boss@example.com", "second-password")
+    assert (await refresh(client, thief["refresh_token"])).status_code == 401
+    assert (await log_in(client, "boss@example.com", "first-password")).status_code == 401
+    assert (await log_in(client, "boss@example.com", "second-password")).json()["role"] == "admin"
+
+
+async def test_there_is_only_the_admin_that_the_settings_name(client, monkeypatch):
+    await admin_is(monkeypatch, "old@example.com", "old-password")
+    before = (await log_in(client, "old@example.com", "old-password")).json()
+    customer = await sign_up(client)
+    await admin_is(monkeypatch, "new@example.com", "new-password")
+    assert (await log_in(client, "old@example.com", "old-password")).status_code == 401
+    assert (await refresh(client, before["refresh_token"])).status_code == 401
+    assert (await log_in(client, "new@example.com", "new-password")).json()["role"] == "admin"
+    assert (await refresh(client, customer["refresh_token"])).status_code == 200
+    await admin_is(monkeypatch, "old@example.com", "old-password")  # and back again
+    assert (await log_in(client, "old@example.com", "old-password")).json()["role"] == "admin"
+    assert (await log_in(client, "new@example.com", "new-password")).status_code == 401
+
+
+async def test_an_admin_address_that_belongs_to_a_customer_is_reported(client, monkeypatch, caplog):
+    """The unique index refuses the second account, and that was taken for another process being faster: no admin, and not a word."""
+    await admin_is(monkeypatch, "boss@example.com", "the-password")
+    await sign_up(client)
+    await admin_is(monkeypatch, PERSON["email"], "another-password")
+    assert "ADMIN_EMAIL" in caplog.text and "customer" in caplog.text
+    assert (await log_in(client, PERSON["email"], PERSON["password"])).json()["role"] == "customer"
+    assert (await log_in(client, "boss@example.com", "the-password")).json()["role"] == "admin"  # still the only one there is
+
+
+async def test_processes_that_start_together_agree_on_the_admin(client, monkeypatch, caplog):
+    for password in ("first-password", "second-password"):
+        monkeypatch.setattr(settings, "admin_email", "boss@example.com")
+        monkeypatch.setattr(settings, "admin_password", password)
+        await asyncio.gather(*(ensure_admin() for _ in range(4)))
+        assert (await log_in(client, "boss@example.com", password)).json()["role"] == "admin"
+    assert "ADMIN_EMAIL" not in caplog.text

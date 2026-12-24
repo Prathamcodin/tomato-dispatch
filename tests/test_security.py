@@ -8,8 +8,11 @@ import jwt
 import pytest
 from pydantic import ValidationError
 
+from app.core import ratelimit
 from app.core.config import DEV_JWT_SECRET, Settings, settings
+from app.core.errors import TooManyRequests, Unauthorized
 from app.core.security import create_token, decode_token
+from app.main import app
 from tests.helpers import actors, an_admin, auth
 
 
@@ -35,6 +38,17 @@ async def test_forged_and_expired_tokens_are_refused(client):
     await asyncio.sleep(2.1)
     r = await client.get("/api/ops/overview", headers={"Authorization": f"Bearer {short}"})
     assert r.status_code == 401 and r.json()["error"]["code"] == "TOKEN_EXPIRED"
+
+
+def test_the_clocks_of_two_servers_need_not_be_the_same(monkeypatch):
+    """A token was "not valid yet" for a server whose clock was a moment behind the one that had given it out."""
+    now = time.time()
+    with monkeypatch.context() as elsewhere:
+        elsewhere.setattr(time, "time", lambda: now + 20)
+        ahead = create_token(uuid.uuid4(), "customer")
+    assert decode_token(ahead).role == "customer"
+    with pytest.raises(Unauthorized, match="expired"):  # but nobody gets more time than their token says
+        decode_token(create_token(uuid.uuid4(), "customer", ttl_seconds=-1))
 
 
 def test_production_refuses_to_start_with_a_published_secret():
@@ -71,6 +85,28 @@ async def test_made_up_forwarding_headers_do_not_escape_the_login_limit(client, 
         assert codes[:20] == [401] * 20 and set(codes[21:]) == {429}, header
     monkeypatch.setattr(settings, "client_ip_header", "")  # without a proxy, a made-up X-Real-IP is worth nothing either
     assert (await _wrong_logins(client, 8, real_ip="203.0.113.{i}")).count(429) >= 6  # one token comes back every 3 s
+
+
+async def test_a_whole_ipv6_network_counts_as_one_caller(client, monkeypatch):
+    """Every home gets 2^64 addresses. Whoever took a new one for each guess was somebody new each time, and no limit held."""
+    monkeypatch.setattr(settings, "rate_limit_enabled", True)
+    monkeypatch.setattr(settings, "client_ip_header", "X-Real-IP")
+    codes = await _wrong_logins(client, 25, real_ip="2001:db8:1:2:{i}::7")
+    assert codes[:20] == [401] * 20 and set(codes[21:]) == {429}
+    assert await _wrong_logins(client, 1, real_ip="2001:db8:1:3::7") == [401]  # the network next door
+    assert set(await _wrong_logins(client, 25, real_ip="::ffff:192.0.2.{i}")) == {401}  # IPv4 written as IPv6: 25 different people
+
+
+async def test_every_door_without_a_login_has_a_limit(client, monkeypatch):
+    async def none_left(*_, **__) -> None:
+        raise TooManyRequests("none left")
+
+    monkeypatch.setattr(ratelimit, "take_token", none_left)
+    doors = [(m, path) for path, methods in app.openapi()["paths"].items() for m, door in methods.items() if "security" not in door]
+    answers = {path: (await client.request(method, path)).status_code for method, path in doors}
+    assert len(doors) > 5
+    # The webhook wants a signature before it does anything, and the health checks have a connection of their own.
+    assert {path for path, status in answers.items() if status != 429} == {"/api/payments/webhook", "/healthz", "/readyz"}
 
 
 async def test_guessing_one_account_from_many_addresses_is_limited(client, monkeypatch):
