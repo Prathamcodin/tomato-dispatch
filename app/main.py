@@ -42,6 +42,7 @@ from app.orders.router import router as orders_router
 from app.payments.router import router as payments_router
 from app.restaurants.router import router as restaurants_router
 from app.riders.router import router as riders_router
+from app.support import agent
 from app.support.router import router as support_router
 from app.tracking.hub import hub, streams_end_when_told_to_stop
 
@@ -102,6 +103,8 @@ async def lifespan(app: FastAPI):
         await ensure_admin()
     except Exception:
         log.exception("could not set up the admin account; the API still starts")
+    if agent.configured():
+        agent.get_client()
     stop = asyncio.Event()
     beside_the_api = [asyncio.create_task(metrics.flush_loop(get_redis(), stop), name="metrics")]
     if settings.worker_mode == "embedded":

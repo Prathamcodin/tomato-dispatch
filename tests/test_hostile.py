@@ -3,6 +3,8 @@ money or locks people out. Each test fails if the weakness it looks for is there
 
 import asyncio
 import json
+import math
+import time
 import uuid
 
 import pytest
@@ -22,6 +24,7 @@ from tests.helpers import (
     send_webhook,
     set_status,
     webhook_body,
+    with_a_claude_key,
 )
 
 DEEP = "[" * 200_000 + "]" * 200_000
@@ -217,20 +220,22 @@ async def test_one_address_cannot_run_up_the_ai_bill(client, monkeypatch):
     from app.support import agent
 
     calls = []
+    with_a_claude_key(monkeypatch)
 
     async def fake(messages):
         calls.append(1)
         return SimpleNamespace(stop_reason="refusal", content=[], model="m")
 
-    monkeypatch.setattr(settings, "support_enabled", True)
     monkeypatch.setattr(settings, "rate_limit_enabled", True)
     monkeypatch.setattr(agent, "_create", fake)
     a = await actors(client, customers=40)
     for cust in a["customers"]:
         await place(client, cust, a["restaurants"][0])
+    began = time.perf_counter()
     answers = [await client.post("/api/support/ask", json={"question": "where is it?"}, headers=auth(cust)) for cust in a["customers"]]
     assert {r.status_code for r in answers} == {200}  # everybody gets an answer
-    assert len(calls) <= 30, f"{len(calls)} paid AI calls from one address in a few seconds"
+    allowed = 30 + math.ceil((time.perf_counter() - began) / 2)  # 30 a minute: one more every two seconds
+    assert 0 < len(calls) <= allowed, f"{len(calls)} paid AI calls from one address, and {allowed} are allowed"
 
 
 async def test_wrong_passwords_from_one_place_do_not_lock_the_owner_out(client, monkeypatch):

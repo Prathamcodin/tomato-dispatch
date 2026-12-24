@@ -1,9 +1,14 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
+from app.core import ratelimit
 from app.core.config import settings
+from app.core.errors import TooManyRequests
+from app.core.ratelimit import take_token
 from app.support import agent
-from tests.helpers import actors, auth, place
+from tests.helpers import actors, auth, place, with_a_claude_key
 
 
 async def test_location_pings_are_rate_limited_per_rider(client, monkeypatch):
@@ -21,6 +26,16 @@ async def test_location_pings_are_rate_limited_per_rider(client, monkeypatch):
     # The limit is per rider: someone else is not affected.
     ok = await client.post(f"/api/riders/{calm['id']}/location", json={"lat": 12.97, "lng": 77.59}, headers=auth(calm))
     assert ok.status_code == 200 and ok.headers["X-RateLimit-Limit"] == "50"
+
+
+async def test_all_api_processes_count_together(client, monkeypatch):
+    """With four of them, and each counting for itself, every limit would really be four times as high."""
+    monkeypatch.setattr(settings, "rate_limit_enabled", True)
+    for _ in range(3):
+        await take_token("test", "somebody", capacity=3, per_minute=1)
+    monkeypatch.setattr(ratelimit, "_local", ratelimit._LocalBuckets())  # the next request comes to another process
+    with pytest.raises(TooManyRequests):
+        await take_token("test", "somebody", capacity=3, per_minute=1)
 
 
 async def test_login_is_rate_limited_per_ip(client, monkeypatch):
@@ -42,7 +57,7 @@ async def test_a_customer_with_many_questions_gets_answers_and_only_a_flood_is_r
         return SimpleNamespace(stop_reason="refusal", content=[], model="m")
 
     monkeypatch.setattr(settings, "rate_limit_enabled", True)
-    monkeypatch.setattr(settings, "support_enabled", True)
+    with_a_claude_key(monkeypatch)
     monkeypatch.setattr(agent, "_create", claude)
     a = await actors(client, customers=2)
     curious, calm = a["customers"]
@@ -53,7 +68,7 @@ async def test_a_customer_with_many_questions_gets_answers_and_only_a_flood_is_r
         return await client.post("/api/support/ask", json={"question": "Where is my order?"}, headers=auth(customer))
 
     assert {(await ask(curious)).status_code for _ in range(50)} == {200}
-    assert len(paid_calls) < 40  # 30 a minute from one address
+    assert 25 < len(paid_calls) < 40  # 30 a minute from one address
 
     flood = await asyncio.gather(*(ask(curious) for _ in range(40)))
     refused = [r for r in flood if r.status_code == 429]

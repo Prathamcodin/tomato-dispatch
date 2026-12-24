@@ -15,6 +15,7 @@ from app.orders.service import get_order_for
 from app.schemas import ErrorResponse, SupportAnswer, SupportAsk
 from app.support import agent, fallback
 from app.support.tools import SupportTools, load_context, order_ids_in
+from app.support.words import language_of
 
 router = APIRouter(prefix="/api/support", tags=["AI support"])
 log = logging.getLogger("tomato.support")
@@ -48,8 +49,8 @@ async def ask(
     """Claude answers through tool calls over this order's real data (status, rider position, ETA, delay analysis),
     and every fact and number in its reply is checked against the database before you see it. `evidence` holds what
     the tools returned, so you can check the answer yourself. `source` says who wrote it: `claude`, or `fallback` (a
-    plain one built from the same data). Without an order_id, an order id inside the question counts, and otherwise a
-    customer's most recent order is used."""
+    plain one built from the same data). Ask in English, Hindi or Hinglish: the answer comes in the same language.
+    Without an order_id, an order id inside the question counts, and otherwise a customer's most recent order is used."""
     named = order_ids_in(body.question)
     order_id = body.order_id or (uuid.UUID(named[0]) if named else None)
     if order_id:
@@ -69,7 +70,7 @@ async def ask(
 
     source, model = "claude", None
     try:
-        if settings.support_enabled and not await _ai_budget_left(request):
+        if agent.configured() and not await _ai_budget_left(request):
             raise agent.SupportUnavailable("AI budget for now is used up")
         reply = await agent.ask_claude(body.question, tools)
         text, model = reply.text, reply.model
@@ -88,5 +89,6 @@ async def ask(
         "tools_used": list(dict.fromkeys(tools.used)),
         "evidence": tools.results,
         "source": source,
+        "language": language_of(body.question),
         "model": model,
     }

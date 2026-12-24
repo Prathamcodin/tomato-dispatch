@@ -90,7 +90,9 @@ FALSE = {
     r"\bno refund due\b": {"searching", "asking", "to_restaurant", "on_the_way", "late", "delivered"},
     r"\bnot late\b": {"cooking", "searching", "asking", "to_restaurant", "on_the_way"},
     r"\bshould reach you\b|\bExpected delivery\b": {"cooking", "searching", "asking", "to_restaurant", "on_the_way", "late"},
-    r"\byour rider has your food\b": {"on_the_way"},
+    r"\bhas picked up your food\b": {"on_the_way"},
+    r"\bno rider has accepted\b": {"searching", "asking", "late"},
+    r"^No, not yet\b": {"unpaid", "underpaid", "failed", "cooking", "searching", "asking", "to_restaurant", "on_the_way", "late"},
     r"\brider is on the way to\b": {"to_restaurant"},
     r"\bpreparing your food\b": {"cooking"},
     r"\bwas cancelled\b": {"cancelled"},
@@ -99,9 +101,20 @@ FALSE = {
 }  # fmt: skip
 
 
+# The words that people (and their programs) look for in an answer.
+USUAL_WORDS = {
+    "unpaid": ("placed", "payment"), "underpaid": ("placed", "payment"), "failed": ("placed", "payment"), "cooking": ("accepted", "preparing"),
+    "cancelled": ("cancelled",), "delivered": ("delivered",), "searching": ("ready",), "asking": ("ready",), "to_restaurant": ("ready", "rider"),
+    "on_the_way": ("picked up", "on the way"), "late": ("ready", "late"),
+}  # fmt: skip
+
+
 async def test_every_plain_answer_is_true_and_its_numbers_are_in_the_data(client):
     found = []
     for name, (order, cust) in (await states(client)).items():
+        r = await client.post("/api/support/ask", json={"order_id": order["id"], "question": "Where is my order?"}, headers=auth(cust))
+        assert all(word in r.json()["answer"] for word in USUAL_WORDS[name]), (name, r.json()["answer"])
+        assert "Main reason" not in r.json()["answer"], name  # it is not late, or there is no reason: nobody asked, so we do not worry them
         for question in QUESTIONS:
             r = await client.post("/api/support/ask", json={"order_id": order["id"], "question": question}, headers=auth(cust))
             assert r.status_code == 200, (name, question, r.text)

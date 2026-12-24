@@ -570,4 +570,5 @@ class SupportAnswer(BaseModel):
     tools_used: list[str]
     evidence: dict[str, dict[str, Any]] = Field(default={}, description="What each tool returned: every fact in the answer comes from here")
     source: Literal["claude", "fallback"]
+    language: Literal["en", "hi", "hi-Latn"] = Field(description="Of the question, as we understood it. hi-Latn is Hindi in Latin letters")
     model: str | None = None

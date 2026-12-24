@@ -1,8 +1,12 @@
 """AI support: tool-grounded answers, the checks that keep invented facts out, the fallback, delay reasons."""
 
 import json
+import os
+import subprocess
+import sys
 import time
 import uuid
+from datetime import timedelta
 from types import SimpleNamespace
 
 import anthropic
@@ -10,14 +14,15 @@ import httpx2  # what the Anthropic SDK uses
 import pytest
 
 from app.core import keys
-from app.core.config import settings
-from app.core.db import session_factory
+from app.core.db import get_engine, session_factory
 from app.core.redis import get_redis
 from app.dispatch.engine import dispatch_order
-from app.models import OrderEvent
+from app.main import app
+from app.models import Order, OrderEvent
 from app.support import agent
-from app.support.fallback import topics_of
 from app.support.grounding import Facts, numbers_in, problems
+from app.support.tools import SupportTools, load_context
+from app.support.topics import topics_of
 from tests.helpers import (
     accept,
     actors,
@@ -32,6 +37,7 @@ from tests.helpers import (
     set_status,
     sql,
     webhook_body,
+    with_a_claude_key,
 )
 
 
@@ -66,7 +72,7 @@ def claude(monkeypatch):
 
     def script(*responses: SimpleNamespace) -> FakeClaude:
         fake = FakeClaude(*responses)
-        monkeypatch.setattr(settings, "support_enabled", True)
+        with_a_claude_key(monkeypatch)
         monkeypatch.setattr(agent, "_create", fake)
         monkeypatch.setattr(agent, "_create_judgement", content_judge)
         return fake
@@ -96,6 +102,35 @@ def answer(eta: int, **changes: object) -> SimpleNamespace:
     truth = {"status": "PICKED_UP", "rider_assigned": True, "eta_minutes": eta, "is_late": False, "reason_codes": [],
              "reply": f"Your rider has your food and should reach you in about {eta} minutes."}
     return says(json.dumps(truth | changes))
+
+
+async def test_no_database_connection_waits_for_claude(client, monkeypatch):
+    """An answer may take half a minute, and there are ten connections: eleven questions, and nobody could order any more."""
+    order, cust = await picked_up_order(client)
+    held = []
+
+    async def slow(_messages: list) -> SimpleNamespace:
+        held.append(get_engine().pool.checkedout())
+        return SimpleNamespace(stop_reason="refusal", content=[], model="m")
+
+    with_a_claude_key(monkeypatch)
+    monkeypatch.setattr(agent, "_create", slow)
+    assert (await ask(client, cust, "Where is my order?", order))["source"] == "fallback" and held == [0]
+
+
+def test_without_a_key_claude_s_library_is_not_even_loaded():
+    """It takes 2 s and 46 MB in every API process, on a server that may have 4 GB for everything."""
+    look = "import sys, app.main; from app.support import agent; print(agent.configured(), 'anthropic' in sys.modules)"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC")} | {"SUPPORT_ENABLED": "true"}
+    ran = subprocess.run([sys.executable, "-c", look], env=env, capture_output=True, text=True, timeout=60)
+    assert ran.stdout.split() == ["False", "False"], ran.stderr
+
+
+async def test_with_a_key_it_is_loaded_before_the_first_question(monkeypatch):
+    with_a_claude_key(monkeypatch)
+    monkeypatch.setattr(agent, "_CLIENT", None)
+    async with app.router.lifespan_context(app):
+        assert isinstance(agent._CLIENT, anthropic.AsyncAnthropic)
 
 
 async def test_a_correct_answer_reaches_the_customer(client, claude):
@@ -129,11 +164,14 @@ async def test_any_wrong_fact_throws_the_answer_away(client, claude):
 
 async def test_an_answer_without_looking_or_without_structure_is_not_used(client, claude):
     order, cust = await picked_up_order(client)
-    fake = claude(answer(5), answer(5))
+    fake = claude(*[answer(5)] * 5)
     assert (await ask(client, cust, "status?", order))["source"] == "fallback"
-    assert "look up the order" in fake.requests[1][-1]["content"]
+    assert "look up the order" in fake.requests[1][-1]["content"] and len(fake.requests) == 2  # asked once more, and not for ever
     cut_off = SimpleNamespace(stop_reason="max_tokens", content=[SimpleNamespace(type="text", text='{"status": "PI')], model="m")
     refused = SimpleNamespace(stop_reason="refusal", content=[], model="m")
+    not_our_format = SimpleNamespace(stop_reason="schema_enforcement_failed", content=ALL_TOOLS.content, model="m")
+    fake = claude(not_our_format, answer(5))
+    assert (await ask(client, cust, "status?", order))["source"] == "fallback" and len(fake.requests) == 1  # its tool calls do not count either
     for last in (says("It's on the way!"), says("[1, 2]"), says('{"status": "PICKED_UP"}'), cut_off, refused):
         claude(ALL_TOOLS, last)
         assert (await ask(client, cust, "status?", order))["source"] == "fallback"
@@ -167,10 +205,67 @@ def test_every_number_must_come_from_the_data():
         truth = {"status": "PICKED_UP", "rider_assigned": True, "eta_minutes": None, "is_late": False, "reason_codes": []}
         return bool(problems({**truth, "reply": reply}, facts))
 
-    for fine in ("About 1.2 km away.", "Roughly 1 km.", "Prep took 25 minutes instead of fifteen.", "Nearly there!"):
+    for fine in ("About 1.2 km away.", "Roughly 1 km.", "Prep took 25 minutes instead of fifteen.", "Nearly there!", "लगभग 1.2 किमी दूर", "१५ मिनट",
+                 "पंद्रह मिनट", "Khana bana lo, 25 minute lage", "sab theek hai"):  # fmt: skip
         assert not wrong(fine), fine
-    for invented in ("About 3 km away.", "It took 42 minutes.", "Five more minutes.", "Arriving at 9:42."):
+    for invented in ("About 3 km away.", "It took 42 minutes.", "Five more minutes.", "Arriving at 9:42.", "४२ मिनट", "पाँच मिनट में", "bas paanch minute"):
         assert wrong(invented), invented
+
+
+async def test_only_the_five_tools_can_be_called(client):
+    """Whatever name a model comes up with: it must not reach anything else of the object behind the tools."""
+    a = await actors(client)
+    order = await place(client, a["customers"][0], a["restaurants"][0])
+    async with session_factory()() as session:
+        tools = SupportTools(await load_context(session, await session.get(Order, uuid.UUID(order["id"]))))
+    for name in ("facts", "_get_eta", "get_eta ", "names_another_order", "__class__", ""):
+        assert tools.run(name) == {"error": f"unknown tool {name}"}
+    assert tools.used == [] and tools.results == {}
+    assert tools.run("get_order_status")["status"] == "PLACED" and tools.used == ["get_order_status"]
+    early = tools.run("get_delay_analysis")
+    assert (early["reasons"], early["note"]) == ([], "No delay causes found.")  # said in words, so that nobody makes one up
+    async with session_factory()() as session:
+        late = await session.get(Order, uuid.UUID(order["id"]))
+        late.created_at -= timedelta(minutes=10)
+        tools = SupportTools(await load_context(session, late))
+    analysis = tools.run("get_delay_analysis")
+    assert [reason["code"] for reason in analysis["reasons"]] == ["PAYMENT_PENDING"] and analysis["note"] is None
+
+
+async def test_which_order_do_you_mean(client):
+    a = await actors(client, customers=2)
+    cust, new_here = a["customers"]
+    order = await place(client, cust, a["restaurants"][0])
+
+    async def refused(who: dict) -> tuple[int, str]:
+        r = await client.post("/api/support/ask", json={"question": "Where is it?"}, headers=auth(who))
+        return r.status_code, r.json()["error"]["code"]
+
+    assert (await ask(client, cust, "Where is it?"))["order_id"] == order["id"]  # their newest one
+    assert await refused(new_here) == (404, "ORDER_NOT_FOUND")
+    for who in (a["restaurants"][0], an_admin()):  # they have many
+        assert await refused(who) == (400, "ORDER_REQUIRED")
+
+
+@pytest.mark.parametrize("over", ["DELIVERED", "CANCELLED"])
+async def test_claude_is_not_told_where_the_rider_is_once_the_order_is_over(client, over):
+    order, _ = await picked_up_order(client)
+
+    async def location() -> dict:
+        async with session_factory()() as session:
+            return SupportTools(await load_context(session, await session.get(Order, uuid.UUID(order["id"])))).run("get_rider_location")
+
+    known = await location()
+    assert known["location_known"] is True
+    async with session_factory()() as session:
+        rider = (await session.get(Order, uuid.UUID(order["id"]))).rider_id
+    here = await get_redis().hgetall(keys.rider_location(rider))
+    await get_redis().delete(keys.rider_location(rider))  # Redis lost it, and the next ping has not come yet
+    assert (await location())["location_known"] is False
+    await get_redis().hset(keys.rider_location(rider), mapping=here)
+    assert (await set_status(client, order, an_admin(), over)).status_code == 200
+    after = await location()
+    assert after["location_known"] is False and set(after) == {"rider_assigned", "location_known", "note"}
 
 
 async def test_the_request_we_send_is_one_the_sdk_and_the_documented_api_accept(client, monkeypatch):
@@ -191,7 +286,7 @@ async def test_the_request_we_send_is_one_the_sdk_and_the_documented_api_accept(
             "usage": {"input_tokens": 1, "output_tokens": 1}})  # fmt: skip
 
     fake_network = httpx2.AsyncClient(transport=httpx2.MockTransport(api))
-    monkeypatch.setattr(settings, "support_enabled", True)
+    with_a_claude_key(monkeypatch)
     monkeypatch.setattr(agent, "_CLIENT", anthropic.AsyncAnthropic(api_key="test-only", http_client=fake_network))
     a = await actors(client)
     order = await ready_order(client, a["customers"][0], a["restaurants"][0])
@@ -200,6 +295,7 @@ async def test_the_request_we_send_is_one_the_sdk_and_the_documented_api_accept(
     first, _, judgement = sent
     assert judgement["model"] == "claude-haiku-5-5" and "fallbacks" not in judgement
     assert "we are finding a rider" in judgement["messages"][0]["content"] and '"status": "READY"' in judgement["messages"][0]["content"]
+    assert "the language and the script of the question" in first["system"] and "Whatever the language" in judgement["system"]
     assert first["output_config"]["format"]["type"] == "json_schema" and first["output_config"]["effort"] == "low"
     assert first["fallbacks"] == "default" and first["headers"]["anthropic-beta"] == "server-side-fallback-2026-07-01"
     assert all(tool["strict"] and tool["input_schema"]["additionalProperties"] is False for tool in first["tools"])
@@ -355,6 +451,19 @@ async def test_why_no_rider_accepted_tells_the_real_search(client):
     assert "A rider has accepted your order; before that, 1 declined." in accepted["answer"]
     shown = json.dumps(accepted["evidence"])
     assert not any(rider["id"] in shown for rider in a["riders"])  # who said no is nobody's business
+
+
+async def test_those_who_did_not_answer_and_those_who_said_no_are_told_apart(client):
+    a = await actors(client)
+    cust = a["customers"][0]
+    order = await ready_order(client, cust, a["restaurants"][0])
+    async with session_factory()() as s, s.begin():
+        for kind, times in (("offer_created", 3), ("offer_expired", 2), ("offer_declined", 1)):
+            s.add_all([OrderEvent(order_id=uuid.UUID(order["id"]), type=kind, data={}) for _ in range(times)])
+    said = [(await ask(client, cust, q, order))["answer"] for q in ("Why hasn't a rider accepted?", "koi rider kyu nahi mila", "किसी राइडर ने स्वीकार क्यों नहीं किया?")]
+    assert "So far 2 did not answer in time and 1 declined." in said[0] and "We are asking the next one." in said[0]
+    assert "Ab tak 2 ne time par jawab nahi diya aur 1 ne mana kar diya." in said[1]
+    assert "अब तक 2 ने समय पर जवाब नहीं दिया और 1 ने मना कर दिया।" in said[2]
 
 
 async def test_an_order_named_in_the_question_is_the_one_answered_or_refused(client):
@@ -522,7 +631,6 @@ async def test_a_customer_whose_food_never_came_is_not_told_to_enjoy_it(client):
         "my food never came", "It hasn't been delivered", "Still not here!", "I can't find my order", "My order is missing",
         "I want a refund, I never received it", "I paid but never got anything", "refund for food that never came",
         "You gave it to the wrong address", "Somebody else took my order", "Why did I never get my order?",
-        "nahi mila mera khana", "khana abhi tak nahi aaya", "order mila nahi",
     ):  # fmt: skip
         said = (await ask(client, cust, question, order))["answer"]
         assert said.startswith("I am sorry"), (question, said)
@@ -534,7 +642,7 @@ async def test_a_customer_whose_food_never_came_is_not_told_to_enjoy_it(client):
 async def test_a_complaint_about_the_food_gets_an_apology_too(client):
     order, cust = await delivered(client)
     for question in ("My food is cold", "You sent the wrong food", "an item is missing", "This is not what I ordered", "it was all spilled",
-                     "The food was bad and I want my money back", "khana thanda tha"):  # fmt: skip
+                     "The food was bad and I want my money back"):  # fmt: skip
         said = (await ask(client, cust, question, order))["answer"]
         assert said.startswith("I am sorry") and "refund" in said and "cannot" in said, (question, said)
         assert "Enjoy" not in said and "no refund due" not in said, (question, said)
@@ -563,6 +671,6 @@ async def test_plain_questions_after_the_delivery_get_plain_answers(client):
 
 async def test_before_the_delivery_not_received_means_not_yet(client):
     order, cust = await picked_up_order(client)
-    for question in ("I never received it!", "my food never came", "nahi mila mera khana"):
+    for question in ("I never received it!", "my food never came"):
         said = (await ask(client, cust, question, order))["answer"]
-        assert "Your rider has your food" in said and "should reach you" in said and "records" not in said, (question, said)
+        assert "Your rider has picked up your food" in said and "should reach you" in said and "records" not in said, (question, said)

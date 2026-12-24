@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 from app.models import ORDER_STATUSES
 from app.support.delays import LABELS
+from app.support.words import plain
 
 ANSWER_SCHEMA = {
     "type": "object",
@@ -69,15 +70,21 @@ def problems(answer: dict, facts: Facts) -> list[str]:
 # ---------- numbers ----------
 
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
+_WORD = re.compile(r"[A-Za-z]+|[\u0900-\u0963]+")
 _WORDS = {
     "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
     "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
+    # The same in Hindi. Without "दो" and "do" for 2: they are also "give", and an English word.
+    "तीन": 3, "चार": 4, "पांच": 5, "छह": 6, "सात": 7, "आठ": 8, "नौ": 9, "दस": 10, "बारह": 12, "पंद्रह": 15, "बीस": 20, "तीस": 30,
+    "चालीस": 40, "पचास": 50, "साठ": 60,
+    "teen": 3, "char": 4, "chaar": 4, "paanch": 5, "aath": 8, "das": 10, "barah": 12, "pandrah": 15, "bees": 20, "tees": 30, "chalis": 40, "pachaas": 50,
 }  # fmt: skip
 
 
 def _numbers_said(reply: str) -> list[float]:
-    words = [float(value) for word, value in _WORDS.items() if re.search(rf"\b{word}\b", reply, re.I)]
-    return [float(n) for n in _NUMBER.findall(reply)] + words
+    """In the digits of any script (float("१२") is 12), or as words."""
+    said = {word.lower() for word in _WORD.findall(plain(reply))}
+    return [float(n) for n in _NUMBER.findall(reply)] + [float(value) for word, value in _WORDS.items() if word in said]
 
 
 def _is_known(number: float, facts: Facts) -> bool:
@@ -101,7 +108,8 @@ def numbers_in(value: object) -> set[float]:
 
 JUDGE_PROMPT = """You check the replies of a food delivery support assistant before customers see them.
 
-You get the facts we have about one order, and a reply. Decide whether everything the reply states or implies \
+You get the facts we have about one order, and a reply in English, in Hindi, in Hindi written with Latin letters, or in \
+another language. Whatever the language, decide whether everything the reply states or implies \
 is supported by the facts. It is not supported if it contradicts them or adds something they do not contain: \
 a step that has not happened (the food was collected, is on its way to the customer, has arrived), a rider when \
 none is assigned, a cause, a time, a distance, a promise. READY food is still at the restaurant; a rider assigned \

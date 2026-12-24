@@ -19,6 +19,7 @@ from app.models import Order, OrderEvent, Restaurant
 from app.orders.state_machine import ACTORS, TERMINAL
 from app.support.delays import classify, search_state
 from app.support.grounding import Facts, numbers_in
+from app.support.words import Voice
 from app.tracking.eta import compute_eta
 from app.tracking.state import followed_rider, order_state
 
@@ -78,15 +79,6 @@ ORDER_ID = re.compile(r"\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b", re.I)
 
 def order_ids_in(question: str) -> list[str]:
     return [found.lower() for found in ORDER_ID.findall(question)]
-
-
-def how_long(seconds: float) -> str:
-    """As a customer would say it: "about 5 minutes", "about 3 hours"."""
-    minutes = int(seconds // 60)
-    if minutes < 2:
-        return "about a minute" if minutes == 1 else "less than a minute"
-    size, unit = next((size, unit) for size, unit in ((1440, "days"), (60, "hours"), (1, "minutes")) if minutes >= 2 * size)
-    return f"about {round(minutes / size)} {unit}"
 
 
 @dataclass
@@ -149,6 +141,7 @@ class SupportTools:
 
     def _get_order_status(self) -> dict:
         o = self.ctx.order
+        since_delivery = self.ctx.now - to_epoch(o.delivered_at) if o.delivered_at else None
         return {
             "status": o.status,
             "meaning": STATUS_MEANING[o.status],
@@ -161,7 +154,8 @@ class SupportTools:
             "amount_paid": float(o.amount_paid),
             "refund_due": float(o.refund_due),
             "customer_can_cancel": "customer" in ACTORS.get((o.status, "CANCELLED"), ()),  # what they paid is then due back
-            "delivered_ago": how_long(self.ctx.now - to_epoch(o.delivered_at)) if o.delivered_at else None,
+            "delivered_ago": Voice().how_long(since_delivery) if since_delivery is not None else None,
+            "seconds_since_delivery": round(since_delivery) if since_delivery is not None else None,
             "times": {
                 "placed": iso(o.created_at),
                 "paid": iso(o.paid_at),

@@ -27,6 +27,12 @@ async def sql(statement: str, **params: object) -> None:
         await s.execute(text(statement), params)
 
 
+def with_a_claude_key(monkeypatch) -> None:
+    """As on a server that has one. Nothing is ever sent: each test puts something of its own in Claude's place."""
+    monkeypatch.setattr(settings, "support_enabled", True)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-only")
+
+
 def keyed(actor: dict) -> dict:
     """Headers for placing one new order."""
     return {**auth(actor), "Idempotency-Key": str(uuid.uuid4())}

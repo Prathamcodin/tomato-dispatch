@@ -12,13 +12,16 @@
 import asyncio
 import json
 import logging
+import os
 from dataclasses import dataclass
-
-import anthropic
+from typing import TYPE_CHECKING
 
 from app.core.config import settings
 from app.support.grounding import ANSWER_SCHEMA, JUDGE_PROMPT, JUDGE_SCHEMA, problems
 from app.support.tools import TOOL_DEFINITIONS, SupportTools
+
+if TYPE_CHECKING:
+    import anthropic
 
 log = logging.getLogger("tomato.support")
 
@@ -42,6 +45,8 @@ trace it, put it right or refund it yourself.
 The question may have several parts: answer each of them. The reply is 2 to 4 short, friendly sentences for the customer. Copy numbers from the tools exactly, as digits, \
 without ranges or estimates of your own. Say times as minutes ("about 12 minutes"), not as clock times. Say only \
 what has really happened: food that is READY is still at the restaurant. Do not mention tools, codes or ids.
+Answer in the language and the script of the question. Many customers write Hindi, in Devanagari ("मेरा ऑर्डर कहाँ है?") or in \
+Latin letters ("mera order kahan hai?"): answer each the way they asked, in simple everyday words, and always with the digits 0-9.
 If the customer asks about another order or another customer, say that you can only talk about this one order.
 If the question is not about this order, say briefly that you can help with this order's status and delivery.
 You cannot change, cancel or refund anything: say so if asked, and never promise it.
@@ -53,7 +58,7 @@ Your answer is checked against the database, and thrown away if any fact, number
 
 MAX_STEPS = 5
 
-_CLIENT: anthropic.AsyncAnthropic | None = None
+_CLIENT: "anthropic.AsyncAnthropic | None" = None
 
 
 @dataclass
@@ -66,15 +71,24 @@ class SupportUnavailable(Exception):
     pass
 
 
-def _client() -> anthropic.AsyncAnthropic:
+def configured() -> bool:
+    return settings.support_enabled and bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+
+
+def get_client() -> "anthropic.AsyncAnthropic":
+    """Called once when the app starts, if there is a key: Claude's library takes 2 s to load, and the first customer with a
+    question should not wait for that (and everybody else with them). Without a key it is never loaded, which saves 46 MB in
+    every process."""
     global _CLIENT
     if _CLIENT is None:
+        import anthropic
+
         _CLIENT = anthropic.AsyncAnthropic(timeout=settings.support_timeout_seconds, max_retries=1)
     return _CLIENT
 
 
 async def _create(messages: list) -> object:
-    return await _client().beta.messages.create(
+    return await get_client().beta.messages.create(
         model=settings.support_model,
         max_tokens=8000,
         system=SYSTEM_PROMPT,
@@ -87,7 +101,7 @@ async def _create(messages: list) -> object:
 
 
 async def _create_judgement(facts: dict, reply: str) -> object:
-    return await _client().messages.create(
+    return await get_client().messages.create(
         model=settings.support_judge_model,
         max_tokens=4000,
         system=JUDGE_PROMPT,
@@ -131,8 +145,8 @@ async def _ask(question: str, tools: SupportTools) -> ClaudeAnswer:
     reminded = False
     for _ in range(MAX_STEPS):
         response = await _create(messages)
-        if response.stop_reason == "refusal":
-            raise SupportUnavailable("refusal")
+        if response.stop_reason not in ("end_turn", "tool_use"):  # refused, cut off, or not in the agreed format: nothing in it counts
+            raise SupportUnavailable(f"stopped early: {response.stop_reason}")
         messages.append({"role": "assistant", "content": response.content})
         calls = [block for block in response.content if block.type == "tool_use"]
         if calls:
@@ -149,8 +163,10 @@ async def _ask(question: str, tools: SupportTools) -> ClaudeAnswer:
 
 
 async def ask_claude(question: str, tools: SupportTools) -> ClaudeAnswer:
-    if not settings.support_enabled:
-        raise SupportUnavailable("disabled")
+    if not configured():
+        raise SupportUnavailable("no key, or switched off")
+    import anthropic
+
     try:
         return await asyncio.wait_for(_ask(question, tools), timeout=settings.support_timeout_seconds + 5)
     except SupportUnavailable:
