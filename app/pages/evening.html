@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One rush evening, twice: Tomato dispatch</title>
+<link rel="stylesheet" href="/pages/look.css">
+<style>
+  .sides { display:grid; grid-template-columns: 1fr 1fr; gap:18px; }
+  .side h2 { font-size:17px; margin:0; }
+  .side h2 small { display:block; font-weight:400; font-size:14px; color:var(--muted); }
+  .stage { padding:0; overflow:hidden; margin-top:10px; }
+  .stage canvas { display:block; width:100%; aspect-ratio: 5 / 4; }
+  .counts { display:grid; grid-template-columns: repeat(4, 1fr); border-top:1px solid #35302b; }
+  .counts div { padding:10px 12px; border-left:1px solid #35302b; color:#b8afa5; font-size:12px; line-height:1.3; }
+  .counts div:first-child { border-left:0; }
+  .counts b { display:block; font-size:22px; line-height:1.2; font-weight:650; color:#f7f3ee; font-variant-numeric:tabular-nums; }
+  .counts .hot b { color:#ff8a6b; }
+  .controls { display:flex; align-items:center; gap:14px; margin:18px 0 6px; }
+  .controls input { flex:1; accent-color:var(--accent); min-width:60px; }
+  .controls output { font-variant-numeric:tabular-nums; font-weight:650; min-width:3.2em; }
+  .controls button { min-width:84px; }
+  #chart { display:block; width:100%; height:120px; }
+  .legend { margin:10px 0 0; }
+  .numbers td, .numbers th { padding:8px 14px 8px 0; }
+  .numbers td + td, .numbers th + th { text-align:right; font-variant-numeric:tabular-nums; }
+  .numbers td:last-child { color:var(--ok); font-weight:650; }
+  @media (max-width: 760px) { .sides { grid-template-columns: 1fr; } .counts b { font-size:18px; } .controls { flex-wrap:wrap; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">Tomato</a>
+  <nav><a href="/">Try it</a><a href="/docs">API docs</a><a href="https://github.com/Prathamcodin/tomato-dispatch">Source code</a></nav>
+</header>
+
+<h1>One rush evening, twice</h1>
+<p class="lead">556 orders, and only 60 riders. Both sides have the same orders, the same riders and the same luck. One number is different:
+  how much it counts that an order has waited.</p>
+
+<div class="sides">
+  <section class="side" id="before">
+    <h2>Before <small>10 seconds of waiting count like 1 km</small></h2>
+    <div class="stage">
+      <canvas role="img" aria-label="Riders crossing the whole city"></canvas>
+      <div class="counts">
+        <div class="hot"><b data-is="waiting">0</b>meals waiting for a rider</div><div class="hot"><b data-is="oldest">0 min</b>the longest of them</div>
+        <div><b data-is="delivered">0</b>delivered</div><div><b data-is="extra">–</b>extra wait, average</div>
+      </div>
+    </div>
+  </section>
+  <section class="side" id="now">
+    <h2>Now <small>5 minutes of waiting count like 1 km</small></h2>
+    <div class="stage">
+      <canvas role="img" aria-label="Riders staying near the food that waits next to them"></canvas>
+      <div class="counts">
+        <div class="hot"><b data-is="waiting">0</b>meals waiting for a rider</div><div class="hot"><b data-is="oldest">0 min</b>the longest of them</div>
+        <div><b data-is="delivered">0</b>delivered</div><div><b data-is="extra">–</b>extra wait, average</div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="controls">
+  <button id="play">Pause</button>
+  <input id="when" type="range" min="0" value="0" step="10" aria-label="Time of the evening">
+  <output id="clock">18:30</output>
+  <label class="muted">Speed <select id="speed"><option value="60">1 min/s</option><option value="180" selected>3 min/s</option><option value="480">8 min/s</option></select></label>
+</div>
+<canvas id="chart" role="img" aria-label="Meals waiting for a rider over the evening, before and now"></canvas>
+<div class="legend">
+  <span><i style="background:#5fd6a2"></i>rider with food</span>
+  <span><i style="background:#ff6a4d"></i>rider with an empty bag, on the way to some</span>
+  <span><i style="background:#ffcf5c"></i>food waiting: bigger is more, redder is longer</span>
+  <span><i style="background:#e9e3da; box-shadow:0 0 0 1px #b9afa4"></i>rider without work</span>
+</div>
+
+<section class="text">
+  <h2>What went wrong</h2>
+  <p>When riders are short, somebody has to decide which of the waiting orders the next free rider gets. The nearest one? Then
+    others wait for ever. The oldest one? That sounds fair, and our first rule came close to it: every ten seconds of waiting
+    counted like one kilometre. After a minute or two the oldest order won from anywhere, so riders crossed the city past
+    food that was going cold beside them. They spent the evening on the road with empty bags, fewer meals were brought in an hour, and in the end
+    <em>everybody</em> waited longer, the oldest orders included. In ride hailing this is known as the
+    <a href="https://www.uber.com/blog/research/surge-pricing-solves-the-wild-goose-chase">wild goose chase</a>.</p>
+  <p>No load test could have shown it. They end after two minutes, and this takes an evening. So we built a test city that decides
+    with the same code as the real server, and let the rules compete.</p>
+  <table class="numbers">
+    <thead><tr><th>A rush evening, average of eight</th><th>Before</th><th>Now</th><th></th></tr></thead>
+    <tbody id="table"></tbody>
+  </table>
+  <p class="muted">“Extra wait” is the time from the finished meal to the door, without the ride itself and the two handovers. On calm evenings
+    both rules are the same, because nobody waits. In eleven different cities (small, wide, slow, with fewer riders …) the new rule was better on average in
+    every one, and on the worst of 55 evenings it was as good as the old one.
+    Try it yourself: <code>python scripts/lab.py</code></p>
+</section>
+<script type="module" src="/pages/js/evening.js"></script>
+</body>
+</html>

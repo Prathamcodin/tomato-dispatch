@@ -20,7 +20,7 @@ from app.ops import router as ops
 router = APIRouter(prefix="/api/live", tags=["Live map (test mode)"])
 
 FRESH_SECONDS = 1.5
-NUMBERS = ("orders_by_status", "riders_online", "open_offers", "avg_seconds_ready_to_assigned", "invariants", "dispatch_queue")
+NUMBERS = ("orders_by_status", "riders_online", "open_offers", "avg_seconds_ready_to_assigned", "first_offer_ms", "invariants", "dispatch_queue")
 
 
 class _Latest:

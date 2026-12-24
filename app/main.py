@@ -28,11 +28,12 @@ from app.auth.router import router as auth_router
 from app.core import metrics
 from app.core.config import settings
 from app.core.db import close_db, init_db, ping
-from app.core.errors import Unavailable, install_error_handlers
+from app.core.errors import NotFound, Unavailable, install_error_handlers
 from app.core.logging import setup_logging
 from app.core.middleware import BodyLimitMiddleware, RequestContextMiddleware
 from app.core.redis import close_redis, get_redis, init_redis
 from app.dispatch.worker import run_worker
+from app.eval.faults import router as faults_router
 from app.eval.router import router as eval_router
 from app.ops.live import router as live_router
 from app.ops.metrics import router as metrics_router
@@ -45,7 +46,10 @@ from app.support.router import router as support_router
 from app.tracking.hub import hub, streams_end_when_told_to_stop
 
 log = logging.getLogger("tomato")
-PAGES = Path(__file__).parent / "ops" / "static"
+PAGES = Path(__file__).parent / "pages"
+KINDS = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json"}
+# What the pages are made of. A list of the files there are, so no address can lead anywhere else.
+PARTS = {path.relative_to(PAGES).as_posix() for path in PAGES.rglob("*") if path.suffix in (".js", ".css", ".json")}
 # The ops page holds an admin's token, so nothing runs in it but our own script and the map library, and it can only
 # talk to us. A second line of defence: map.js already shows what strangers typed as text, never as HTML.
 OPS_POLICY = "; ".join(
@@ -60,17 +64,16 @@ OPS_POLICY = "; ".join(
         "frame-ancestors 'none'",
     )
 )
-# The start page needs nothing from anywhere else, not even the map library.
-START_POLICY = (
-    "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; "
+# The other pages need nothing from anywhere else, not even the map library.
+OWN_POLICY = (
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 
 
 def page_file(name: str, **headers: str) -> FileResponse:
-    """One of our pages, or its script. Browsers keep no copy of it, so after an update no new page runs an old script."""
-    kind = "text/javascript" if name.endswith(".js") else "text/html"
-    return FileResponse(PAGES / name, media_type=kind, headers={"Cache-Control": "no-store", **headers})
+    """One of our pages, or a part of one. Browsers keep no copy of it, so after an update no new page runs an old script."""
+    return FileResponse(PAGES / name, media_type=KINDS[Path(name).suffix], headers={"Cache-Control": "no-store", **headers})
 
 DESCRIPTION = """
 Backend for **Tomato** food delivery: orders, payments, rider locations, dispatch, live tracking and AI support.
@@ -181,19 +184,27 @@ def create_app() -> FastAPI:
     app.include_router(metrics_router)
     if settings.eval_mode:
         app.include_router(eval_router)
+        app.include_router(faults_router)
         app.include_router(live_router)
 
     @app.get("/", include_in_schema=False)
     async def root(request: Request) -> Response:
         """For people, a page to try it on. For programs, the same address says in JSON what is where."""
         if "text/html" in request.headers.get("accept", ""):
-            return page_file("start.html", **{"Content-Security-Policy": START_POLICY, "Vary": "Accept"})
-        where = {"docs": "/docs", "ops_map": "/ops", "health": "/healthz", **({"live_map": "/live"} if settings.eval_mode else {})}
+            return page_file("start.html", **{"Content-Security-Policy": OWN_POLICY, "Vary": "Accept"})
+        where = {"docs": "/docs", "ops_map": "/ops", "health": "/health", **({"live_map": "/live"} if settings.eval_mode else {})}
         return JSONResponse({"name": "Tomato Dispatch API", "version": __version__, **where}, headers={"Vary": "Accept"})
 
-    @app.get("/start.js", include_in_schema=False)
-    async def start_page_script() -> FileResponse:
-        return page_file("start.js")
+    @app.get("/evening", include_in_schema=False)
+    async def evening() -> FileResponse:
+        """The same rush evening under the old rule and the new one (scripts/lab.py)."""
+        return page_file("evening.html", **{"Content-Security-Policy": OWN_POLICY})
+
+    @app.get("/pages/{name:path}", include_in_schema=False)
+    async def page_part(name: str) -> FileResponse:
+        if name not in PARTS:
+            raise NotFound("Not found")
+        return page_file(name)
 
     @app.get("/ops", include_in_schema=False)
     async def ops_map() -> FileResponse:
@@ -203,10 +214,6 @@ def create_app() -> FastAPI:
     if settings.eval_mode:
         # The same page without a login; map.js sees the address and asks /api/live/map instead.
         app.get("/live", include_in_schema=False)(ops_map)
-
-    @app.get("/ops/map.js", include_in_schema=False)
-    async def ops_map_script() -> FileResponse:
-        return page_file("map.js")
 
     @app.get("/healthz", tags=["Health"], summary="Liveness")
     async def healthz() -> dict:

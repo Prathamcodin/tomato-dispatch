@@ -270,12 +270,42 @@ async def test_the_first_address_is_a_page_for_people_and_json_for_programs(clie
     page = await client.get("/", headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
     assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
     assert "script-src 'self';" in page.headers["Content-Security-Policy"] and "Accept" in page.headers["Vary"]
-    assert "<script src=\"/start.js\"></script>" in page.text and "onclick=" not in page.text
-    script = await client.get("/start.js")
-    assert script.status_code == 200 and "innerHTML" not in script.text
+
+
+@pytest.mark.parametrize("address", ["/", "/evening", "/live"])
+async def test_a_page_and_everything_it_loads_is_there(client, address):
+    """Down to the last script that a script imports. (That they also work: node scripts/checks.mjs, which CI runs.)"""
+    page = await client.get(address, headers={"Accept": "text/html"})
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+    policy = page.headers["Content-Security-Policy"]
+    assert "default-src 'none'" in policy and "unsafe-inline" not in policy.split("script-src")[1].split(";")[0]
+    assert not re.search(r"\son\w+=|<script>", page.text)  # the policy would not let it run
+    waiting, seen = re.findall(r'(?:href|src)="(/pages/[^"]+)"', page.text), {}
+    assert waiting
+    while waiting:
+        part = waiting.pop()
+        if part in seen:
+            continue
+        answer = await client.get(part)
+        assert answer.status_code == 200, part
+        seen[part] = answer
+        if part.endswith(".js"):
+            assert answer.headers["content-type"].startswith("text/javascript")
+            assert not re.search(r"\.(inner|outer)HTML\s*\+?=|insertAdjacentHTML\(|document\.write\(", answer.text)  # names are text, never HTML
+            waiting += [f"/pages/js/{name}" for name in re.findall(r'from "\./([\w.]+)"', answer.text)]
+            waiting += re.findall(r'fetch\("(/pages/[^"]+)"', answer.text)
+    named = set(re.findall(r'\sid="([\w-]+)"', page.text))
+    used = {name for part, answer in seen.items() if part.endswith(".js") for name in re.findall(r'\$\("([\w-]+)"\)', answer.text)}
+    assert used <= named, f"the scripts look for {used - named}"
+
+
+@pytest.mark.parametrize("name", ["../main.py", "%2e%2e/main.py", "..%2fmain.py", "start.html", "ops.html", "js", "", "js/nothing.js", "C:/Windows/win.ini"])
+async def test_nothing_but_the_parts_of_our_pages_can_be_fetched(client, name):
+    answer = await client.get(f"/pages/{name}")
+    assert answer.status_code == 404 and "code" in answer.json()["error"]
 
 
 def test_no_live_map_outside_test_mode(monkeypatch):
     monkeypatch.setattr(settings, "eval_mode", False)
     paths = {route.path for route in create_app().routes if hasattr(route, "path")}
-    assert "/ops" in paths and not {"/live", "/api/live/map", "/api/eval/actors"} & paths
+    assert "/ops" in paths and not [p for p in paths if p in ("/live", "/api/live/map") or p.startswith("/api/eval/")]

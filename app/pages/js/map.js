@@ -112,7 +112,7 @@ async function tick() {
   if (!token && !isPublic) return;
   try {
     const { numbers, riders, orders } = await load();
-    showError(isPublic && !riders.length ? "Nobody is riding right now. Run scripts/simulate.py to see it live." : "");
+    showError(isPublic && !riders.length ? "Nobody is riding right now. Start a story on the first page, or run scripts/simulate.py." : "");
     showNumbers(numbers);
     showRiders(riders);
     showOrders(orders, riders);

@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="The backend of a food-delivery service: watch an order, or check every point of the brief against this server.">
+<title>Tomato: every order gets one rider</title>
+<link rel="stylesheet" href="/pages/look.css">
+<style>
+  .facts { display:flex; flex-wrap:wrap; gap:10px 34px; margin:0 0 40px; padding:0; list-style:none; color:var(--muted); font-size:14px; }
+  .facts b { display:block; color:var(--text); font-size:24px; line-height:1.2; font-variant-numeric:tabular-nums; }
+  section { margin-bottom:56px; }
+  body { overflow-anchor:none; } /* new lines push down what is below them, and nothing else moves */
+  #story { scroll-margin-top:16px; } #steps li { scroll-margin-bottom:20px; }
+  .choices { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:12px; margin:14px 0 22px; }
+  .choices button { padding:14px 16px 16px; border-color:var(--line); background:var(--card); color:var(--text); text-align:left; font-weight:400; }
+  .choices button:hover { border-color:var(--text); } .choices button.on { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); opacity:1; }
+  .choices b { display:block; font-size:17px; letter-spacing:-.01em; } .choices b::before { content:"▶"; color:var(--accent); font-size:12px; margin-right:8px; vertical-align:1px; }
+  .choices span { display:block; margin-top:4px; color:var(--muted); font-size:14px; line-height:1.45; }
+  .two { display:grid; grid-template-columns:minmax(0, 1fr) minmax(300px, 400px); gap:28px; align-items:start; }
+
+  #steps { list-style:none; margin:0; padding:0; border-top:1px solid var(--line); }
+  #steps li, .proof li { position:relative; padding:12px 0 12px 30px; border-bottom:1px solid var(--line); }
+  #steps li::before, .proof li::before { content:"✓"; position:absolute; left:4px; color:var(--ok); font-weight:700; }
+  #steps li.bad::before, .proof li.bad::before { content:"✗"; color:var(--bad); }
+  small { display:block; color:var(--muted); font:12px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; overflow-wrap:anywhere; margin-top:2px; }
+
+  .beside { position:sticky; top:16px; }
+  #map { display:block; width:100%; aspect-ratio:1; }
+  @media (max-width: 760px) { /* the map stays at the top, and the lines run below it */
+    .two { grid-template-columns:minmax(0, 1fr); gap:0; }
+    #story { scroll-margin-top:0; }
+    .beside { order:-1; top:0; z-index:1; background:var(--paper); padding-bottom:10px; }
+    #map { max-height:38vh; }
+  }
+  #map text { font:600 3.2px system-ui, sans-serif; fill:#b8afa5; text-anchor:middle; dominant-baseline:middle; }
+  .ring { fill:none; stroke:#3a342e; stroke-width:.35; stroke-dasharray:1.2 1.2; }
+  #map .ring-name { fill:#8b8177; font-weight:400; font-size:2.8px; paint-order:stroke; stroke:var(--stage); stroke-width:1.6; }
+  .dot { transition:transform .33s linear; }
+  .kitchen circle { fill:#ff5a3c; } .home circle { fill:#8fb4ff; } .rider circle { fill:#5fd6a2; }
+  .rider.asked circle { fill:#ffcf5c; } #map .letter { fill:#171310; font-weight:700; }
+  .route { fill:none; stroke:#ffcf5c; stroke-width:.6; stroke-dasharray:2 1.4; stroke-linejoin:round; opacity:.8; }
+  #phones { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:14px; }
+  #phones:not(:empty) { border-top:1px solid #35302b; margin-top:12px; padding-top:12px; }
+  .who, .eta { font-size:12px; color:#b8afa5; } .status { font-size:17px; font-weight:650; line-height:1.3; }
+  .stage + .legend { margin-top:10px; }
+
+  .all { display:flex; flex-wrap:wrap; align-items:center; gap:14px; margin:16px 0 20px; }
+  progress { flex:1; min-width:160px; height:8px; accent-color:var(--ok); }
+  #sum { font-variant-numeric:tabular-nums; }
+  .area { display:grid; grid-template-columns:240px minmax(0, 1fr); gap:6px 28px; border-top:1px solid var(--line); padding:18px 0; }
+  .area h3 { margin:0; font-size:17px; } .area > div:first-child p { font-size:14px; color:var(--muted); margin:4px 0 0; }
+  @media (max-width: 760px) { .area { grid-template-columns:minmax(0, 1fr); } }
+  details { border-bottom:1px solid var(--line); } details:last-child { border-bottom:0; }
+  summary { display:grid; grid-template-columns:22px minmax(0, 1fr) auto; gap:8px; align-items:baseline; padding:8px 0; cursor:pointer; list-style:none; }
+  summary::-webkit-details-marker { display:none; }
+  summary::before { content:"○"; color:#b9afa4; } .going summary::before { content:"●"; color:#d99a1c; animation:blink 1s infinite alternate; }
+  .passed summary::before { content:"✓"; color:var(--ok); font-weight:700; } .failed summary::before { content:"✗"; color:var(--bad); font-weight:700; }
+  @keyframes blink { to { opacity:.25; } }
+  @media (prefers-reduced-motion: reduce) { .going summary::before { animation:none; } .dot { transition:none; } }
+  summary button { padding:3px 12px; font-size:13px; } summary time { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; }
+  .proof { list-style:none; margin:0 0 10px; padding:0 0 0 22px; font-size:15px; } .proof li { padding:7px 0 7px 26px; border:0; }
+
+  .evening { display:grid; grid-template-columns:auto minmax(0, 1fr); gap:10px 36px; align-items:center; }
+  .evening .big { font-size:44px; font-weight:700; letter-spacing:-.03em; line-height:1; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .evening .big s { color:#b9afa4; text-decoration-thickness:2px; } .evening .big span { color:var(--ok); }
+  @media (max-width: 760px) { .evening { grid-template-columns:minmax(0, 1fr); } }
+  #logins { width:100%; margin-top:14px; font-size:14px; } #logins td, #logins th { padding:7px 12px 7px 0; }
+  #logins input { width:100%; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--card); font:12px ui-monospace, Consolas, monospace; }
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">Tomato</a>
+  <nav><a href="/evening">A rush evening</a><a href="/live" id="live" hidden>Live map</a><a href="/docs">API docs</a><a href="https://github.com/Prathamcodin/tomato-dispatch">Source code</a></nav>
+</header>
+
+<h1>Every order gets one rider: the nearest one who can take it</h1>
+<p class="lead">The backend of a food-delivery service with 50,000 orders a day. Everything on this page is a real request to this
+  server.</p>
+<ul class="facts" id="facts" hidden>
+  <li><b><span id="twice"></span> of <span id="orders"></span></b>orders accepted by two riders</li>
+  <li><b id="over">–</b>riders with more than they can carry</li>
+  <li><b id="first-offer">–</b>from “ready” to the first offer, median</li>
+</ul>
+
+<div id="try" hidden>
+  <section>
+    <h2>Watch it</h2>
+    <p>Your browser plays the customers, the restaurant and the riders. Every line appears when the server has answered.</p>
+    <div class="choices">
+      <button data-story="oneOrder"><b>One order, from payment to door</b>
+        <span>A double tap, a forged payment, 20 accepts at once, and a question to support in Hindi. 10 seconds.</span></button>
+      <button data-story="oneTrip"><b>Bonus: two orders, one trip</b>
+        <span>Three orders for two riders, and the reason for each choice. 6 seconds.</span></button>
+      <button data-story="surge"><b>Bonus: more orders than riders</b>
+        <span>The search reaches further, and still nobody gets more than they can carry. 15 seconds.</span></button>
+    </div>
+    <div class="two" id="story" hidden>
+      <ol id="steps" aria-live="polite"></ol>
+      <div class="beside">
+        <div class="stage">
+          <svg id="map" viewBox="0 0 100 100" role="img" aria-label="The restaurant, the customers and the riders"></svg>
+          <div id="phones"></div>
+        </div>
+        <div class="legend">
+          <span><i style="background:#ff5a3c"></i>restaurant</span><span><i style="background:#8fb4ff"></i>customer</span>
+          <span><i style="background:#5fd6a2"></i>rider</span><span><i style="background:#ffcf5c"></i>rider who was asked</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Check every point of the brief</h2>
+    <p>In the order of the brief's own table. Each check opens a restaurant with customers and riders of its own and sends requests that anybody
+      could send. Some of them break something on purpose, and one really waits 30 seconds. Open a line to see the proof.</p>
+    <div class="all">
+      <button id="all">Check everything (about 40 seconds)</button>
+      <progress id="progress" value="0" max="1" hidden></progress>
+      <span id="sum" class="muted" role="status"></span>
+    </div>
+    <div id="areas"></div>
+  </section>
+</div>
+
+<section>
+  <h2>A rush evening, before and after</h2>
+  <div class="evening">
+    <div class="big"><s>37</s> <span>26 min</span></div>
+    <p>That is how long a finished meal waited on top of the ride on a rush evening. The food was not faster and there were no more riders: one rule was
+      wrong, no load test could show it, and a test city did. <a href="/evening">See the same evening twice</a></p>
+  </div>
+</section>
+
+<section id="people" hidden>
+  <h2>Test logins</h2>
+  <p>One person for each role, made for you alone and good for seven days. In the <a href="/docs">API docs</a>, press Authorize and paste a
+    token: now you are that person. The rider is online for a minute, and longer while they send their location.</p>
+  <button id="make" class="quiet">Make test logins</button>
+  <table id="logins"></table>
+</section>
+<script type="module" src="/pages/js/start.js"></script>
+</body>
+</html>

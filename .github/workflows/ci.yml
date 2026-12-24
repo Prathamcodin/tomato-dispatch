@@ -40,6 +40,21 @@ jobs:
       - name: Tests (integration, against real Postgres and Redis)
         run: pytest -q
 
+  quickstart:
+    # The quick start exactly as in the README, and then every check of the start page against it
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: docker compose up --build --detach --scale worker=3
+      - run: curl --silent --show-error --fail --retry 60 --retry-delay 1 --retry-all-errors http://localhost:8000/health
+      - run: node --experimental-eventsource scripts/checks.mjs
+      - if: failure()
+        run: docker compose logs --tail 300
+
   dependencies:
     # Known holes in the libraries we ship. Not in the way of the tests: a new one can be found any day.
     runs-on: ubuntu-latest

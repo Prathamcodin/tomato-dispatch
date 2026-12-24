@@ -71,7 +71,7 @@ def consumer_name() -> str:
     return f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
 
 
-async def _dispatch_and_follow_up(order_id: uuid.UUID, watch: Stopwatch | None = None) -> DispatchResult:
+async def dispatch_and_follow_up(order_id: uuid.UUID, watch: Stopwatch | None = None) -> DispatchResult:
     redis = get_redis()
     try:
         result = await dispatch_order(order_id, watch)
@@ -97,7 +97,7 @@ async def retry_once() -> int:
         try:
             look = await glance(order_id, nobody_at)
             if look.somebody:
-                await _dispatch_and_follow_up(uuid.UUID(order_id), Stopwatch(time.time(), "retry"))
+                await dispatch_and_follow_up(uuid.UUID(order_id), Stopwatch(time.time(), "retry"))
             elif look.waiting:
                 await queue.schedule(redis, order_id, look.retry_in)
         except (RedisError, OSError):
@@ -117,7 +117,7 @@ async def run_job(fields: dict) -> None:
     watch = Stopwatch(float(fields["at"]), trigger_of(fields.get("reason")))
     # Before anything about the order is read: whatever changes from now on must be able to queue it again.
     await queue.begin(redis, order_id)
-    await _dispatch_and_follow_up(uuid.UUID(order_id), watch)
+    await dispatch_and_follow_up(uuid.UUID(order_id), watch)
     await queue.done(redis, order_id)
 
 
@@ -167,7 +167,7 @@ async def find_work(rider_id: uuid.UUID, free_since: float) -> None:
         if slots <= 0:
             break
         watch = Stopwatch(free_since, trigger_of(None, rider_job=True), rider_job={"rider_job_age": job_age, "order_selection": selection})
-        result = await _dispatch_and_follow_up(order_id, watch)
+        result = await dispatch_and_follow_up(order_id, watch)
         slots -= result.rider_id == rider_id
 
 

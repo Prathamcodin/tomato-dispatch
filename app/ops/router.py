@@ -55,6 +55,7 @@ async def overview(_: Principal = Depends(admin_only), session: AsyncSession = D
         )
     )
     over_capacity = await session.scalar(select(func.count()).select_from(Rider).where(Rider.active_orders > Rider.capacity))
+    first_offers = (await timing.summary(redis))["ready_to_first_offer_ms"]
     return {
         "orders_by_status": by_status,
         "refunds_due": refunds_due,  # which ones: GET /api/orders?refund_due=true
@@ -63,6 +64,7 @@ async def overview(_: Principal = Depends(admin_only), session: AsyncSession = D
         "open_offers": open_offers or 0,
         "offers_by_outcome": offer_outcomes,
         "avg_seconds_ready_to_assigned": round(float(avg_assign), 1) if avg_assign is not None else None,
+        "first_offer_ms": first_offers["p50"] if first_offers else None,  # median; the rest is in GET /api/ops/dispatch
         "invariants": {"orders_with_two_accepted_offers": double_assigned or 0, "riders_over_capacity": over_capacity or 0},
         "dispatch_queue": await queue.stats(redis),
         "live_tracking_connections_this_process": hub.connections,
