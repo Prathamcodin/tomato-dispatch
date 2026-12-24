@@ -4,31 +4,35 @@ import asyncio
 import contextlib
 import json
 import logging
+import random
 import socket
 import subprocess
 import sys
 import time
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator
 from urllib.parse import urlsplit
 
 import httpx
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.core import db
 from app.core import redis as redis_module
 from app.core.config import settings
-from app.core.db import close_db, get_engine, init_db, session_factory
+from app.core.db import any_of, close_db, get_engine, init_db, session_factory
 from app.core.logging import JsonFormatter
 from app.core.redis import close_redis, get_redis, init_redis
 from app.dispatch import worker
 from app.dispatch.worker import reconcile_once
 from app.main import app
+from app.models import Rider
 from app.orders import service
 from app.tracking.hub import hub
 from tests.conftest import TABLES
-from tests.helpers import actors, an_admin, auth, give, open_offers, pay, ping, place, ready_order, set_status
+from tests.helpers import actors, an_admin, auth, give, keyed, open_offers, pay, ping, place, ready_order, set_status
 
 
 @pytest.fixture
@@ -211,6 +215,70 @@ async def test_no_database_connection_is_lost_when_somebody_gives_up_waiting():
     assert line.qsize() == 1 and await line.get() == "the connection"
 
 
+async def test_whoever_gives_up_waiting_for_a_database_connection_leaves_the_line(monkeypatch):
+    """They stayed in it until the next connection came back. In an outage that is never, and the line only got longer."""
+    monkeypatch.setattr(settings, "db_pool_timeout_seconds", 0.2)
+    engine = db._create_engine(1, "tomato-test", None)
+
+    async def ask() -> None:
+        async with engine.connect():
+            pass
+
+    async with engine.connect():
+        asking = [asyncio.create_task(ask()) for _ in range(100)]
+        await asyncio.sleep(0.05)
+        line = engine.sync_engine.pool._pool._queue._line
+        assert len(line) == 100
+        for one in asking[:50]:
+            one.cancel()
+        ends = await asyncio.gather(*asking, return_exceptions=True)  # the others wait until their time is up
+        assert [type(end) for end in ends] == [asyncio.CancelledError] * 50 + [PoolTimeoutError] * 50
+        assert len(line) == 0
+    await ask()  # the connection is there for the next one
+    await engine.dispose()
+
+
+async def test_those_who_stay_in_the_line_keep_their_places():
+    line = db.FirstComeFirstServed(1)
+    served = []
+
+    async def wait(name: str) -> None:
+        await line.get()
+        served.append(name)
+
+    waiting = [asyncio.create_task(wait(name)) for name in "abcde"]
+    await asyncio.sleep(0)
+    waiting[1].cancel()
+    waiting[3].cancel()
+    await asyncio.sleep(0)
+    for _ in range(3):
+        line.put_nowait("a connection")
+    await asyncio.gather(*waiting, return_exceptions=True)
+    assert served == ["a", "c", "e"] and line.empty()
+
+
+async def test_no_connection_gets_lost_or_doubled_in_a_crowd_that_comes_and_goes():
+    line, chance, in_use = db.FirstComeFirstServed(3), random.Random(1), Counter()
+    for connection in "xyz":
+        line.put_nowait(connection)
+
+    async def customer() -> None:
+        for _ in range(40):
+            try:
+                async with asyncio.timeout(chance.uniform(0, 0.004)):
+                    connection = await line.get()
+            except TimeoutError:
+                continue
+            in_use[connection] += 1
+            assert in_use[connection] == 1
+            await asyncio.sleep(chance.uniform(0, 0.001))
+            in_use[connection] -= 1
+            line.put_nowait(connection)
+
+    await asyncio.gather(*(customer() for _ in range(40)))
+    assert sorted(line.get_nowait() for _ in range(3)) == ["x", "y", "z"] and line.empty() and not line._line
+
+
 async def test_when_every_database_connection_is_busy_the_answer_is_a_503(client, monkeypatch):
     for name, value in {"db_pool_size": 1, "db_pool_timeout_seconds": 0.2}.items():
         monkeypatch.setattr(settings, name, value)
@@ -225,6 +293,60 @@ async def test_when_every_database_connection_is_busy_the_answer_is_a_503(client
         # Busy is not broken: a load balancer would take us out, and send our customers to the next busy server.
         assert (await client.get("/readyz")).status_code == 200
     assert (await client.get("/api/orders", headers=auth(a["customers"][0]))).status_code == 200
+
+
+async def test_a_list_of_ids_may_be_as_long_as_it_likes(client):
+    """With a parameter for each of them, 32,767 were the most, and one more rider online would have been the end of the map."""
+    rider = uuid.UUID((await actors(client, riders=1))["riders"][0]["id"])
+    async with session_factory()() as session:
+        found = await session.scalars(select(Rider.id).where(Rider.id == any_of([*(uuid.uuid4() for _ in range(40_000)), rider])))
+        assert found.all() == [rider]
+
+
+async def test_a_list_of_ids_is_quick_however_old_the_plan_is(client):
+    """Postgres keeps the plan of a statement that it has seen a few times. One made while there were no riders yet compared
+    all with all later on: 2.6 s for 3,000 of them, and more than 12 s for 10,000."""
+    ids = [uuid.uuid4() for _ in range(3000)]
+    async with session_factory()() as session:  # (nothing is committed)
+        await session.execute(text("ANALYZE riders"))  # as the autovacuum does now and then. It finds nobody
+        for _ in range(8):
+            assert not (await session.scalars(select(Rider.id).where(Rider.id == any_of(ids[:100])))).all()
+        for row in ("users (id, role, name) SELECT unnest(CAST(:ids AS uuid[])), 'rider', 'r'", "riders (id, name) SELECT unnest(CAST(:ids AS uuid[])), 'r'"):
+            await session.execute(text(f"INSERT INTO {row}"), {"ids": ids})
+        started = time.perf_counter()
+        assert len((await session.scalars(select(Rider.id).where(Rider.id == any_of(ids)))).all()) == 3000
+        assert time.perf_counter() - started < 0.5
+
+
+async def test_a_connection_that_breaks_in_the_middle_of_a_statement_is_a_503(client):
+    """Postgres restarts while it is working for us. Riders asking for offers got a 500 then, and some of the others too:
+    cleaning up after the broken connection failed as well, with an error that nobody knew."""
+    a = await actors(client, riders=1)
+    cust, rest, rider = a["customers"][0], a["restaurants"][0], a["riders"][0]
+    body = {"restaurant_id": rest["id"], "items": [{"name": "Dosa", "price": 60}]}
+
+    def ask() -> list:
+        return [
+            client.get(f"/api/riders/{rider['id']}/offers", headers=auth(rider)),
+            client.get("/api/orders", headers=auth(cust)),
+            client.get(f"/api/orders/{uuid.uuid4()}", headers=auth(cust)),
+            client.post("/api/orders", headers=keyed(cust), json=body),
+        ]
+
+    waiting = "FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    for _ in range(2):  # with statements that are new to the connection, and with ones it knows
+        async with session_factory()() as somebody, db.worker_read_session_factory()() as watching:
+            await somebody.execute(text("LOCK TABLE orders IN ACCESS EXCLUSIVE MODE"))  # every other statement about orders waits
+            asked = [asyncio.create_task(call) for call in ask()]
+            for _ in range(500):
+                if await watching.scalar(text(f"SELECT count(*) {waiting}")) == len(asked):
+                    break
+                await asyncio.sleep(0.02)
+            await watching.execute(text(f"SELECT pg_terminate_backend(pid) {waiting}"))
+            for answer in await asyncio.wait_for(asyncio.gather(*asked), timeout=10):
+                assert answer.status_code == 503 and answer.headers["Retry-After"], (answer.request.url.path, answer.text)
+                assert answer.json()["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
+        assert [r.status_code for r in await asyncio.gather(*ask())] == [200, 200, 404, 201]  # and on it goes
 
 
 @pytest.mark.parametrize("factory", ["session_factory", "read_session_factory", "worker_session_factory", "worker_read_session_factory"])

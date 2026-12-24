@@ -10,7 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
-from sqlalchemy.exc import DataError, InterfaceError, OperationalError
+from sqlalchemy.exc import DataError, InterfaceError, InternalError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -161,5 +161,6 @@ def install_error_handlers(app: FastAPI) -> None:
         busy = Unavailable()
         return JSONResponse(error_body(busy.code, busy.message, None, _request_id(request)), status_code=503, headers=busy.headers)
 
-    for kind in (OperationalError, InterfaceError, PoolTimeout, RedisError, OSError):
+    # InternalError: the connection broke in the middle of a statement, and cleaning up after it failed as well.
+    for kind in (OperationalError, InterfaceError, InternalError, PoolTimeout, RedisError, OSError):
         app.add_exception_handler(kind, _unavailable)

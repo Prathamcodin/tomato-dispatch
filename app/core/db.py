@@ -16,11 +16,14 @@ SQLAlchemy's usual pre-ping would add three round trips to every single request.
 
 import asyncio
 import time
-from collections import deque
-from collections.abc import AsyncIterator
+import uuid
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Iterable
 
-from sqlalchemy import event, text
-from sqlalchemy.exc import DisconnectionError
+from asyncpg import InterfaceError, InternalClientError, PostgresError
+from sqlalchemy import CollectionAggregate, Text, any_, cast, event, literal, select, text
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.exc import DisconnectionError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 from sqlalchemy.util import memoized_property
@@ -48,12 +51,12 @@ class FirstComeFirstServed(asyncio.LifoQueue):
 
     def __init__(self, maxsize: int = 0) -> None:
         super().__init__(maxsize)
-        self._line: deque[asyncio.Future] = deque()
+        self._line: OrderedDict[asyncio.Future, None] = OrderedDict()  # and not a deque: people leave from the middle too
 
     def put_nowait(self, item: object) -> None:
         while self._line:
-            turn = self._line.popleft()
-            if not turn.done():  # it is when somebody gave up waiting
+            turn, _ = self._line.popitem(last=False)
+            if not turn.done():  # it is when somebody is just giving up
                 turn.set_result(item)
                 return
         super().put_nowait(item)
@@ -62,13 +65,15 @@ class FirstComeFirstServed(asyncio.LifoQueue):
         if not self.empty():  # then nobody waits
             return self.get_nowait()
         turn = asyncio.get_running_loop().create_future()
-        self._line.append(turn)
+        self._line[turn] = None
         try:
             return await turn
         except asyncio.CancelledError:
             if turn.done() and not turn.cancelled():  # we got it in the very moment we gave up: it is for the next one
                 self.put_nowait(turn.result())
             raise
+        finally:
+            self._line.pop(turn, None)
 
 
 class _FairQueue(AsyncAdaptedQueue):
@@ -188,9 +193,26 @@ async def get_read_session() -> AsyncIterator[AsyncSession]:
         yield session
 
 
+def any_of(ids: Iterable[uuid.UUID | str]) -> CollectionAggregate:
+    """For `column == any_of(ids)`: many ids in one parameter, so that it is the same statement for 3 riders and for 30,000
+    (with a parameter for each, 32,767 are the most there can be).
+
+    They travel as text. The first time a connection sends a uuid[], the driver stops to ask Postgres what that is. That
+    took 25 ms, and 115 for each of twelve new connections at once, as after a restart in a rush. With text it is 4 and 15.
+
+    The SELECT turns the texts into ids once, and not again for every row. It stays a list to look in, not a table to join:
+    Postgres keeps its plans, and one made while there were no riders yet compared all with all when there were 3,000."""
+    uuids = ARRAY(UUID(as_uuid=True))
+    once = select(cast(literal([str(i) for i in ids], ARRAY(Text)), uuids)).scalar_subquery()
+    return any_(cast(once, uuids))  # without this cast it would mean "any row of the SELECT"
+
+
 async def fetch(statement: str, *args: object) -> list:
     """Run one read straight on the driver, on a connection of the API's pool: no session, no transaction, no ORM.
     About six times cheaper, so for the one question that is asked all the time (riders polling for offers)."""
     async with get_engine().connect() as connection:
         driver = (await connection.get_raw_connection()).driver_connection
-        return await driver.fetch(statement, *args)
+        try:
+            return await driver.fetch(statement, *args)
+        except (PostgresError, InterfaceError, InternalClientError) as exc:  # it broke: say so like SQLAlchemy, for the 503
+            raise OperationalError(statement, args, exc) from exc
