@@ -17,215 +17,221 @@
     "ping_interval": 1.0,
     "poll_interval": 0.75,
     "listen": false,
+    "expect_interruptions": false,
     "seed": null
   },
   "after_120_seconds": {
     "created": 300,
     "paid": 300,
     "ready": 300,
-    "accepted_by_a_rider": 290,
-    "ready_without_a_rider": 10,
-    "picked_up": 247,
-    "delivered": 165
+    "accepted_by_a_rider": 284,
+    "ready_without_a_rider": 16,
+    "picked_up": 237,
+    "delivered": 170
   },
   "after_the_extra_time": {
     "created": 300,
     "paid": 300,
     "ready": 300,
-    "assigned": 300,
-    "picked_up": 299,
-    "delivered": 297
+    "assigned": 299,
+    "picked_up": 298,
+    "delivered": 295
   },
   "accepts": {
-    "won": 300,
+    "won": 299,
     "rejected_by_code": {
-      "OFFER_ALREADY_ACCEPTED": 300
+      "OFFER_ALREADY_ACCEPTED": 299
     },
-    "offers_ignored_on_purpose": 55
+    "offers_ignored_on_purpose": 57
   },
   "dispatch_ms": {
     "server": {
       "first_offers": 300,
-      "found_at_once": 298,
+      "found_at_once": 296,
       "ready_to_first_offer_ms": {
-        "p50": 45.1,
-        "p95": 114.7,
-        "p99": 172.1,
-        "max": 183.3
+        "p50": 65.6,
+        "p95": 162.6,
+        "p99": 221.4,
+        "max": 261.1
       },
       "all_first_offers_ms": {
-        "p50": 45.1,
-        "p95": 120.2,
-        "p99": 172.1,
-        "max": 183.3
+        "p50": 66.3,
+        "p95": 164.8,
+        "p99": 221.4,
+        "max": 261.1
       },
       "stages_ms": {
         "enqueue": {
-          "p50": 5.8,
-          "p95": 23.1,
-          "p99": 57.1,
-          "max": 85.9
+          "p50": 9.0,
+          "p95": 54.7,
+          "p99": 75.0,
+          "max": 91.1
         },
         "in_queue": {
-          "p50": 1.2,
-          "p95": 4.4,
-          "p99": 14.0,
-          "max": 24.5
+          "p50": 1.6,
+          "p95": 6.0,
+          "p99": 14.3,
+          "max": 15.7
         },
         "order_lookup": {
-          "p50": 3.0,
-          "p95": 7.8,
-          "p99": 15.6,
-          "max": 34.9
+          "p50": 3.9,
+          "p95": 14.5,
+          "p99": 46.6,
+          "max": 67.2
         },
         "riders_nearby": {
-          "p50": 4.7,
-          "p95": 12.3,
-          "p99": 18.7,
-          "max": 21.2
+          "p50": 1.9,
+          "p95": 6.8,
+          "p99": 11.1,
+          "max": 16.7
         },
         "db_connection": {
-          "p50": 0.3,
-          "p95": 0.6,
+          "p50": 0.4,
+          "p95": 0.9,
           "p99": 1.9,
-          "max": 4.8
+          "max": 4.1
         },
         "scoring": {
-          "p50": 14.5,
-          "p95": 38.0,
-          "p99": 57.0,
-          "max": 88.4
+          "p50": 22.5,
+          "p95": 52.9,
+          "p99": 77.4,
+          "max": 120.7
         },
         "reservation": {
-          "p50": 3.1,
-          "p95": 9.4,
-          "p99": 20.2,
-          "max": 42.6
+          "p50": 4.9,
+          "p95": 17.3,
+          "p99": 24.2,
+          "max": 30.7
         },
         "commit": {
-          "p50": 8.8,
-          "p95": 21.3,
-          "p99": 42.4,
-          "max": 71.8
+          "p50": 13.4,
+          "p95": 36.4,
+          "p99": 56.4,
+          "max": 63.7
         }
       },
       "found_after_waiting": {
         "rider_free": {
-          "orders": 2,
+          "orders": 4,
           "waited_ms": {
-            "p50": 55.9,
-            "p95": 55.9,
-            "p99": 55.9,
-            "max": 55.9
+            "p50": 18.9,
+            "p95": 109.6,
+            "p99": 109.6,
+            "max": 109.6
           },
           "search_ms": {
-            "p50": 113.4,
-            "p95": 113.4,
-            "p99": 113.4,
-            "max": 113.4
+            "p50": 101.10000000000001,
+            "p95": 103.6,
+            "p99": 103.6,
+            "max": 103.6
           },
           "stages_ms": {
             "rider_job_age": {
-              "p50": 74.2,
-              "p95": 74.2,
-              "p99": 74.2,
-              "max": 74.2
+              "p50": 41.0,
+              "p95": 95.2,
+              "p99": 95.2,
+              "max": 95.2
             },
             "order_selection": {
-              "p50": 10.4,
-              "p95": 10.4,
-              "p99": 10.4,
-              "max": 10.4
+              "p50": 15.9,
+              "p95": 18.3,
+              "p99": 18.3,
+              "max": 18.3
             },
             "order_lookup": {
-              "p50": 3.2,
-              "p95": 3.2,
-              "p99": 3.2,
-              "max": 3.2
+              "p50": 1.8,
+              "p95": 2.3,
+              "p99": 2.3,
+              "max": 2.3
             },
             "riders_nearby": {
-              "p50": 5.1,
-              "p95": 5.1,
-              "p99": 5.1,
-              "max": 5.1
+              "p50": 1.8,
+              "p95": 2.3,
+              "p99": 2.3,
+              "max": 2.3
             },
             "db_connection": {
-              "p50": 0.4,
+              "p50": 0.3,
               "p95": 0.4,
               "p99": 0.4,
               "max": 0.4
             },
             "scoring": {
-              "p50": 11.6,
-              "p95": 11.6,
-              "p99": 11.6,
-              "max": 11.6
+              "p50": 18.9,
+              "p95": 20.4,
+              "p99": 20.4,
+              "max": 20.4
             },
             "reservation": {
-              "p50": 2.6,
-              "p95": 2.6,
-              "p99": 2.6,
-              "max": 2.6
+              "p50": 2.7,
+              "p95": 3.9,
+              "p99": 3.9,
+              "max": 3.9
             },
             "commit": {
-              "p50": 14.3,
-              "p95": 14.3,
-              "p99": 14.3,
-              "max": 14.3
+              "p50": 8.5,
+              "p95": 9.2,
+              "p99": 9.2,
+              "max": 9.2
             }
           }
         }
       },
       "today": {
-        "searches": 369,
-        "offered": 360,
-        "gave_way": 3,
+        "searches": 367,
+        "offered": 357,
+        "gave_way": 7,
         "no_rider": 0,
-        "locked": 3,
-        "already_offered": 7,
+        "locked": 2,
+        "already_offered": 9,
         "not_needed": 0,
         "missing": 0,
-        "riders_woken": 454,
-        "glances": 5,
+        "riders_woken": 450,
+        "glances": 9,
         "lost_orders_found": 0
       },
       "ready_to_assigned_ms": {
-        "orders": 300,
-        "p50": 597,
-        "p95": 31098,
-        "p99": 61147,
-        "max": 92047
+        "orders": 299,
+        "p50": 644,
+        "p95": 31156,
+        "p99": 61096,
+        "max": 61790
       }
     },
     "client": {
       "first_offers": 300,
-      "found_at_once": 298,
+      "found_at_once": 296,
+      "needed_another_search": 4,
+      "later_than_a_second": 0,
+      "never_offered": 0,
       "ready_to_first_offer_ms": {
-        "p50": 39.0,
-        "p95": 99.0,
-        "p99": 164.0,
-        "max": 172.0
+        "p50": 57.0,
+        "p95": 139.0,
+        "p99": 185.0,
+        "max": 255.0
       },
       "all_first_offers_ms": {
-        "p50": 40.0,
-        "p95": 101.0,
-        "p99": 164.0,
-        "max": 172.0
+        "p50": 57.0,
+        "p95": 140.0,
+        "p99": 185.0,
+        "max": 255.0
       },
       "ready_to_assigned_ms": {
-        "p50": 606.0,
-        "p95": 31133.8,
-        "p99": 61237.2,
-        "max": 92053.2
+        "p50": 666.6,
+        "p95": 31159.3,
+        "p99": 61394.3,
+        "max": 61790.1
       }
     }
   },
   "without_a_rider_at_the_end": {
-    "explained": [],
+    "explained": [
+      "41198c5a-a35a-4756-8832-b225185d469d: a rider is deciding about it"
+    ],
     "unexplained": []
   },
   "bonus": {
-    "batched_orders": 116,
+    "batched_orders": 122,
     "orders_by_surge_level": {
       "normal": 300
     }
@@ -242,1059 +248,96 @@
     }
   },
   "waiting": {
-    "order_seconds_without_rider_or_offer": 18,
+    "order_seconds_without_rider_or_offer": 22,
     "orders_that_waited_while_a_free_rider_was_in_range": 0,
     "examples": []
   },
   "live_tracking": {
     "streams": 20,
     "opened": 20,
+    "interruptions": {
+      "total": 0,
+      "why": {},
+      "recovered": 0,
+      "not_recovered": 0,
+      "still_reconnecting_when_we_stopped": 0,
+      "longest_seconds": null
+    },
+    "customers_who_saw_a_wrong_status_at_the_end": [],
     "events_by_type": {
       "snapshot": 20,
-      "status": 76,
+      "status": 80,
       "dispatch": 20,
       "assigned": 20,
-      "location": 527,
-      "eta": 25,
-      "rider_offline": 2
+      "location": 605,
+      "eta": 6
     },
-    "eta_samples": 527,
+    "eta_samples": 605,
     "eta_range_seconds": [
       1,
-      2160
+      2207
     ]
   },
   "simulator": {
-    "share_of_a_cpu_core": 0.45,
-    "longest_stall_seconds": 0.08
+    "share_of_a_cpu_core": 0.38,
+    "longest_stall_seconds": 0.06
   },
   "errors": {},
   "crashed": [],
   "server_overview": {
     "orders_by_status": {
-      "DELIVERED": 297,
-      "PICKED_UP": 2,
-      "READY": 1
+      "DELIVERED": 295,
+      "PICKED_UP": 3,
+      "READY": 2
     },
     "riders_online": 97,
     "offers_by_outcome": {
-      "EXPIRED": 61,
-      "ACCEPTED": 300
+      "EXPIRED": 57,
+      "ACCEPTED": 299,
+      "PENDING": 1
     },
-    "avg_seconds_ready_to_assigned": 6.4
+    "avg_seconds_ready_to_assigned": 5.9
   },
   "orders": [
     {
-      "order": "168ae0cd",
-      "first_offer_s": 0.057,
-      "assigned_s": 0.817,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "ae96a9ce",
-      "first_offer_s": 0.035,
-      "assigned_s": 0.325,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "2972209d",
-      "first_offer_s": 0.039,
-      "assigned_s": 30.657,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "c72cca08",
-      "first_offer_s": 0.038,
-      "assigned_s": 0.378,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "d694ccf6",
-      "first_offer_s": 0.039,
-      "assigned_s": 0.119,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "3582b12a",
-      "first_offer_s": 0.055,
-      "assigned_s": 30.769,
+      "order": "55d042e1",
+      "first_offer_s": 0.064,
+      "assigned_s": 31.219,
       "offers": 2,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "229f097f",
-      "first_offer_s": 0.054,
-      "assigned_s": 0.825,
+      "order": "2ea964f2",
+      "first_offer_s": 0.097,
+      "assigned_s": 0.546,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "3fa21076",
-      "first_offer_s": 0.042,
-      "assigned_s": 0.159,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "4d2a16a3",
-      "first_offer_s": 0.066,
-      "assigned_s": 0.754,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "fb55cb68",
-      "first_offer_s": 0.047,
-      "assigned_s": 0.222,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "5277b778",
-      "first_offer_s": 0.037,
-      "assigned_s": 0.065,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "c69a16dd",
-      "first_offer_s": 0.042,
-      "assigned_s": 0.7,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "1f974f10",
-      "first_offer_s": 0.04,
-      "assigned_s": 0.387,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "8df07d00",
-      "first_offer_s": 0.04,
-      "assigned_s": 0.32,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "a7aa15de",
-      "first_offer_s": 0.048,
-      "assigned_s": 0.179,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "484cb54f",
-      "first_offer_s": 0.051,
-      "assigned_s": 0.598,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "8d7c0500",
-      "first_offer_s": 0.124,
-      "assigned_s": 0.578,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "c9ee8c76",
-      "first_offer_s": 0.072,
-      "assigned_s": 0.618,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "2c21e2de",
-      "first_offer_s": 0.027,
-      "assigned_s": 0.222,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "62f2e739",
-      "first_offer_s": 0.021,
-      "assigned_s": 0.744,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "abfcc1be",
-      "first_offer_s": 0.048,
-      "assigned_s": 30.839,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "a7f6c220",
-      "first_offer_s": 0.035,
-      "assigned_s": 0.287,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "1910fb6a",
-      "first_offer_s": 0.037,
-      "assigned_s": 30.64,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "ccc4fbb2",
-      "first_offer_s": 0.059,
-      "assigned_s": 0.193,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "d505df1d",
-      "first_offer_s": 0.044,
-      "assigned_s": 0.372,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "a2551862",
-      "first_offer_s": 0.029,
-      "assigned_s": 0.668,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "af25d84a",
-      "first_offer_s": 0.03,
-      "assigned_s": 31.087,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "d9c3accf",
-      "first_offer_s": 0.029,
-      "assigned_s": 0.611,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "83e80de6",
-      "first_offer_s": 0.059,
-      "assigned_s": 0.278,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "8e9af429",
-      "first_offer_s": 0.025,
-      "assigned_s": 0.119,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "4aa166e1",
-      "first_offer_s": 0.036,
-      "assigned_s": 0.544,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "94e135ba",
-      "first_offer_s": 0.039,
-      "assigned_s": 0.373,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "0a16e1d9",
-      "first_offer_s": 0.054,
-      "assigned_s": 0.196,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "58eb41b8",
-      "first_offer_s": 0.032,
-      "assigned_s": 30.58,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "00679aa1",
-      "first_offer_s": 0.066,
-      "assigned_s": 0.292,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "4d28d2d8",
-      "first_offer_s": 0.033,
-      "assigned_s": 0.124,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "18b725d4",
-      "first_offer_s": 0.058,
-      "assigned_s": 0.753,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "bcaa2bf1",
-      "first_offer_s": 0.031,
-      "assigned_s": 0.728,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "0fe73d3b",
-      "first_offer_s": 0.032,
-      "assigned_s": 30.985,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "6bf9c13e",
-      "first_offer_s": 0.022,
-      "assigned_s": 0.331,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "a9fa1ef0",
-      "first_offer_s": 0.026,
-      "assigned_s": 0.398,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "67a111e3",
-      "first_offer_s": 0.031,
-      "assigned_s": 0.499,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "ac9b764b",
-      "first_offer_s": 0.048,
-      "assigned_s": 0.25,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "ff2bfdb4",
-      "first_offer_s": 0.035,
-      "assigned_s": 30.669,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "1c8f3897",
-      "first_offer_s": 0.028,
-      "assigned_s": 0.206,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "58538d8d",
-      "first_offer_s": 0.037,
-      "assigned_s": 30.348,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "c72a698e",
+      "order": "aeb12c22",
       "first_offer_s": 0.043,
-      "assigned_s": 30.831,
+      "assigned_s": 30.941,
       "offers": 2,
       "searches_until_first_offer": 1,
-      "batched": true,
+      "batched": false,
       "surge": "normal"
     },
     {
-      "order": "5ef763bf",
-      "first_offer_s": 0.025,
-      "assigned_s": 0.565,
+      "order": "5e67853c",
+      "first_offer_s": 0.078,
+      "assigned_s": 0.22,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "366131a4",
-      "first_offer_s": 0.042,
-      "assigned_s": 0.874,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "47083fad",
-      "first_offer_s": 0.036,
-      "assigned_s": 0.198,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "00848ff1",
-      "first_offer_s": 0.046,
-      "assigned_s": 0.519,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "4730adeb",
-      "first_offer_s": 0.04,
-      "assigned_s": 0.235,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "17b15e2f",
-      "first_offer_s": 0.031,
-      "assigned_s": 0.674,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "df0b96ec",
-      "first_offer_s": 0.034,
-      "assigned_s": 0.817,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "b6a01fc6",
-      "first_offer_s": 0.044,
-      "assigned_s": 0.814,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "543cd85b",
-      "first_offer_s": 0.059,
-      "assigned_s": 0.279,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "39840a17",
-      "first_offer_s": 0.1,
-      "assigned_s": 0.721,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "319df2a6",
-      "first_offer_s": 0.077,
-      "assigned_s": 0.277,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "47aa34aa",
-      "first_offer_s": 0.039,
-      "assigned_s": 0.937,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "0da49a5d",
-      "first_offer_s": 0.034,
-      "assigned_s": 61.034,
-      "offers": 3,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "826112ac",
-      "first_offer_s": 0.033,
-      "assigned_s": 0.378,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "21e64f7a",
-      "first_offer_s": 0.029,
-      "assigned_s": 0.649,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "71df9bd7",
+      "order": "104b1d73",
       "first_offer_s": 0.03,
-      "assigned_s": 30.668,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "1f1b1a0e",
-      "first_offer_s": 0.027,
-      "assigned_s": 30.963,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "e626ad6b",
-      "first_offer_s": 0.042,
-      "assigned_s": 0.498,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "e4b9abcc",
-      "first_offer_s": 0.037,
-      "assigned_s": 0.601,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "ce97b01c",
-      "first_offer_s": 0.03,
-      "assigned_s": 0.337,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "8384428d",
-      "first_offer_s": 0.027,
-      "assigned_s": 0.224,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "1bd57be5",
-      "first_offer_s": 0.021,
-      "assigned_s": 0.727,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "b82f8282",
-      "first_offer_s": 0.062,
-      "assigned_s": 0.266,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "d1a4be21",
-      "first_offer_s": 0.04,
-      "assigned_s": 0.622,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "77ed1284",
-      "first_offer_s": 0.039,
-      "assigned_s": 0.227,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "e56c7d73",
-      "first_offer_s": 0.044,
-      "assigned_s": 0.115,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "7095f471",
-      "first_offer_s": 0.039,
-      "assigned_s": 60.837,
-      "offers": 3,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "9aaf0c0b",
-      "first_offer_s": 0.054,
-      "assigned_s": 0.374,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "781f5fd9",
-      "first_offer_s": 0.11,
-      "assigned_s": 0.992,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "cb1c614a",
-      "first_offer_s": 0.044,
-      "assigned_s": 0.539,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "b3e69194",
-      "first_offer_s": 0.107,
-      "assigned_s": 0.83,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "36e2e5dc",
-      "first_offer_s": 0.034,
-      "assigned_s": 0.896,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "85dd722a",
-      "first_offer_s": 0.048,
-      "assigned_s": 0.111,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "e64dea4f",
-      "first_offer_s": 0.025,
-      "assigned_s": 0.816,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "a9829cfd",
-      "first_offer_s": 0.028,
-      "assigned_s": 0.459,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "df8d3995",
-      "first_offer_s": 0.027,
-      "assigned_s": 0.694,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "afb7bb05",
-      "first_offer_s": 0.025,
-      "assigned_s": 0.467,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "f49c1396",
-      "first_offer_s": 0.044,
-      "assigned_s": 0.09,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "194aa4c1",
-      "first_offer_s": 0.067,
-      "assigned_s": 30.649,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "91a79526",
-      "first_offer_s": 0.023,
-      "assigned_s": 0.633,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "f1bb30b3",
-      "first_offer_s": 0.023,
-      "assigned_s": 0.487,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "2ba56a95",
-      "first_offer_s": 0.034,
-      "assigned_s": 30.812,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "631ea717",
-      "first_offer_s": 0.07,
-      "assigned_s": 0.626,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "29a9bd05",
-      "first_offer_s": 0.029,
-      "assigned_s": 0.504,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "bbe8f22a",
-      "first_offer_s": 0.047,
-      "assigned_s": 0.456,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "1e7a9255",
-      "first_offer_s": 0.056,
-      "assigned_s": 0.76,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "44da78d6",
-      "first_offer_s": 0.025,
-      "assigned_s": 0.873,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "13c396ad",
-      "first_offer_s": 0.029,
-      "assigned_s": 0.107,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "78c1e6c4",
-      "first_offer_s": 0.029,
-      "assigned_s": 0.634,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "0c96b032",
-      "first_offer_s": 0.045,
-      "assigned_s": 0.469,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "aab397de",
-      "first_offer_s": 0.024,
-      "assigned_s": 0.706,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "1df62513",
-      "first_offer_s": 0.034,
-      "assigned_s": 0.208,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "bd9d065f",
-      "first_offer_s": 0.05,
-      "assigned_s": 30.915,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "e44615d7",
-      "first_offer_s": 0.051,
-      "assigned_s": 0.141,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "b55d8d9f",
-      "first_offer_s": 0.048,
-      "assigned_s": 30.336,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "f898ecf8",
-      "first_offer_s": 0.069,
-      "assigned_s": 0.354,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "7423e045",
-      "first_offer_s": 0.023,
-      "assigned_s": 60.739,
-      "offers": 3,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "634ca49b",
-      "first_offer_s": 0.035,
-      "assigned_s": 0.21,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "d0c734b6",
-      "first_offer_s": 0.03,
-      "assigned_s": 0.884,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "f028e73a",
-      "first_offer_s": 0.026,
-      "assigned_s": 0.165,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "31769405",
-      "first_offer_s": 0.028,
-      "assigned_s": 30.523,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "9a6bbd29",
-      "first_offer_s": 0.032,
-      "assigned_s": 0.352,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "18f14a67",
-      "first_offer_s": 0.027,
-      "assigned_s": 0.68,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "12ef801e",
-      "first_offer_s": 0.025,
-      "assigned_s": 0.846,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "9628e88d",
-      "first_offer_s": 0.036,
-      "assigned_s": 0.646,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "10babfe7",
-      "first_offer_s": 0.026,
       "assigned_s": 0.711,
       "offers": 1,
       "searches_until_first_offer": 1,
@@ -1302,827 +345,476 @@
       "surge": "normal"
     },
     {
-      "order": "1b42ce63",
-      "first_offer_s": 0.026,
-      "assigned_s": 0.51,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "2678aae7",
-      "first_offer_s": 0.031,
-      "assigned_s": 30.308,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "f15a49ba",
-      "first_offer_s": 0.04,
-      "assigned_s": 0.345,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "51df0eb2",
-      "first_offer_s": 0.038,
-      "assigned_s": 0.447,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "98c58b22",
-      "first_offer_s": 0.036,
-      "assigned_s": 0.311,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "5111f93a",
-      "first_offer_s": 0.033,
-      "assigned_s": 0.401,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "b420e25e",
-      "first_offer_s": 0.083,
-      "assigned_s": 0.942,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "4c5be904",
-      "first_offer_s": 0.042,
-      "assigned_s": 0.688,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "c9726b0d",
-      "first_offer_s": 0.029,
-      "assigned_s": 92.048,
-      "offers": 4,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "878b8c77",
-      "first_offer_s": 0.033,
-      "assigned_s": 0.852,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "7f82ebc5",
-      "first_offer_s": 0.064,
-      "assigned_s": 0.724,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "ab4bbb20",
+      "order": "0cb18fad",
       "first_offer_s": 0.061,
-      "assigned_s": 0.523,
+      "assigned_s": 61.79,
+      "offers": 3,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "7d4a0854",
+      "first_offer_s": 0.045,
+      "assigned_s": 0.721,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "30efe737",
-      "first_offer_s": 0.059,
-      "assigned_s": 0.737,
+      "order": "7c3fe6ca",
+      "first_offer_s": 0.09,
+      "assigned_s": 0.993,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "504fa8a8",
-      "first_offer_s": 0.164,
-      "assigned_s": 0.4,
+      "order": "6a946b0f",
+      "first_offer_s": 0.077,
+      "assigned_s": 1.156,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "24f87d84",
+      "order": "86bff625",
+      "first_offer_s": 0.102,
+      "assigned_s": 0.628,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "619a2a57",
       "first_offer_s": 0.05,
-      "assigned_s": 0.449,
+      "assigned_s": 0.368,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "c07d5653",
-      "first_offer_s": 0.172,
-      "assigned_s": 36.638,
-      "offers": 3,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "f59e405a",
-      "first_offer_s": 0.067,
-      "assigned_s": 0.779,
+      "order": "b12ab5ea",
+      "first_offer_s": 0.138,
+      "assigned_s": 0.832,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "f5c44fb8",
-      "first_offer_s": 0.058,
-      "assigned_s": 0.217,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "6ed3a41e",
-      "first_offer_s": 0.049,
-      "assigned_s": 0.234,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "f7bb2b28",
-      "first_offer_s": 0.039,
-      "assigned_s": 0.303,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "81288778",
-      "first_offer_s": 0.061,
-      "assigned_s": 0.549,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "2edf3270",
-      "first_offer_s": 0.062,
-      "assigned_s": 30.988,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "023b2c69",
-      "first_offer_s": 0.055,
-      "assigned_s": 0.185,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "235cd9db",
-      "first_offer_s": 0.068,
-      "assigned_s": 0.138,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "a9be6c40",
-      "first_offer_s": 0.069,
-      "assigned_s": 30.586,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "4dad266a",
-      "first_offer_s": 0.037,
-      "assigned_s": 0.646,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "175b8008",
-      "first_offer_s": 0.073,
-      "assigned_s": 0.524,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "eb555847",
-      "first_offer_s": 0.053,
-      "assigned_s": 30.991,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "300c4638",
-      "first_offer_s": 0.105,
-      "assigned_s": 0.569,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "bb2b54f5",
-      "first_offer_s": 0.055,
-      "assigned_s": 0.619,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "6b9c44c2",
-      "first_offer_s": 0.041,
-      "assigned_s": 0.592,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "4efdecac",
-      "first_offer_s": 0.036,
-      "assigned_s": 31.223,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "08c64c99",
-      "first_offer_s": 0.094,
-      "assigned_s": 0.56,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "4e09b31e",
-      "first_offer_s": 0.114,
-      "assigned_s": 0.162,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "0aba35ca",
-      "first_offer_s": 0.043,
-      "assigned_s": 0.124,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "b9e07364",
-      "first_offer_s": 0.041,
-      "assigned_s": 50.703,
-      "offers": 3,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "7d8d605c",
-      "first_offer_s": 0.05,
-      "assigned_s": 61.154,
-      "offers": 3,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "c1772b28",
-      "first_offer_s": 0.048,
-      "assigned_s": 0.304,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "f4d315a0",
-      "first_offer_s": 0.044,
-      "assigned_s": 0.616,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "fe96de06",
-      "first_offer_s": 0.042,
-      "assigned_s": 0.688,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "15c89f61",
-      "first_offer_s": 0.046,
-      "assigned_s": 0.249,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "e4244a72",
-      "first_offer_s": 0.059,
-      "assigned_s": 0.518,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "746915ca",
-      "first_offer_s": 0.042,
-      "assigned_s": 0.556,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "aa7a2146",
-      "first_offer_s": 0.03,
-      "assigned_s": 0.119,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "da1c5255",
-      "first_offer_s": 0.039,
-      "assigned_s": 0.604,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "6ffc4a7d",
-      "first_offer_s": 0.038,
-      "assigned_s": 30.755,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "ddf22231",
-      "first_offer_s": 0.03,
-      "assigned_s": 61.227,
-      "offers": 3,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "4cb31cde",
-      "first_offer_s": 0.051,
+      "order": "d315e5e7",
+      "first_offer_s": 0.084,
       "assigned_s": 0.413,
       "offers": 1,
       "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "fe55c7c9",
+      "first_offer_s": 0.075,
+      "assigned_s": 0.684,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "ee8316e7",
+      "first_offer_s": 0.035,
+      "assigned_s": 0.107,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "f07dc0f5",
+      "first_offer_s": 0.11,
+      "assigned_s": 0.591,
+      "offers": 1,
+      "searches_until_first_offer": 1,
       "batched": true,
       "surge": "normal"
     },
     {
-      "order": "07d5f801",
-      "first_offer_s": 0.032,
-      "assigned_s": 0.811,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "448de1ce",
-      "first_offer_s": 0.044,
-      "assigned_s": 0.273,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "e09112a9",
-      "first_offer_s": 0.062,
-      "assigned_s": 0.793,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "4515f6e8",
-      "first_offer_s": 0.034,
-      "assigned_s": 31.172,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "336f02f6",
-      "first_offer_s": 0.037,
-      "assigned_s": 0.766,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "096eccea",
-      "first_offer_s": 0.034,
-      "assigned_s": 0.733,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "ffc86d23",
+      "order": "9a52bc98",
       "first_offer_s": 0.043,
-      "assigned_s": 31.097,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "bed4f9d9",
-      "first_offer_s": 0.056,
-      "assigned_s": 0.324,
+      "assigned_s": 0.427,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "8b879582",
-      "first_offer_s": 0.05,
-      "assigned_s": 0.328,
+      "order": "98b7636e",
+      "first_offer_s": 0.048,
+      "assigned_s": 0.958,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "154c468a",
-      "first_offer_s": 0.041,
-      "assigned_s": 0.284,
+      "order": "1ac18a09",
+      "first_offer_s": 0.089,
+      "assigned_s": 1.34,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": true,
       "surge": "normal"
     },
     {
-      "order": "4d0ae102",
-      "first_offer_s": 0.086,
-      "assigned_s": 0.946,
+      "order": "66c2101f",
+      "first_offer_s": 0.077,
+      "assigned_s": 0.708,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "3b5b3084",
+      "order": "eecd80e5",
+      "first_offer_s": 0.152,
+      "assigned_s": 0.795,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "ac4b4efe",
+      "first_offer_s": 0.048,
+      "assigned_s": 0.709,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "a44b158b",
+      "first_offer_s": 0.12,
+      "assigned_s": 1.108,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "1e6089d4",
+      "first_offer_s": 0.205,
+      "assigned_s": 1.081,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "fd0e51cf",
+      "first_offer_s": 0.152,
+      "assigned_s": 1.208,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "b251d249",
+      "first_offer_s": 0.06,
+      "assigned_s": 30.896,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "0f99deed",
+      "first_offer_s": 0.062,
+      "assigned_s": 30.857,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "50f4ca23",
+      "first_offer_s": 0.066,
+      "assigned_s": 0.665,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "d93a7cd4",
       "first_offer_s": 0.042,
-      "assigned_s": 0.679,
+      "assigned_s": 0.697,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "ad6215bd",
-      "first_offer_s": 0.095,
-      "assigned_s": 0.574,
+      "order": "071053cf",
+      "first_offer_s": 0.063,
+      "assigned_s": 0.836,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "90677e7d",
+      "first_offer_s": 0.079,
+      "assigned_s": 0.751,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": true,
       "surge": "normal"
     },
     {
-      "order": "e2624c89",
-      "first_offer_s": 0.029,
-      "assigned_s": 0.476,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "0fae9fc7",
-      "first_offer_s": 0.121,
-      "assigned_s": 0.589,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "704f7f57",
-      "first_offer_s": 0.101,
-      "assigned_s": 0.526,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "75c02eba",
-      "first_offer_s": 0.164,
-      "assigned_s": 31.526,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "27fa9af7",
-      "first_offer_s": 0.025,
-      "assigned_s": 21.309,
-      "offers": 3,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "72043b14",
-      "first_offer_s": 0.039,
-      "assigned_s": 0.542,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "937746c4",
-      "first_offer_s": 0.033,
-      "assigned_s": 0.715,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "97648206",
-      "first_offer_s": 0.049,
-      "assigned_s": 0.6,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "155578c2",
-      "first_offer_s": 0.054,
-      "assigned_s": 0.456,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "4d899cf5",
-      "first_offer_s": 0.044,
-      "assigned_s": 0.528,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "1a3d39ad",
-      "first_offer_s": 0.054,
-      "assigned_s": 0.206,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "cb6900b5",
-      "first_offer_s": 0.028,
-      "assigned_s": 0.079,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "9c4bb65d",
-      "first_offer_s": 0.039,
-      "assigned_s": 0.254,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "61972dbf",
-      "first_offer_s": 0.073,
-      "assigned_s": 31.206,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "848f5688",
-      "first_offer_s": 0.08,
-      "assigned_s": 0.662,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "4cc949b4",
-      "first_offer_s": 0.026,
-      "assigned_s": 31.061,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "a46cb920",
-      "first_offer_s": 0.033,
-      "assigned_s": 0.662,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "51ad5c10",
-      "first_offer_s": 0.039,
-      "assigned_s": 0.199,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "0d326d04",
-      "first_offer_s": 0.044,
-      "assigned_s": 0.903,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "41d775d1",
-      "first_offer_s": 0.058,
-      "assigned_s": 31.029,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "95ca947a",
-      "first_offer_s": 0.049,
-      "assigned_s": 0.679,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "6e79aefe",
-      "first_offer_s": 0.03,
-      "assigned_s": 0.78,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "19fe62ed",
-      "first_offer_s": 0.039,
+      "order": "49e3a281",
+      "first_offer_s": 0.032,
       "assigned_s": 0.222,
       "offers": 1,
       "searches_until_first_offer": 1,
-      "batched": true,
+      "batched": false,
       "surge": "normal"
     },
     {
-      "order": "68cdcb37",
-      "first_offer_s": 0.026,
-      "assigned_s": 0.622,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "96ae400c",
-      "first_offer_s": 0.076,
-      "assigned_s": 0.106,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "7a068c4f",
-      "first_offer_s": 0.04,
-      "assigned_s": 0.092,
+      "order": "c1b6181c",
+      "first_offer_s": 0.034,
+      "assigned_s": 1.034,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "2c9e65ec",
-      "first_offer_s": 0.031,
-      "assigned_s": 0.05,
+      "order": "a6781e0f",
+      "first_offer_s": 0.086,
+      "assigned_s": 0.751,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "6c7d0a1d",
+      "order": "37e16289",
+      "first_offer_s": 0.034,
+      "assigned_s": 0.499,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "37e010e0",
       "first_offer_s": 0.028,
-      "assigned_s": 0.631,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "e5d6a049",
-      "first_offer_s": 0.065,
-      "assigned_s": 0.168,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "65dbed6d",
-      "first_offer_s": 0.027,
-      "assigned_s": 0.506,
+      "assigned_s": 0.87,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "b093c879",
-      "first_offer_s": 0.021,
+      "order": "feb414dc",
+      "first_offer_s": 0.076,
+      "assigned_s": 31.04,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "ac98f16f",
+      "first_offer_s": 0.106,
+      "assigned_s": 0.635,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "64093e79",
+      "first_offer_s": 0.057,
+      "assigned_s": 0.448,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "38c5cc7b",
+      "first_offer_s": 0.052,
+      "assigned_s": 30.514,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "bb932174",
+      "first_offer_s": 0.026,
+      "assigned_s": 0.41,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "bd4e8377",
+      "first_offer_s": 0.025,
+      "assigned_s": 30.751,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "2d7cc213",
+      "first_offer_s": 0.033,
+      "assigned_s": 0.712,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "c1571c00",
+      "first_offer_s": 0.026,
+      "assigned_s": 0.597,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "bb60b2d4",
+      "first_offer_s": 0.04,
+      "assigned_s": 0.755,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "61c20e8c",
+      "first_offer_s": 0.043,
+      "assigned_s": 0.45,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "d99ceded",
+      "first_offer_s": 0.082,
+      "assigned_s": 0.458,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "e6b048f8",
+      "first_offer_s": 0.114,
+      "assigned_s": 0.451,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "de800166",
+      "first_offer_s": 0.065,
+      "assigned_s": 0.906,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "98313a6d",
+      "first_offer_s": 0.112,
+      "assigned_s": 0.482,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "6912c9b4",
+      "first_offer_s": 0.054,
+      "assigned_s": 0.478,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "7247954c",
+      "first_offer_s": 0.049,
+      "assigned_s": 0.802,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "1677daa0",
+      "first_offer_s": 0.126,
+      "assigned_s": 0.413,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "6cbb2122",
+      "first_offer_s": 0.066,
+      "assigned_s": 0.87,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "34bffd0c",
+      "first_offer_s": 0.086,
+      "assigned_s": 0.258,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "f5dfb320",
+      "first_offer_s": 0.082,
+      "assigned_s": 0.731,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "63839da2",
+      "first_offer_s": 0.059,
+      "assigned_s": 0.187,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "0e638f37",
+      "first_offer_s": 0.08,
       "assigned_s": 0.23,
       "offers": 1,
       "searches_until_first_offer": 1,
@@ -2130,223 +822,646 @@
       "surge": "normal"
     },
     {
-      "order": "bb38962a",
-      "first_offer_s": 0.052,
-      "assigned_s": 30.906,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "998f42cd",
-      "first_offer_s": 0.023,
-      "assigned_s": 0.185,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "a0eca697",
-      "first_offer_s": 0.022,
-      "assigned_s": 30.723,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "f13cbc46",
-      "first_offer_s": 0.11,
-      "assigned_s": 0.939,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "5460c15f",
+      "order": "1a05e0c8",
       "first_offer_s": 0.087,
-      "assigned_s": 0.592,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "5e493489",
-      "first_offer_s": 0.051,
-      "assigned_s": 0.397,
+      "assigned_s": 0.596,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "251605da",
-      "first_offer_s": 0.032,
-      "assigned_s": 61.281,
+      "order": "8d0aa4d9",
+      "first_offer_s": 0.058,
+      "assigned_s": 0.521,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "7a0ef4fa",
+      "first_offer_s": 0.04,
+      "assigned_s": 0.274,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "3e8dca44",
+      "first_offer_s": 0.083,
+      "assigned_s": 0.603,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "2c8a85c6",
+      "first_offer_s": 0.108,
+      "assigned_s": 0.587,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "d25344ab",
+      "first_offer_s": 0.024,
+      "assigned_s": 0.071,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "7c57a1e5",
+      "first_offer_s": 0.023,
+      "assigned_s": 0.539,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "45f30628",
+      "first_offer_s": 0.028,
+      "assigned_s": 0.863,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "1ab7dfe6",
+      "first_offer_s": 0.056,
+      "assigned_s": 60.91,
       "offers": 3,
       "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "af3d1393",
+      "first_offer_s": 0.061,
+      "assigned_s": 0.229,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "ba9c7df4",
+      "first_offer_s": 0.049,
+      "assigned_s": 30.641,
+      "offers": 2,
+      "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "1a4dd283",
-      "first_offer_s": 0.024,
-      "assigned_s": 0.532,
+      "order": "1edceb65",
+      "first_offer_s": 0.07,
+      "assigned_s": 0.879,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": true,
       "surge": "normal"
     },
     {
-      "order": "35804394",
-      "first_offer_s": 0.025,
-      "assigned_s": 0.773,
+      "order": "86584dcf",
+      "first_offer_s": 0.03,
+      "assigned_s": 31.156,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "06c24193",
+      "first_offer_s": 0.146,
+      "assigned_s": 0.366,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": true,
       "surge": "normal"
     },
     {
-      "order": "944be0e5",
-      "first_offer_s": 0.051,
+      "order": "c3c33a1e",
+      "first_offer_s": 0.101,
+      "assigned_s": 0.441,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "c73c9f45",
+      "first_offer_s": 0.095,
+      "assigned_s": 0.473,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "8572fbc4",
+      "first_offer_s": 0.182,
+      "assigned_s": 0.445,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "192d6dd6",
+      "first_offer_s": 0.031,
+      "assigned_s": 0.626,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "c7ef84e0",
+      "first_offer_s": 0.058,
+      "assigned_s": 0.102,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "591065a7",
+      "first_offer_s": 0.033,
+      "assigned_s": 30.835,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "0ca48f3f",
+      "first_offer_s": 0.041,
+      "assigned_s": 0.815,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "232e5b87",
+      "first_offer_s": 0.066,
+      "assigned_s": 0.163,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "d45d11e2",
+      "first_offer_s": 0.048,
+      "assigned_s": 0.642,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "acd58897",
+      "first_offer_s": 0.045,
+      "assigned_s": 0.524,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "f556905d",
+      "first_offer_s": 0.097,
+      "assigned_s": 0.26,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "ec68209c",
+      "first_offer_s": 0.056,
+      "assigned_s": 0.343,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "0431d34d",
+      "first_offer_s": 0.023,
+      "assigned_s": 0.112,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "b4c720af",
+      "first_offer_s": 0.055,
+      "assigned_s": 0.797,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "96df470e",
+      "first_offer_s": 0.091,
+      "assigned_s": 0.348,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "b49bb5c8",
+      "first_offer_s": 0.059,
+      "assigned_s": 30.568,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "ecb86b61",
+      "first_offer_s": 0.034,
+      "assigned_s": 0.422,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "c456782f",
+      "first_offer_s": 0.088,
+      "assigned_s": 0.198,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "4d6e0c17",
+      "first_offer_s": 0.044,
       "assigned_s": 0.139,
       "offers": 1,
       "searches_until_first_offer": 1,
-      "batched": false,
+      "batched": true,
       "surge": "normal"
     },
     {
-      "order": "977f2432",
-      "first_offer_s": 0.029,
-      "assigned_s": 31.119,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "625404ae",
-      "first_offer_s": 0.023,
-      "assigned_s": 0.356,
+      "order": "4c6eb826",
+      "first_offer_s": 0.05,
+      "assigned_s": 0.868,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "447fcca6",
+      "order": "d5f69bdf",
+      "first_offer_s": 0.07,
+      "assigned_s": 0.804,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "a6f3ef99",
+      "first_offer_s": 0.044,
+      "assigned_s": 0.785,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "5ecb044e",
+      "first_offer_s": 0.061,
+      "assigned_s": 0.449,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "af71bb5d",
+      "first_offer_s": 0.063,
+      "assigned_s": 30.672,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "3ace90b5",
+      "first_offer_s": 0.055,
+      "assigned_s": 0.254,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "7363abf3",
+      "first_offer_s": 0.03,
+      "assigned_s": 0.543,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "ba9e3642",
+      "first_offer_s": 0.057,
+      "assigned_s": 30.741,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "f229f1d2",
+      "first_offer_s": 0.052,
+      "assigned_s": 0.81,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "c29bcfa8",
+      "first_offer_s": 0.172,
+      "assigned_s": 0.551,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "cd458868",
+      "first_offer_s": 0.067,
+      "assigned_s": 0.181,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "4d6008e6",
+      "first_offer_s": 0.09,
+      "assigned_s": 0.475,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "c5ad30e2",
+      "first_offer_s": 0.124,
+      "assigned_s": 0.556,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "4d1e8154",
+      "first_offer_s": 0.092,
+      "assigned_s": 1.296,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "68c7f5ff",
+      "first_offer_s": 0.044,
+      "assigned_s": 0.627,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "8f89a059",
+      "first_offer_s": 0.066,
+      "assigned_s": 0.847,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "8ff76601",
+      "first_offer_s": 0.025,
+      "assigned_s": 0.781,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "f329533f",
+      "first_offer_s": 0.129,
+      "assigned_s": 0.536,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "ed3e0424",
+      "first_offer_s": 0.026,
+      "assigned_s": 0.364,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "76d75dcd",
+      "first_offer_s": 0.107,
+      "assigned_s": 0.932,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "82bce3ed",
+      "first_offer_s": 0.063,
+      "assigned_s": 0.119,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "f86f7a05",
+      "first_offer_s": 0.029,
+      "assigned_s": 0.738,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "2847a72e",
+      "first_offer_s": 0.063,
+      "assigned_s": 0.42,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "06582ac7",
+      "first_offer_s": 0.039,
+      "assigned_s": 30.613,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "4cb02c9a",
+      "first_offer_s": 0.063,
+      "assigned_s": 31.178,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "0be60746",
+      "first_offer_s": 0.033,
+      "assigned_s": 0.997,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "689b50d8",
+      "first_offer_s": 0.11,
+      "assigned_s": 31.328,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "48e21767",
       "first_offer_s": 0.045,
-      "assigned_s": 0.467,
+      "assigned_s": 0.777,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "17d2d019",
+      "first_offer_s": 0.025,
+      "assigned_s": 0.305,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": true,
       "surge": "normal"
     },
     {
-      "order": "25dde345",
-      "first_offer_s": 0.05,
-      "assigned_s": 0.89,
+      "order": "167da8cd",
+      "first_offer_s": 0.038,
+      "assigned_s": 0.326,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "a4d97885",
+      "first_offer_s": 0.049,
+      "assigned_s": 0.688,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": true,
       "surge": "normal"
     },
     {
-      "order": "65a431dd",
+      "order": "f43c2dfe",
+      "first_offer_s": 0.146,
+      "assigned_s": 0.728,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "2aa8eb11",
+      "first_offer_s": 0.023,
+      "assigned_s": 0.282,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "07e81223",
+      "first_offer_s": 0.043,
+      "assigned_s": 0.915,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "c3191534",
+      "first_offer_s": 0.141,
+      "assigned_s": 0.7,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "3139d2cb",
+      "first_offer_s": 0.067,
+      "assigned_s": 0.498,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "0fa60cdc",
+      "first_offer_s": 0.104,
+      "assigned_s": 0.792,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "4dc3de50",
       "first_offer_s": 0.029,
-      "assigned_s": 0.505,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "c3d70c37",
-      "first_offer_s": 0.058,
-      "assigned_s": 30.745,
+      "assigned_s": 30.262,
       "offers": 2,
       "searches_until_first_offer": 1,
       "batched": true,
       "surge": "normal"
     },
     {
-      "order": "1ea98dc2",
-      "first_offer_s": 0.032,
-      "assigned_s": 0.852,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "41865c67",
-      "first_offer_s": 0.08,
-      "assigned_s": 0.25,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "012d0e28",
-      "first_offer_s": 0.028,
-      "assigned_s": 0.476,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "9ee7ce83",
-      "first_offer_s": 0.049,
-      "assigned_s": 0.489,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "0805532d",
-      "first_offer_s": 0.138,
-      "assigned_s": 0.393,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "b6d33e57",
-      "first_offer_s": 0.05,
-      "assigned_s": 0.598,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "674e6f29",
-      "first_offer_s": 0.029,
-      "assigned_s": 0.355,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "fb6a6319",
-      "first_offer_s": 0.053,
-      "assigned_s": 0.275,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "0e2ecf22",
+      "order": "9a5d6ebb",
       "first_offer_s": 0.037,
       "assigned_s": 0.58,
       "offers": 1,
@@ -2355,260 +1470,62 @@
       "surge": "normal"
     },
     {
-      "order": "bb42d2cb",
-      "first_offer_s": 0.042,
-      "assigned_s": 0.319,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "7d729e3b",
-      "first_offer_s": 0.051,
-      "assigned_s": 0.852,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "0b75f848",
-      "first_offer_s": 0.061,
-      "assigned_s": 0.781,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "1b5b5da3",
-      "first_offer_s": 0.041,
-      "assigned_s": 0.411,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "7b39b4d9",
-      "first_offer_s": 0.032,
-      "assigned_s": 0.424,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "cb3cab98",
-      "first_offer_s": 0.03,
-      "assigned_s": 0.321,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "4b1df20b",
-      "first_offer_s": 0.026,
-      "assigned_s": 0.371,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "21a6fec8",
-      "first_offer_s": 0.037,
-      "assigned_s": 0.849,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "a58ff49f",
-      "first_offer_s": 0.036,
-      "assigned_s": 0.064,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "61213812",
-      "first_offer_s": 0.056,
-      "assigned_s": 0.698,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "12abc3db",
-      "first_offer_s": 0.023,
-      "assigned_s": 0.433,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "10a00548",
-      "first_offer_s": 0.049,
-      "assigned_s": 0.463,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "e950590e",
-      "first_offer_s": 0.055,
-      "assigned_s": 0.355,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "0aabbbe8",
-      "first_offer_s": 0.039,
-      "assigned_s": 0.476,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "7d271046",
-      "first_offer_s": 0.051,
-      "assigned_s": 0.801,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "6dc00c4a",
-      "first_offer_s": 0.03,
-      "assigned_s": 0.769,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "f1cd42a0",
-      "first_offer_s": 0.029,
-      "assigned_s": 0.749,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "2801660c",
-      "first_offer_s": 0.033,
-      "assigned_s": 0.744,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "4c6b0405",
-      "first_offer_s": 0.034,
-      "assigned_s": 30.576,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "15c168b5",
-      "first_offer_s": 0.04,
+      "order": "7a486696",
+      "first_offer_s": 0.069,
       "assigned_s": 0.842,
       "offers": 1,
       "searches_until_first_offer": 1,
-      "batched": true,
+      "batched": false,
       "surge": "normal"
     },
     {
-      "order": "2fd5d1ae",
-      "first_offer_s": 0.094,
-      "assigned_s": 0.651,
+      "order": "23b3e897",
+      "first_offer_s": 0.039,
+      "assigned_s": 0.977,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "9ed0a06d",
-      "first_offer_s": 0.028,
-      "assigned_s": 0.567,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "c3f7ee65",
-      "first_offer_s": 0.104,
-      "assigned_s": 61.116,
-      "offers": 3,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "bb68092d",
-      "first_offer_s": 0.049,
-      "assigned_s": 0.552,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "56ded202",
-      "first_offer_s": 0.099,
-      "assigned_s": 0.298,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "d6fec2f0",
-      "first_offer_s": 0.032,
-      "assigned_s": 0.381,
+      "order": "fb1ccc27",
+      "first_offer_s": 0.096,
+      "assigned_s": 1.008,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "8bdcc9d8",
-      "first_offer_s": 0.026,
-      "assigned_s": 0.371,
+      "order": "653b4671",
+      "first_offer_s": 0.035,
+      "assigned_s": 0.472,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": true,
       "surge": "normal"
     },
     {
-      "order": "ec92e208",
-      "first_offer_s": 0.032,
-      "assigned_s": 0.775,
+      "order": "2c10851e",
+      "first_offer_s": 0.091,
+      "assigned_s": 0.912,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "4559aae4",
-      "first_offer_s": 0.089,
+      "order": "b2ff1cd5",
+      "first_offer_s": 0.048,
+      "assigned_s": 0.993,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "5c927c38",
+      "first_offer_s": 0.052,
       "assigned_s": 0.502,
       "offers": 1,
       "searches_until_first_offer": 1,
@@ -2616,323 +1533,1250 @@
       "surge": "normal"
     },
     {
-      "order": "27faa1b1",
-      "first_offer_s": 0.032,
-      "assigned_s": 0.731,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "dd4fb9d5",
-      "first_offer_s": 0.087,
-      "assigned_s": 0.367,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "03b50d4d",
-      "first_offer_s": 0.068,
-      "assigned_s": 0.89,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "1c4e3326",
-      "first_offer_s": 0.031,
-      "assigned_s": 0.797,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "da209ce2",
-      "first_offer_s": 0.027,
-      "assigned_s": 0.422,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "dea81dda",
-      "first_offer_s": 0.041,
-      "assigned_s": 0.304,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "8ec8bc7e",
-      "first_offer_s": 0.128,
-      "assigned_s": 0.934,
-      "offers": 1,
-      "searches_until_first_offer": 2,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "508d1236",
-      "first_offer_s": 0.028,
-      "assigned_s": 0.624,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "a855ca39",
-      "first_offer_s": 0.064,
-      "assigned_s": 30.812,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "4116c75c",
-      "first_offer_s": 0.039,
-      "assigned_s": 0.446,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "a735fa7d",
-      "first_offer_s": 0.035,
-      "assigned_s": 0.761,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "33091d81",
-      "first_offer_s": 0.028,
-      "assigned_s": 0.642,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "695d6a92",
-      "first_offer_s": 0.026,
-      "assigned_s": 0.179,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "539518d5",
-      "first_offer_s": 0.025,
-      "assigned_s": 0.878,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "c1336693",
-      "first_offer_s": 0.064,
-      "assigned_s": 0.519,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "38855b13",
-      "first_offer_s": 0.024,
-      "assigned_s": 0.801,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "e490f016",
-      "first_offer_s": 0.073,
-      "assigned_s": 0.874,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "2d48e03f",
-      "first_offer_s": 0.029,
-      "assigned_s": 31.008,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "221712a8",
-      "first_offer_s": 0.025,
-      "assigned_s": 0.633,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "03856b1d",
-      "first_offer_s": 0.046,
-      "assigned_s": 0.743,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "5ef0bd66",
-      "first_offer_s": 0.039,
-      "assigned_s": 30.751,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "c5580035",
+      "order": "46bc672c",
       "first_offer_s": 0.042,
-      "assigned_s": 0.458,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "1140fe96",
-      "first_offer_s": 0.024,
-      "assigned_s": 0.772,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "f4b1f24a",
-      "first_offer_s": 0.034,
-      "assigned_s": 0.274,
-      "offers": 1,
+      "assigned_s": 29.535,
+      "offers": 2,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "2d3de943",
-      "first_offer_s": 0.031,
-      "assigned_s": 0.399,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "34c5e8c9",
-      "first_offer_s": 0.047,
-      "assigned_s": 0.164,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "9af9ecbb",
-      "first_offer_s": 0.079,
-      "assigned_s": 0.692,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "9dce1db1",
-      "first_offer_s": 0.05,
-      "assigned_s": 0.674,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "cdce886d",
-      "first_offer_s": 0.029,
-      "assigned_s": 0.423,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "4e32dbf3",
-      "first_offer_s": 0.052,
-      "assigned_s": 0.728,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "1ef36513",
-      "first_offer_s": 0.023,
-      "assigned_s": 0.769,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "446209f5",
-      "first_offer_s": 0.028,
-      "assigned_s": 0.216,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "37c91307",
-      "first_offer_s": 0.163,
-      "assigned_s": 0.65,
-      "offers": 1,
-      "searches_until_first_offer": 2,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "e4d82fad",
-      "first_offer_s": 0.036,
-      "assigned_s": 0.599,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": true,
-      "surge": "normal"
-    },
-    {
-      "order": "f14b932c",
-      "first_offer_s": 0.024,
+      "order": "b23f538b",
+      "first_offer_s": 0.044,
       "assigned_s": 0.602,
       "offers": 1,
       "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "ae923af2",
+      "first_offer_s": 0.06,
+      "assigned_s": 0.715,
+      "offers": 1,
+      "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "86e7541e",
+      "order": "56450638",
+      "first_offer_s": 0.039,
+      "assigned_s": 0.096,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "1775139a",
+      "first_offer_s": 0.048,
+      "assigned_s": 0.581,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "f3a7dd9a",
+      "first_offer_s": 0.105,
+      "assigned_s": 0.19,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "f603dd32",
+      "first_offer_s": 0.052,
+      "assigned_s": 0.391,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "8b42d15a",
+      "first_offer_s": 0.053,
+      "assigned_s": 0.893,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "a0e822a6",
+      "first_offer_s": 0.024,
+      "assigned_s": 0.201,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "47ea9862",
+      "first_offer_s": 0.077,
+      "assigned_s": 1.032,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "9903a2a2",
+      "first_offer_s": 0.124,
+      "assigned_s": 0.846,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "6bbcea06",
+      "first_offer_s": 0.027,
+      "assigned_s": 0.376,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "2177a586",
+      "first_offer_s": 0.033,
+      "assigned_s": 0.975,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "5db403ce",
+      "first_offer_s": 0.141,
+      "assigned_s": 0.958,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "8c5a911e",
+      "first_offer_s": 0.057,
+      "assigned_s": 1.059,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "cce0a33b",
+      "first_offer_s": 0.034,
+      "assigned_s": 0.273,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "26988912",
+      "first_offer_s": 0.061,
+      "assigned_s": 0.53,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "cafa6c80",
+      "first_offer_s": 0.082,
+      "assigned_s": 0.86,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "2962e690",
+      "first_offer_s": 0.074,
+      "assigned_s": 0.25,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "aa11c962",
+      "first_offer_s": 0.029,
+      "assigned_s": 0.267,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "a9edbdb8",
+      "first_offer_s": 0.044,
+      "assigned_s": 0.201,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "d3cfde43",
+      "first_offer_s": 0.08,
+      "assigned_s": 0.61,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "48b1e1fc",
+      "first_offer_s": 0.046,
+      "assigned_s": 0.103,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "9ca6a141",
+      "first_offer_s": 0.055,
+      "assigned_s": 0.718,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "d11a2085",
+      "first_offer_s": 0.06,
+      "assigned_s": 0.59,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "29dceadf",
+      "first_offer_s": 0.029,
+      "assigned_s": 0.284,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "0527de6d",
+      "first_offer_s": 0.044,
+      "assigned_s": 0.559,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "212e52f5",
+      "first_offer_s": 0.075,
+      "assigned_s": 0.869,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "9e97f1fa",
+      "first_offer_s": 0.039,
+      "assigned_s": 0.394,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "fe255b6d",
+      "first_offer_s": 0.036,
+      "assigned_s": 0.129,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "7621152c",
+      "first_offer_s": 0.035,
+      "assigned_s": 0.647,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "1bf24056",
+      "first_offer_s": 0.061,
+      "assigned_s": 0.419,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "4f8d279b",
+      "first_offer_s": 0.124,
+      "assigned_s": 0.998,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "045f9629",
+      "first_offer_s": 0.037,
+      "assigned_s": 0.136,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "1ce64537",
+      "first_offer_s": 0.174,
+      "assigned_s": 30.54,
+      "offers": 2,
+      "searches_until_first_offer": 2,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "e533e79f",
       "first_offer_s": 0.04,
+      "assigned_s": 0.801,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "c5b7e121",
+      "first_offer_s": 0.139,
+      "assigned_s": 0.865,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "798fca93",
+      "first_offer_s": 0.098,
+      "assigned_s": 0.852,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "74847668",
+      "first_offer_s": 0.097,
+      "assigned_s": 0.488,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "823f5da9",
+      "first_offer_s": 0.075,
+      "assigned_s": 0.355,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "dee8c1ff",
+      "first_offer_s": 0.081,
+      "assigned_s": 0.731,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "0ce6cc75",
+      "first_offer_s": 0.06,
+      "assigned_s": 30.959,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "195ef858",
+      "first_offer_s": 0.078,
+      "assigned_s": 30.636,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "760b0955",
+      "first_offer_s": 0.065,
+      "assigned_s": 0.316,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "7b81e6ac",
+      "first_offer_s": 0.053,
+      "assigned_s": 0.625,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "622aea9e",
+      "first_offer_s": 0.102,
+      "assigned_s": 0.347,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "566602d4",
+      "first_offer_s": 0.113,
+      "assigned_s": 0.222,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "7c35080c",
+      "first_offer_s": 0.103,
+      "assigned_s": 30.956,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "22c7de10",
+      "first_offer_s": 0.123,
+      "assigned_s": 31.466,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "286b83e5",
+      "first_offer_s": 0.079,
+      "assigned_s": 0.429,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "4465cd39",
+      "first_offer_s": 0.126,
+      "assigned_s": 0.183,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "5ec196fa",
+      "first_offer_s": 0.026,
+      "assigned_s": 31.004,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "c15d72a8",
+      "first_offer_s": 0.024,
+      "assigned_s": 0.298,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "5f39523d",
+      "first_offer_s": 0.124,
+      "assigned_s": 30.866,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "ae6267e1",
+      "first_offer_s": 0.044,
+      "assigned_s": 61.089,
+      "offers": 3,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "b4225d28",
+      "first_offer_s": 0.055,
+      "assigned_s": 30.866,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "492a54b1",
+      "first_offer_s": 0.09,
+      "assigned_s": 0.916,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "c3b7c07c",
+      "first_offer_s": 0.03,
+      "assigned_s": 0.816,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "d13afb59",
+      "first_offer_s": 0.051,
+      "assigned_s": 31.268,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "96e9f26e",
+      "first_offer_s": 0.069,
+      "assigned_s": 0.703,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "f92dd671",
+      "first_offer_s": 0.069,
+      "assigned_s": 0.973,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "fa50edb6",
+      "first_offer_s": 0.023,
+      "assigned_s": 31.378,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "a9e62ee4",
+      "first_offer_s": 0.021,
+      "assigned_s": 0.444,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "a7f30fd0",
+      "first_offer_s": 0.025,
+      "assigned_s": 0.435,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "e27e6d41",
+      "first_offer_s": 0.164,
+      "assigned_s": 0.302,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "62b8cb83",
+      "first_offer_s": 0.052,
+      "assigned_s": 0.271,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "6394fddd",
+      "first_offer_s": 0.037,
+      "assigned_s": 0.693,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "642b85de",
+      "first_offer_s": 0.072,
+      "assigned_s": 0.377,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "ed560e6f",
+      "first_offer_s": 0.185,
+      "assigned_s": 0.355,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "41198c5a",
+      "first_offer_s": 0.071,
+      "assigned_s": null,
+      "offers": 5,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "6771b49c",
+      "first_offer_s": 0.059,
+      "assigned_s": 0.616,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "7c46800e",
+      "first_offer_s": 0.047,
+      "assigned_s": 0.284,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "485c0ebf",
+      "first_offer_s": 0.072,
+      "assigned_s": 1.04,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "90b04c63",
+      "first_offer_s": 0.045,
+      "assigned_s": 31.005,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "2ed9b38e",
+      "first_offer_s": 0.054,
+      "assigned_s": 61.649,
+      "offers": 3,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "ef4a42e2",
+      "first_offer_s": 0.066,
+      "assigned_s": 0.511,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "be761c56",
+      "first_offer_s": 0.049,
+      "assigned_s": 0.758,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "68781c8b",
+      "first_offer_s": 0.031,
+      "assigned_s": 30.865,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "ed789df2",
+      "first_offer_s": 0.072,
+      "assigned_s": 0.937,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "c0d0923d",
+      "first_offer_s": 0.056,
+      "assigned_s": 0.443,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "b0ef489e",
+      "first_offer_s": 0.031,
+      "assigned_s": 61.35,
+      "offers": 3,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "7d9fbd6b",
+      "first_offer_s": 0.049,
+      "assigned_s": 0.445,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "7c60d96b",
+      "first_offer_s": 0.031,
+      "assigned_s": 0.144,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "6c499e6a",
+      "first_offer_s": 0.023,
+      "assigned_s": 0.274,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "8ab81136",
+      "first_offer_s": 0.03,
+      "assigned_s": 0.354,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "2f06e224",
+      "first_offer_s": 0.077,
+      "assigned_s": 0.299,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "70045fa7",
+      "first_offer_s": 0.024,
+      "assigned_s": 0.385,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "7ab7c3b6",
+      "first_offer_s": 0.046,
+      "assigned_s": 0.124,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "b290ac2e",
+      "first_offer_s": 0.021,
+      "assigned_s": 0.597,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "c6256559",
+      "first_offer_s": 0.022,
+      "assigned_s": 0.337,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "5129baa7",
+      "first_offer_s": 0.029,
+      "assigned_s": 0.595,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "63c81c68",
+      "first_offer_s": 0.035,
+      "assigned_s": 30.995,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "8a2e5680",
+      "first_offer_s": 0.022,
+      "assigned_s": 0.717,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "ea97cead",
+      "first_offer_s": 0.049,
+      "assigned_s": 0.522,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "ba07d866",
+      "first_offer_s": 0.043,
+      "assigned_s": 0.285,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "3a882618",
+      "first_offer_s": 0.073,
+      "assigned_s": 0.218,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "f45e792e",
+      "first_offer_s": 0.049,
+      "assigned_s": 31.1,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "c68bc206",
+      "first_offer_s": 0.043,
+      "assigned_s": 0.506,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "6adce476",
+      "first_offer_s": 0.084,
+      "assigned_s": 31.327,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "8674b6e0",
+      "first_offer_s": 0.05,
+      "assigned_s": 0.944,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "f64e2296",
+      "first_offer_s": 0.029,
+      "assigned_s": 0.773,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "7a64e52c",
+      "first_offer_s": 0.028,
+      "assigned_s": 0.564,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "79a43a8f",
+      "first_offer_s": 0.033,
+      "assigned_s": 30.697,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "8482199f",
+      "first_offer_s": 0.045,
+      "assigned_s": 0.315,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "1ec5ce0c",
+      "first_offer_s": 0.023,
+      "assigned_s": 0.79,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "0163ec2d",
+      "first_offer_s": 0.022,
+      "assigned_s": 0.226,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "d85fb895",
+      "first_offer_s": 0.061,
+      "assigned_s": 0.521,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "51f1ccda",
+      "first_offer_s": 0.03,
+      "assigned_s": 0.133,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "beecfa94",
+      "first_offer_s": 0.064,
+      "assigned_s": 0.772,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "bcd86ce0",
+      "first_offer_s": 0.054,
+      "assigned_s": 0.844,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "b548905e",
+      "first_offer_s": 0.023,
+      "assigned_s": 0.245,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "4c00d235",
+      "first_offer_s": 0.051,
+      "assigned_s": 0.649,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "bf1d3c94",
+      "first_offer_s": 0.03,
+      "assigned_s": 0.42,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "029af71f",
+      "first_offer_s": 0.057,
+      "assigned_s": 0.207,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "5b25409e",
+      "first_offer_s": 0.066,
+      "assigned_s": 30.741,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "e560d5d3",
+      "first_offer_s": 0.125,
+      "assigned_s": 0.472,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "96f4769a",
+      "first_offer_s": 0.077,
+      "assigned_s": 31.173,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "80862c93",
+      "first_offer_s": 0.255,
+      "assigned_s": 1.306,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "4f3140d0",
+      "first_offer_s": 0.141,
+      "assigned_s": 0.655,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "7830ef85",
+      "first_offer_s": 0.032,
+      "assigned_s": 0.955,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "a7e8963b",
+      "first_offer_s": 0.096,
+      "assigned_s": 31.144,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "7df91321",
+      "first_offer_s": 0.105,
+      "assigned_s": 31.157,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "61d973ad",
+      "first_offer_s": 0.099,
+      "assigned_s": 0.217,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "06512949",
+      "first_offer_s": 0.041,
+      "assigned_s": 0.804,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "0ce05e46",
+      "first_offer_s": 0.059,
+      "assigned_s": 30.348,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "c6e13b49",
+      "first_offer_s": 0.029,
+      "assigned_s": 0.699,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "16e1d8c8",
+      "first_offer_s": 0.032,
+      "assigned_s": 1.031,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "12f3547f",
+      "first_offer_s": 0.041,
+      "assigned_s": 1.113,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "c0999384",
+      "first_offer_s": 0.096,
+      "assigned_s": 0.151,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "0de6be5e",
+      "first_offer_s": 0.078,
+      "assigned_s": 30.613,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "f415dd11",
+      "first_offer_s": 0.026,
+      "assigned_s": 0.322,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "4324c75d",
+      "first_offer_s": 0.115,
+      "assigned_s": 0.969,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "0495b941",
+      "first_offer_s": 0.026,
+      "assigned_s": 0.347,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "edb3d881",
+      "first_offer_s": 0.051,
+      "assigned_s": 0.773,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "04fd1821",
+      "first_offer_s": 0.05,
+      "assigned_s": 0.742,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "3ad523e0",
+      "first_offer_s": 0.055,
+      "assigned_s": 0.598,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "06c5407b",
+      "first_offer_s": 0.079,
+      "assigned_s": 0.655,
+      "offers": 1,
+      "searches_until_first_offer": 2,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "1a08cf4c",
+      "first_offer_s": 0.045,
+      "assigned_s": 0.784,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "d20bbf7e",
+      "first_offer_s": 0.027,
       "assigned_s": 0.777,
       "offers": 1,
       "searches_until_first_offer": 1,
@@ -2940,46 +2784,217 @@
       "surge": "normal"
     },
     {
-      "order": "c1f5055e",
-      "first_offer_s": 0.029,
-      "assigned_s": 30.604,
-      "offers": 2,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "afc13f42",
-      "first_offer_s": 0.05,
-      "assigned_s": 0.244,
-      "offers": 1,
-      "searches_until_first_offer": 1,
-      "batched": false,
-      "surge": "normal"
-    },
-    {
-      "order": "bed4dece",
-      "first_offer_s": 0.043,
-      "assigned_s": 0.696,
+      "order": "a26e0213",
+      "first_offer_s": 0.092,
+      "assigned_s": 0.416,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": true,
       "surge": "normal"
     },
     {
-      "order": "a182f9ea",
-      "first_offer_s": 0.035,
-      "assigned_s": 0.619,
+      "order": "995f065a",
+      "first_offer_s": 0.099,
+      "assigned_s": 0.409,
       "offers": 1,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"
     },
     {
-      "order": "2bb8a2d5",
-      "first_offer_s": 0.024,
-      "assigned_s": 0.745,
+      "order": "dbde389a",
+      "first_offer_s": 0.096,
+      "assigned_s": 0.223,
       "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "83790b4a",
+      "first_offer_s": 0.062,
+      "assigned_s": 0.231,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "8491faef",
+      "first_offer_s": 0.051,
+      "assigned_s": 0.162,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "52c42de7",
+      "first_offer_s": 0.11,
+      "assigned_s": 0.919,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "58ea692c",
+      "first_offer_s": 0.063,
+      "assigned_s": 0.278,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "a8cd163a",
+      "first_offer_s": 0.084,
+      "assigned_s": 0.733,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "267c404a",
+      "first_offer_s": 0.026,
+      "assigned_s": 0.791,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "6048f69a",
+      "first_offer_s": 0.052,
+      "assigned_s": 0.341,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "6dd04758",
+      "first_offer_s": 0.092,
+      "assigned_s": 0.291,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "cf517957",
+      "first_offer_s": 0.064,
+      "assigned_s": 0.193,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "1f747daa",
+      "first_offer_s": 0.068,
+      "assigned_s": 0.828,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "ded24a7b",
+      "first_offer_s": 0.037,
+      "assigned_s": 0.406,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "fd25151c",
+      "first_offer_s": 0.14,
+      "assigned_s": 0.739,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "7e1a14b2",
+      "first_offer_s": 0.063,
+      "assigned_s": 0.335,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "35532d5e",
+      "first_offer_s": 0.032,
+      "assigned_s": 0.995,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "6753f34b",
+      "first_offer_s": 0.099,
+      "assigned_s": 30.801,
+      "offers": 2,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "c1f84aef",
+      "first_offer_s": 0.071,
+      "assigned_s": 0.102,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "63de0813",
+      "first_offer_s": 0.033,
+      "assigned_s": 0.57,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "908623b7",
+      "first_offer_s": 0.101,
+      "assigned_s": 0.364,
+      "offers": 1,
+      "searches_until_first_offer": 2,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "cb3938cc",
+      "first_offer_s": 0.11,
+      "assigned_s": 0.854,
+      "offers": 1,
+      "searches_until_first_offer": 2,
+      "batched": false,
+      "surge": "normal"
+    },
+    {
+      "order": "92ce4e31",
+      "first_offer_s": 0.068,
+      "assigned_s": 0.366,
+      "offers": 1,
+      "searches_until_first_offer": 1,
+      "batched": true,
+      "surge": "normal"
+    },
+    {
+      "order": "89b84883",
+      "first_offer_s": 0.028,
+      "assigned_s": 60.78,
+      "offers": 3,
       "searches_until_first_offer": 1,
       "batched": false,
       "surge": "normal"

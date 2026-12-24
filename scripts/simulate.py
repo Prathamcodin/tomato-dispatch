@@ -17,6 +17,8 @@ At the end it verifies, from the client side and from the server's own view:
   - no order was left waiting while a rider with a free slot was in range (sampled every second)
   - the run really happened: every order created, paid and made ready, on schedule, with no unexpected error,
     and assigned by the end (--min-assigned, 98%: a few offers may still be open)
+  - every customer who was followed live knows at the end how their order really stands. A stream that breaks off, or closes
+    without a word, is opened again like a browser does it, and has to be back within twenty seconds
 Exit code 1 if anything failed, or if it could not be checked. The server's own view needs an admin login
 (ADMIN_EMAIL, ADMIN_PASSWORD or the options below); --client-only passes without it.
 The report shows the state at the end of --duration apart from the state after the extra time (--drain).
@@ -24,10 +26,13 @@ The report shows the state at the end of --duration apart from the state after t
 --strict forgives nothing. On top of all that:
   - every order was created and paid before the time was up
   - every order without a rider at the end has a reason: somebody is deciding about it, or nobody in reach is free
-  - an order that finds a free rider at once gets its first offer within half a second (95 of 100), or at least within a
-    second (99 of 100), by the server's own clock
-  - every live stream opened, and every customer who was followed saw the rider move and the ETA change
+  - first offers come within half a second (95 of 100), or at least within a second (99 of 100), by the server's own clock:
+    counting the orders that found a free rider at once, and also counting all of them
+  - every live stream opened and none broke off, and every customer who was followed saw the rider move and the ETA change
 
+--expect-interruptions is for runs in which a server is killed on purpose. Streams may break off then, and have to come back.
+And nobody knows whether a request that died with the server was done, so it is sent again, as an app does it: everything in
+this API can be sent twice, and the checks above show whether anything happened twice.
 --listen makes the riders follow their live feed instead of asking for offers again and again.
 """
 
@@ -56,8 +61,13 @@ from app.dispatch.route import plan_route  # noqa: E402
 # The server's rule, for judging whether an order waited for a good reason. (How far a rider may be, it says itself.)
 ASK_AGAIN_AFTER_SECONDS = 60
 LAST_ORDER_SECONDS_BEFORE_THE_END = 3.0  # --strict: a slightly higher rate, and time to create and pay the last one
-FIRST_OFFER_WITHIN = {"p95": 0.5, "p99": 1.0}  # --strict: seconds from READY, for orders for which somebody was free
+FIRST_OFFER_WITHIN = {"p95": 0.5, "p99": 1.0}  # --strict: seconds from READY
 
+# Live streams. The server says something every 15 s at least, so after more than two silent rounds the connection is dead.
+SILENT_SECONDS = 35.0
+RECONNECT_SECONDS = 0.5, 8.0  # the first wait and the longest. Each is twice the one before, minus a random part
+CATCH_UP_SECONDS = 20.0  # by then a broken stream has to be back. The server looks for messages that got lost every 15 s
+RESTART = "the server said that it restarts"
 
 # How a rider may lose an accept: everything else is an error.
 EXPECTED_REFUSALS = {"OFFER_ALREADY_ACCEPTED", "OFFER_EXPIRED", "OFFER_NOT_AVAILABLE", "ORDER_NOT_AVAILABLE", "ORDER_ALREADY_ASSIGNED",
@@ -90,11 +100,17 @@ class Outcome:
     created_in_time: int | None = None  # before the time was up
     paid_in_time: int | None = None
     first_offer: dict | None = None  # p50, p95, p99 and max in seconds from READY, for orders that found somebody at once
+    any_first_offer: dict | None = None  # the same for all orders, also those that had to be looked at again
     unexplained: list = field(default_factory=list)  # orders without a rider at the end, and no reason why
     explained: int = 0
     streams: int = 0  # orders followed live
     streams_opened: int = 0
     streams_without_updates: int = 0  # delivered, but the customer never saw the rider move or an ETA
+    streams_broken: int = 0  # broke off without a word, whether they came back or not
+    streams_may_break: bool = False
+    # and always
+    streams_lost: int = 0  # broke off and did not come back in time
+    streams_wrong: list = field(default_factory=list)  # what the customer saw last is not how the order stands
 
 
 def _strictly(o: Outcome) -> list[str]:
@@ -108,11 +124,14 @@ def _strictly(o: Outcome) -> list[str]:
         found.append(f"{len(o.unexplained)} orders have no rider although somebody was free, first: {o.unexplained[0]}")
     if o.assigned + o.explained + len(o.unexplained) < o.expected:
         found.append(f"{o.expected - o.assigned} orders have no rider at the end, and only {o.explained} of them a known reason")
-    for share, allowed in FIRST_OFFER_WITHIN.items():
-        if o.first_offer is None or o.first_offer[share] > allowed:
-            found.append(f"first offers were too slow: {share} {o.first_offer and o.first_offer[share]} s, allowed {allowed} s")
+    for whose, spread in (("orders that found a rider at once", o.first_offer), ("all orders", o.any_first_offer)):
+        for share, allowed in FIRST_OFFER_WITHIN.items():
+            if spread is None or spread[share] > allowed:
+                found.append(f"first offers were too slow, counting {whose}: {share} {spread and spread[share]} s, allowed {allowed} s")
     if not o.streams or o.streams_opened != o.streams or o.streams_without_updates:
         found.append(f"live tracking: {o.streams_opened} of {o.streams} streams opened, {o.streams_without_updates} never showed a moving rider with an ETA")
+    if o.streams_broken and not o.streams_may_break:
+        found.append(f"live tracking: connections broke off {o.streams_broken} times")
     if o.client_only:
         found.append("--strict needs the server's own view, so it cannot go with --client-only")
     return found
@@ -136,6 +155,10 @@ def problems(o: Outcome, strict: bool = False) -> list[str]:
         found.append(f"placing the orders took {o.placing_seconds:.0f} s instead of {o.duration:.0f} s, so the load was lower than asked for")
     if o.errors:
         found.append(f"unexpected errors: {o.errors}")
+    if o.streams_lost:
+        found.append(f"live tracking: {o.streams_lost} connections broke off and were not back within {CATCH_UP_SECONDS:.0f} s")
+    if o.streams_wrong:
+        found.append(f"live tracking: {len(o.streams_wrong)} customers saw something else than what is true, first: {o.streams_wrong[0]}")
     if o.crashed:
         found.append(f"{len(o.crashed)} simulator tasks crashed, first: {o.crashed[0]}")
     if not o.client_only and (not o.server_invariants or not o.waiting_checks):
@@ -173,6 +196,7 @@ class Stats:
     picked: int = 0
     delivered: int = 0
     errors: Counter = field(default_factory=Counter)
+    sent_again: Counter = field(default_factory=Counter)  # see Sim.call
     ready_at: dict = field(default_factory=dict)
     assigned_after: list = field(default_factory=list)
     winners: dict = field(default_factory=lambda: defaultdict(list))
@@ -187,7 +211,7 @@ class Stats:
     waiting_checks: int = 0
     crashed: list = field(default_factory=list)
     streams: dict = field(default_factory=dict)  # order -> what its customer saw
-    streams_opened_again: int = 0  # after the server said that it restarts
+    interruptions: list = field(default_factory=list)  # of live streams, see Sim.events
 
 
 class Sim:
@@ -200,6 +224,7 @@ class Sim:
         self.stop = asyncio.Event()
         self.rng = random.Random(args.seed)
         self.background: list[asyncio.Task] = []
+        self.following: list[asyncio.Task] = []  # customers with a live stream
 
     async def watch_ourselves(self) -> None:
         """If we are late ourselves, the server is not to blame for what looks late."""
@@ -223,14 +248,25 @@ class Sim:
         return {"Authorization": f"Bearer {actor['token']}"}
 
     async def call(self, method: str, url: str, **kw) -> httpx.Response | None:
-        try:
-            pool = self.pools[hash(url) % len(self.pools)] if self.pools else self.c
-            r = await pool.request(method, url, **kw)
-        except httpx.HTTPError as exc:
-            self.s.errors[f"network:{type(exc).__name__}"] += 1
-            return None
-        if r.status_code >= 500:
-            self.s.errors[f"{r.status_code}:{url.split('/')[2]}"] += 1
+        """One request. With --expect-interruptions, one that dies with its server is sent again until the app has answered."""
+        started, wait = time.monotonic(), RECONNECT_SECONDS[0]
+        while True:
+            r, trouble = None, None
+            try:
+                pool = self.pools[hash(url) % len(self.pools)] if self.pools else self.c
+                r = await pool.request(method, url, **kw)
+                if r.status_code >= 500:
+                    trouble = f"{r.status_code}:{url.split('/')[2]}"
+            except httpx.HTTPError as exc:
+                trouble = f"network:{type(exc).__name__}"
+            from_the_app = r is not None and "X-Request-ID" in r.headers  # if not, a load balancer says that nobody is there
+            if not trouble or from_the_app or not self.a.expect_interruptions or time.monotonic() - started > CATCH_UP_SECONDS:
+                break
+            self.s.sent_again[trouble] += 1
+            await asyncio.sleep(wait * random.uniform(0.5, 1))
+            wait = min(2 * wait, RECONNECT_SECONDS[1])
+        if trouble:
+            self.s.errors[trouble] += 1
         return r
 
     def expect(self, r: httpx.Response | None, what: str, status: int = 200) -> bool:
@@ -283,22 +319,67 @@ class Sim:
             await self.answer(rider, jobs, r.json()["offers"])
 
     async def events(self, path: str, person: dict) -> AsyncIterator[dict]:
-        """A live stream, followed like a browser does: when the server says that it restarts, open it again."""
-        event: dict = {"reason": "restarting"}
-        while event.get("reason") == "restarting" and not self.stop.is_set():
-            event = {}
-            async with self.c.stream("GET", path, headers=self.h(person), timeout=None) as r:
-                if r.status_code != 200:
-                    self.s.errors[f"stream:{r.status_code}"] += 1
-                async for line in r.aiter_lines():
-                    if self.stop.is_set():
+        """A live stream, followed like a browser does it: it is only over when the server says so, or when we have seen enough.
+
+        Everything else is an interruption: the server restarts, the connection breaks, or it closes without a word. Then we
+        come back, after longer and longer waits and not all at the same moment. The first event of the new connection says
+        how things stand now, so there is nothing to catch up on, and the interruption is over when it arrives."""
+        gap, wait = None, RECONNECT_SECONDS[0]
+        try:
+            while True:
+                why = "closed without a word"
+                try:
+                    async with contextlib.aclosing(self.connection(path, person)) as events:
+                        async for event in events:
+                            if event["type"] != "closed":
+                                if gap:
+                                    gap["back_after"] = time.monotonic() - gap["since"]
+                                gap, wait = None, RECONNECT_SECONDS[0]
+                            yield event
+                            if event.get("reason") == "opened_elsewhere":
+                                return
+                            if event.get("reason") == "restarting":
+                                why = RESTART
+                except httpx.HTTPStatusError as exc:
+                    status = exc.response.status_code
+                    if status < 500 and status != 429:  # asking again would not change that
+                        self.s.errors[f"stream:{status}"] += 1
                         return
-                    if line.startswith("data: "):
-                        event = json.loads(line[6:])
-                        yield event
-            if event.get("reason") == "restarting":
-                self.s.streams_opened_again += 1
-                await asyncio.sleep(1)
+                    why = f"answered {status}"
+                except httpx.HTTPError as exc:
+                    why = type(exc).__name__
+                if gap is None:
+                    gap = {"stream": path, "why": why, "since": time.monotonic(), "back_after": None, "gave_up_after": None}
+                    self.s.interruptions.append(gap)
+                await asyncio.sleep(wait * random.uniform(0.5, 1))
+                wait = min(2 * wait, RECONNECT_SECONDS[1])
+        finally:
+            if gap:
+                gap["gave_up_after"] = time.monotonic() - gap["since"]
+
+    async def connection(self, path: str, person: dict) -> AsyncIterator[dict]:
+        """The events of one connection, until it ends."""
+        async with self.c.stream("GET", path, headers=self.h(person), timeout=httpx.Timeout(30, read=SILENT_SECONDS)) as r:
+            r.raise_for_status()
+            data = ""
+            async for line in r.aiter_lines():
+                if line.startswith("data: "):
+                    data = line[6:]
+                elif not line and data:  # an event is complete with the empty line after it. Half of one does not count
+                    yield json.loads(data)
+                    data = ""
+
+    def interruptions(self) -> dict:
+        """Of all live streams: how they ended, and whether they came back in time."""
+        came_back, too_late = [], 0
+        for gap in self.s.interruptions:
+            if gap["back_after"] is not None and gap["back_after"] <= CATCH_UP_SECONDS:
+                came_back.append(gap["back_after"])
+            elif (gap["back_after"] or gap["gave_up_after"] or 0) > CATCH_UP_SECONDS:
+                too_late += 1
+        total = len(self.s.interruptions)
+        return {"total": total, "why": dict(Counter(gap["why"] for gap in self.s.interruptions)), "recovered": len(came_back), "not_recovered": too_late,
+                "still_reconnecting_when_we_stopped": total - len(came_back) - too_late, "longest_seconds": round(max(came_back), 2) if came_back else None}
 
     async def listen(self, rider: dict, jobs: list[dict]) -> None:
         """The rider's live feed: offers arrive the moment they are made, and nobody has to ask."""
@@ -316,26 +397,30 @@ class Sim:
                 self.s.let_go[offer["order_id"], rider["id"]] = time.time()
                 continue
             url = f"/api/riders/{rider['id']}/offers/{offer['offer_id']}/accept"
-            results = await asyncio.gather(*[self.call("POST", url, headers=self.h(rider)) for _ in range(self.a.race_accepts)])
-            for res in results:
-                if res is None:
-                    continue
-                if res.status_code == 200:
-                    order_id = offer["order_id"]
-                    self.s.accepts_won += 1
-                    self.s.winners[order_id].append(rider["id"])
-                    self.s.load[rider["id"]] += 1
-                    self.s.max_load[rider["id"]] = max(self.s.max_load[rider["id"]], self.s.load[rider["id"]])
-                    if order_id in self.s.ready_at:
-                        self.s.assigned_after.append(time.time() - self.s.ready_at[order_id])
-                    jobs.append({"id": order_id, "status": "READY", "assigned_at": time.time(),
-                                 "pickup_lat": offer["pickup"]["lat"], "pickup_lng": offer["pickup"]["lng"],
-                                 "dropoff_lat": offer["dropoff"]["lat"], "dropoff_lng": offer["dropoff"]["lng"]})
-                else:
-                    code = res.json().get("error", {}).get("code", res.status_code)
-                    self.s.accepts_lost[code] += 1
-                    if code not in EXPECTED_REFUSALS:
-                        self.s.errors[f"accept:{code}"] += 1
+            answers = await asyncio.gather(*[self.call("POST", url, headers=self.h(rider)) for _ in range(self.a.race_accepts)])
+            answers = [res for res in answers if res is not None and res.status_code < 500]  # call() has counted the others
+            refused = [res.json().get("error", {}).get("code", res.status_code) for res in answers if res.status_code != 200]
+            for code in refused:
+                self.s.accepts_lost[code] += 1
+                if code not in EXPECTED_REFUSALS:
+                    self.s.errors[f"accept:{code}"] += 1
+            won = len(answers) - len(refused)
+            if not won and self.a.expect_interruptions and "OFFER_ALREADY_ACCEPTED" in refused:
+                won = 1  # the order is ours, and the server died before it could say so
+            for _ in range(won):  # twice would be a mistake of the server, and has to show
+                self.took(rider, jobs, offer)
+
+    def took(self, rider: dict, jobs: list[dict], offer: dict) -> None:
+        order_id = offer["order_id"]
+        self.s.accepts_won += 1
+        self.s.winners[order_id].append(rider["id"])
+        self.s.load[rider["id"]] += 1
+        self.s.max_load[rider["id"]] = max(self.s.max_load[rider["id"]], self.s.load[rider["id"]])
+        if order_id in self.s.ready_at:
+            self.s.assigned_after.append(time.time() - self.s.ready_at[order_id])
+        jobs.append({"id": order_id, "status": "READY", "assigned_at": time.time(),
+                     "pickup_lat": offer["pickup"]["lat"], "pickup_lng": offer["pickup"]["lng"],
+                     "dropoff_lat": offer["dropoff"]["lat"], "dropoff_lng": offer["dropoff"]["lng"]})
 
     async def arrive(self, rider: dict, jobs: list[dict], stop) -> None:
         job = next(j for j in jobs if j["id"] == stop.order_id)
@@ -454,7 +539,7 @@ class Sim:
         self.s.created += 1
         self.s.order_ids.append((order["id"], customer))
         if watch:
-            self.background.append(asyncio.create_task(self.watch(order["id"], customer)))
+            self.following.append(asyncio.create_task(self.watch(order["id"], customer)))
         raw = json.dumps({"id": f"evt_{uuid.uuid4().hex}", "type": "payment.succeeded", "data": {"order_id": order["id"], "amount": order["total"]}}).encode()
         r = await self.call("POST", "/api/payments/webhook", content=raw, headers={"X-Signature": sign(self.a.secret, raw), "Content-Type": "application/json"})
         if not self.expect(r, "pay"):
@@ -470,19 +555,32 @@ class Sim:
 
     async def watch(self, order_id: str, customer: dict) -> None:
         seen = self.s.streams[order_id] = {"opened": False, "moves_with_eta": 0, "last_status": None}
-        try:
-            async with contextlib.aclosing(self.events(f"/api/orders/{order_id}/track", customer)) as events:
-                async for event in events:
-                    self.s.sse_events[event["type"]] += 1
-                    seen["opened"], seen["last_status"] = True, event.get("status", seen["last_status"])
-                    if event["type"] == "location" and event.get("eta_seconds") is not None:
-                        self.s.sse_etas.append(event["eta_seconds"])
-                        seen["moves_with_eta"] += 1
-                    if event.get("status") in ("DELIVERED", "CANCELLED"):
-                        return
-        except httpx.HTTPError as exc:
-            if not self.stop.is_set():
-                self.s.errors[f"tracking:{type(exc).__name__}"] += 1
+        async with contextlib.aclosing(self.events(f"/api/orders/{order_id}/track", customer)) as events:
+            async for event in events:
+                self.s.sse_events[event["type"]] += 1
+                seen["opened"], seen["last_status"] = True, event.get("status", seen["last_status"])
+                if event["type"] == "location" and event.get("eta_seconds") is not None:
+                    self.s.sse_etas.append(event["eta_seconds"])
+                    seen["moves_with_eta"] += 1
+                if event.get("status") in ("DELIVERED", "CANCELLED"):
+                    return
+
+    async def wrong_at_the_end(self) -> list[str]:
+        """The riders have stopped, so nothing changes any more: what a customer saw last has to be how the order stands. Whoever
+        missed a message, or whose stream is just coming back, gets a moment for it."""
+        followed = [(order_id, customer) for order_id, customer in self.s.order_ids if order_id in self.s.streams]
+        deadline = time.monotonic() + CATCH_UP_SECONDS
+        while True:
+            wrong = []
+            for order_id, customer in followed:
+                r = await self.call("GET", f"/api/orders/{order_id}", headers=self.h(customer))
+                stands, saw = r.json()["status"] if self.expect(r, "read back") else "unknown", self.s.streams[order_id]["last_status"]
+                if saw != stands:
+                    wrong.append(f"{order_id}: the customer saw {saw}, and it is {stands}")
+            coming_back = any(gap["back_after"] is None and gap["gave_up_after"] is None for gap in self.s.interruptions)
+            if not (wrong or coming_back) or time.monotonic() > deadline:
+                return wrong
+            await asyncio.sleep(0.5)
 
     # ---------- run ----------
 
@@ -528,11 +626,10 @@ class Sim:
         self.reasons, self.unexplained = await self.why_without_a_rider()
         self.stop.set()
         await self.finish("rider", riders)
-        # A stream only notices the stop with its next event; every other task here ends by itself within a second.
-        _, open_streams = await asyncio.wait(self.background, timeout=3) if self.background else ((), ())
-        for task in open_streams:
-            task.cancel()
-        await self.finish("watcher", self.background)
+        self.wrong = await self.wrong_at_the_end()
+        for stream in self.following:
+            stream.cancel()
+        await self.finish("watcher", [*self.following, *self.background])
         return await self.verify()
 
     async def verify(self) -> int:
@@ -554,21 +651,25 @@ class Sim:
         speed.pop("queue", None)
         rows = await self.timelines()
         # Measured from our side as well, with the server's names and units: milliseconds, and "found at once" meaning the
-        # offer came from the order's first search.
-        firsts = [row for row in rows if row["first_offer_s"] is not None]
-        at_once = sorted(row["first_offer_s"] * 1000 for row in firsts if row["searches_until_first_offer"] == 1)
+        # offer came from the order's first search. Both spreads, because the second one is what customers get.
+        firsts = [(row["first_offer_s"] * 1000, row["searches_until_first_offer"]) for row in rows if row["first_offer_s"] is not None]
         client = {
             "first_offers": len(firsts),
-            "found_at_once": len(at_once),
-            "ready_to_first_offer_ms": spread_ms(at_once),
-            "all_first_offers_ms": spread_ms([row["first_offer_s"] * 1000 for row in firsts]),
+            "found_at_once": sum(searches == 1 for _, searches in firsts),
+            "needed_another_search": sum(searches != 1 for _, searches in firsts),
+            "later_than_a_second": sum(ms > 1000 for ms, _ in firsts),
+            "never_offered": len(rows) - len(firsts),
+            "ready_to_first_offer_ms": spread_ms([ms for ms, searches in firsts if searches == 1]),
+            "all_first_offers_ms": spread_ms([ms for ms, _ in firsts]),
             "ready_to_assigned_ms": spread_ms([seconds * 1000 for seconds in s.assigned_after]),
         }
+
         # Judged by our own orders. The server's numbers cover its last thousand first offers, so on a server that others
         # use too (or that ran something else before) they include orders that are not ours.
-        own = client["ready_to_first_offer_ms"]
-        first_offer = {share: ms / 1000 for share, ms in own.items()} if own else None
+        def in_seconds(name: str) -> dict | None:
+            return {share: ms / 1000 for share, ms in client[name].items()} if client[name] else None
 
+        streams = self.interruptions()
         assigned = sum(1 for v in server_assignment.values() if v)
         found = problems(Outcome(
             expected=self.a.orders, created=s.created, paid=s.paid, ready=s.ready, checked=len(server_assignment), assigned=assigned,
@@ -576,16 +677,18 @@ class Sim:
             double=len(double), mismatched=len(mismatched), over_capacity=len(over), errors=dict(s.errors), crashed=s.crashed,
             server_invariants=server_inv, waiting_checks=s.waiting_checks, needless_waits=len(s.needless_waits),
             client_only=self.a.client_only,
-            created_in_time=self.at_the_end_of_duration["created"], paid_in_time=self.at_the_end_of_duration["paid"], first_offer=first_offer,
+            created_in_time=self.at_the_end_of_duration["created"], paid_in_time=self.at_the_end_of_duration["paid"],
+            first_offer=in_seconds("ready_to_first_offer_ms"), any_first_offer=in_seconds("all_first_offers_ms"),
             unexplained=self.unexplained, explained=len(self.reasons), streams=len(s.streams), streams_opened=sum(x["opened"] for x in s.streams.values()),
             streams_without_updates=sum(x["last_status"] == "DELIVERED" and not x["moves_with_eta"] for x in s.streams.values()),
+            streams_broken=streams["total"] - streams["why"].get(RESTART, 0), streams_may_break=self.a.expect_interruptions, streams_lost=streams["not_recovered"], streams_wrong=self.wrong,
         ), self.a.strict)
         report = {
             "passed": not found,
             "strict": self.a.strict,
             "problems": found,
             "scenario": {k: getattr(self.a, k) for k in ("riders", "orders", "duration", "drain", "restaurants", "customers", "capacity", "accept_prob",
-                                                         "race_accepts", "dropouts", "speed_kmh", "ping_interval", "poll_interval", "listen", "seed")},
+                                                         "race_accepts", "dropouts", "speed_kmh", "ping_interval", "poll_interval", "listen", "expect_interruptions", "seed")},
             f"after_{self.a.duration:.0f}_seconds": self.at_the_end_of_duration,
             "after_the_extra_time": {"created": s.created, "paid": s.paid, "ready": s.ready, "assigned": assigned, "picked_up": s.picked, "delivered": s.delivered},
             "accepts": {"won": s.accepts_won, "rejected_by_code": dict(s.accepts_lost), "offers_ignored_on_purpose": s.offers_ignored},
@@ -607,10 +710,12 @@ class Sim:
                 "orders_that_waited_while_a_free_rider_was_in_range": len(s.needless_waits) if self.admin else None,
                 "examples": s.needless_waits[:5],
             },
-            "live_tracking": {"streams": len(s.streams), "opened": sum(x["opened"] for x in s.streams.values()), "opened_again_after_a_restart": s.streams_opened_again, "events_by_type": dict(s.sse_events), "eta_samples": len(s.sse_etas),
+            "live_tracking": {"streams": len(s.streams), "opened": sum(x["opened"] for x in s.streams.values()), "interruptions": streams,
+                              "customers_who_saw_a_wrong_status_at_the_end": self.wrong, "events_by_type": dict(s.sse_events), "eta_samples": len(s.sse_etas),
                               "eta_range_seconds": [min(s.sse_etas), max(s.sse_etas)] if s.sse_etas else None},
             "simulator": {"share_of_a_cpu_core": round(self.cpu_share, 2), "longest_stall_seconds": round(self.behind, 2)},
             "errors": dict(s.errors),
+            "sent_again_after_a_server_died": dict(s.sent_again),
             "crashed": s.crashed,
             "server_overview": {k: overview.get(k) for k in ("orders_by_status", "riders_online", "offers_by_outcome", "avg_seconds_ready_to_assigned")},
         }
@@ -622,6 +727,12 @@ class Sim:
         if not found:
             print(f"\nPASS: all {self.a.orders} orders created, paid and ready; zero double assignment; no rider over capacity")
             print("PASS: no order waited while a free rider was in range" if self.admin else "NOT CHECKED: the server's own view")
+            print(f"PASS: all {len(s.streams)} customers who were followed live know how their order stands; {streams['recovered']} interruptions recovered")
+            if s.sent_again:
+                print(f"PASS: {s.sent_again.total()} requests that died with a server were sent again, and nothing happened twice")
+        if offers := client["all_first_offers_ms"]:
+            print(f"First offers after READY, all {len(firsts)}: p50 {offers['p50']} ms, p95 {offers['p95']} ms, p99 {offers['p99']} ms, max {offers['max']} ms.",
+                  f"{client['needed_another_search']} needed another search, {client['later_than_a_second']} took over a second, {client['never_offered']} orders had none")
         return 1 if found else 0
 
 
@@ -650,6 +761,7 @@ async def main() -> int:
     p.add_argument("--seed", type=int, default=None)
     p.add_argument("--min-assigned", type=float, default=0.98, help="share of the orders that must have a rider by the end")
     p.add_argument("--strict", action="store_true", help="forgive nothing (see above)")
+    p.add_argument("--expect-interruptions", action="store_true", help="a server is killed on purpose: live streams may break off, and requests are sent again")
     p.add_argument("--listen", action="store_true", help="riders follow their live feed instead of polling for offers")
     p.add_argument("--client-only", action="store_true", help="pass without the checks that need an admin login")
     p.add_argument("--pools", type=int, default=25, help="connection pools of the simulator")
