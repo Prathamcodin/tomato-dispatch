@@ -31,7 +31,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from sqlalchemy import ColumnElement, and_, exists, func, insert, or_, select, true
+from sqlalchemy import ColumnElement, and_, exists, func, insert, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -40,6 +40,7 @@ from app.core.geo import haversine_km
 from app.core.redis import get_redis
 from app.core.time import iso, to_epoch, utcnow
 from app.dispatch import scoring, timing
+from app.dispatch.fleets import fits
 from app.dispatch.route import ACTIVE
 from app.dispatch.timing import Stopwatch
 from app.models import TAKEN_BACK, Offer, Order, OrderEvent, Rider
@@ -82,11 +83,6 @@ def _state(order: Order) -> dict:
     }
 
 
-def _fits(column: ColumnElement, fleet: str | None) -> ColumnElement[bool]:
-    """Riders and orders are matched within a fleet; no fleet fits every one."""
-    return true() if fleet is None else or_(column.is_(None), column == fleet)
-
-
 def _waiting_near(lat: float, lng: float, km: float, fleet: str | None) -> tuple:
     """READY orders without a rider in a box around a point (the exact distance is checked afterwards)."""
     dlat = km / 111.0
@@ -96,7 +92,7 @@ def _waiting_near(lat: float, lng: float, km: float, fleet: str | None) -> tuple
         Order.rider_id.is_(None),
         Order.pickup_lat.between(lat - dlat, lat + dlat),
         Order.pickup_lng.between(lng - dlng, lng + dlng),
-        _fits(Order.fleet, fleet),
+        fits(Order.fleet, fleet),
     )
 
 
@@ -161,7 +157,7 @@ class Room:
     fleet: str | None
 
 
-async def orders_waiting_near(session: AsyncSession, lat: float, lng: float, km: float, fleet: str | None = None) -> int:
+async def orders_waiting_near(session: AsyncSession, lat: float, lng: float, km: float, fleet: str | None) -> int:
     """READY orders around here that nobody has and nobody is being asked about. An order with an open offer is not
     waiting for a rider: it has one who is thinking, and who does not count as free either (free_riders)."""
     rows = await session.execute(
@@ -176,7 +172,7 @@ async def free_riders(session: AsyncSession, rider_ids: list[uuid.UUID], fleet: 
     rows = await session.execute(
         select(Rider.id, Rider.active_orders + pending, Rider.capacity, Rider.fleet)
         .outerjoin(Offer, and_(Offer.rider_id == Rider.id, Offer.status == "PENDING"))
-        .where(Rider.id == any_of(rider_ids), _fits(Rider.fleet, fleet))
+        .where(Rider.id == any_of(rider_ids), fits(Rider.fleet, fleet))
         .group_by(Rider.id)
         .having(Rider.active_orders + pending < Rider.capacity)
     )

@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     webhook_tolerance_seconds: int = 300
     # An order still not paid (in full) this long after the last we heard about its payment is cancelled.
     unpaid_order_timeout_minutes: int = 30
+    # Food that nobody could collect for this long is not worth bringing any more: the order is cancelled, the money goes back.
+    no_rider_timeout_minutes: int = 120
 
     # Test hook POST /api/eval/actors; off unless EVAL_MODE=true
     eval_mode: bool = False

@@ -8,7 +8,8 @@
   recover     safety net 1, every second, one worker at a time: a READY order that nobody has and nobody is going to
               look at was lost on the way (Redis was away, a worker died), and is queued again
   reconcile   safety net 2, every five seconds, one worker at a time: cached order states that are lost or out of date
-              are repaired, orders nobody paid for are cancelled, and once an hour what nobody needs any more is deleted
+              are repaired, orders nobody pays for or can deliver are given up, and once an hour what nobody needs any
+              more is deleted
   reclaim     take over jobs a dead worker read but never acknowledged
 
 Run it as its own process (python -m app.worker) or inside the API process (WORKER_MODE=embedded).
@@ -40,7 +41,7 @@ from app.dispatch.engine import DispatchResult, Nobody, anybody_left_waiting, di
 from app.dispatch.route import ACTIVE
 from app.dispatch.timing import Stopwatch, trigger_of
 from app.models import Order, OrderEvent
-from app.orders.service import cancel_unpaid
+from app.orders.service import cancel_undeliverable, cancel_unpaid
 from app.orders.state_machine import TERMINAL
 from app.riders.locations import sweep_offline
 from app.tracking.state import load_order_states, publish_order_event, publish_rider_event, save_order_state
@@ -348,6 +349,7 @@ RECONCILED_AT = "reconcile:at"
 async def reconcile_once() -> int:
     """Bring everything back in line with Postgres. Returns how many orders had lost their job."""
     await cancel_unpaid()
+    await cancel_undeliverable()
     lost = await recover_once()
     redis = get_redis()
     started = time.time()

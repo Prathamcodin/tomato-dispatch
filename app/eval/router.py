@@ -3,8 +3,9 @@
 Only mounted when EVAL_MODE=true; otherwise the route does not exist (404). It needs no login, so it never
 creates admins: those come from ADMIN_EMAIL / ADMIN_PASSWORD only.
 
-A call that creates riders and restaurants together makes them a fleet of their own. Without that, a test run in
-the same place would inherit the orders still waiting from the last one, and its riders would be busy with those.
+A call that creates riders and restaurants together makes them a small world of their own (app/dispatch/fleets.py).
+Without that, a test run in the same place would inherit the orders still waiting from the last one, and its riders
+would be busy with those.
 """
 
 import random
@@ -21,6 +22,7 @@ from app.core.geo import random_point_near
 from app.core.ratelimit import rate_limit
 from app.core.redis import get_redis
 from app.core.security import create_token as sign_token
+from app.dispatch.fleets import new_fleet
 from app.models import Customer, Restaurant, Rider, User
 from app.riders.locations import place_at_start
 from app.schemas import ActorsIn, ActorsOut
@@ -50,7 +52,7 @@ async def create_actors(
     rng = random.Random()
     lat0, lng0 = body.near.lat, body.near.lng
     batch = uuid.uuid4().hex[:6]
-    fleet = uuid.uuid4().hex if body.riders and body.restaurants else None
+    fleet = new_fleet(riders=body.riders, restaurants=body.restaurants)
     # The contract does not tell the caller where a restaurant is, so it is right where they asked for it: somebody who
     # puts one rider at `near` and another a kilometre away expects the first one to be asked.
     radius_km = body.radius_km or 3.0

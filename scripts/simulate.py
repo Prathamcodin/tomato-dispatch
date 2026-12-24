@@ -474,7 +474,7 @@ class Sim:
     def could_take(self, order: dict, here: tuple[float, float], rider: dict, now: float) -> bool:
         """A free rider of the right fleet, close enough, who was not asked about this order a moment ago."""
         return (
-            rider["fleet"] in (None, order["fleet"])
+            rider["fleet"] == order["fleet"]
             and haversine_km(*here, rider["lat"], rider["lng"]) <= order["reach_km"]
             and now - self.s.let_go.get((order["id"], rider["id"]), 0) > ASK_AGAIN_AFTER_SECONDS + 2
         )

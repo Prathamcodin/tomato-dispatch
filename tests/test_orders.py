@@ -8,15 +8,23 @@ from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.core.db import session_factory
+from app.core.geo import offset_point
+from app.core.security import create_token
+from app.dispatch.engine import dispatch_order
 from app.dispatch.worker import reconcile_once
+from app.eval import router as eval_router
 from app.models import Order
 from tests.helpers import (
+    accept,
     actors,
     auth,
+    give,
     keyed,
     pay,
+    ping,
     place,
     put_restaurant_at,
+    ready_order,
     send_webhook,
     set_status,
     sql,
@@ -30,6 +38,7 @@ async def test_order_json_has_id_status_total(client):
     assert order["status"] == "PLACED" and order["total"] == 150.0 and uuid.UUID(order["id"])
     fetched = await client.get(f"/api/orders/{order['id']}", headers=auth(a["customers"][0]))
     assert fetched.status_code == 200 and fetched.json()["id"] == order["id"]
+    assert fetched.json()["items"] == [{"name": "Thali", "quantity": 1, "price": 150.0}]  # and nothing that we made up
 
 
 async def test_same_idempotency_key_returns_same_order(client):
@@ -166,6 +175,35 @@ async def test_register_login_me(client):
     assert me.json()["role"] == "customer" and me.json()["name"] == "Asha"
 
 
+async def test_people_who_signed_up_get_an_order_from_the_kitchen_to_the_door(client):
+    """Everybody else in these tests comes from the test hook. Real people do not."""
+
+    async def join(role: str, **more: object) -> dict:
+        r = await client.post("/api/auth/register", json={"role": role, "name": role, "email": f"{role}@example.com", "password": "secret-pass-1", **more})
+        assert r.status_code == 201, r.text
+        return {"id": r.json()["user_id"], "token": r.json()["access_token"]}
+
+    kitchen, home = {"lat": 12.97, "lng": 77.59}, {"lat": 12.98, "lng": 77.60}
+    rest = await join("restaurant", location=kitchen, prep_minutes=25)
+    cust, rider = await join("customer", location=home), await join("rider", capacity=3)
+    assert (await client.post("/api/auth/register", json={"role": "restaurant", "name": "Nowhere", "email": "x@example.com", "password": "secret-pass-1"})
+            ).json()["error"]["code"] == "LOCATION_REQUIRED"  # fmt: skip
+    await ping(client, rider, **kitchen)
+    assert (await client.get(f"/api/riders/{rider['id']}", headers=auth(rider))).json()["capacity"] == 3
+
+    menu = [{"id": "dosa", "name": "Dosa", "price": 60}]
+    assert (await client.put(f"/api/restaurants/{rest['id']}/menu", json={"items": menu}, headers=auth(rest))).status_code == 200
+    r = await client.post("/api/orders", json={"restaurant_id": rest["id"], "items": [{"name": "Dosa", "quantity": 2}]}, headers=keyed(cust))
+    order = r.json()
+    assert r.status_code == 201 and order["total"] == 120 and order["dropoff"] == home and order["prep_minutes"] == 25
+    assert (await pay(client, order)).json()["order_status"] == "PLACED"  # this kitchen confirms its orders itself
+    for who, status in ((rest, "ACCEPTED"), (rest, "READY")):
+        assert (await set_status(client, order, who, status)).status_code == 200
+    await give(client, order, rider)
+    for status in ("PICKED_UP", "DELIVERED"):
+        assert (await set_status(client, order, rider, status)).json()["status"] == status
+
+
 async def test_an_order_needs_something_in_it(client):
     a = await actors(client)
     cust, rest = a["customers"][0], a["restaurants"][0]
@@ -223,6 +261,24 @@ async def test_with_a_menu_the_customer_cannot_choose_the_price(client):
     assert (await order({"name": "Lobster", "price": 1}))["error"]["code"] == "ITEM_NOT_ON_MENU"
 
 
+async def test_the_prices_of_the_items_count_and_not_what_the_customer_calls_the_total(client):
+    a = await actors(client)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+
+    async def total(**body: object) -> float:
+        r = await client.post("/api/orders", json={"restaurant_id": rest["id"], **body}, headers=keyed(cust))
+        assert r.status_code == 201, r.text
+        return r.json()["total"]
+
+    two_dosas = [{"name": "Dosa", "price": 90.5, "quantity": 2}, {"name": "Tea", "price": 20, "quantity": 1}]
+    assert await total(items=two_dosas) == await total(items=two_dosas, total=1) == 201.0
+    assert await total(items=["Dosa", "Tea"], total=150) == 150.0  # no prices at all: test mode takes the total
+    assert await total(items=["Dosa", "Tea"]) == 200.0
+    menu = {"items": [{"id": "d", "name": "Dosa", "price": 80}, {"id": "t", "name": "Tea", "price": 15}]}
+    assert (await client.put(f"/api/restaurants/{rest['id']}/menu", json=menu, headers=auth(rest))).status_code == 200
+    assert await total(items=["Dosa", "Tea"], total=1) == 95.0
+
+
 async def test_order_list_filters_by_status_and_refuses_unknown_ones(client):
     a = await actors(client)
     cust = a["customers"][0]
@@ -261,6 +317,59 @@ async def test_an_order_nobody_pays_for_is_cancelled_after_half_an_hour(client):
     assert (late["order_status"], late["payment_status"]) == ("CANCELLED", "REFUND_DUE")
 
 
+async def test_an_admin_orders_for_somebody_and_has_to_say_for_whom(client):
+    a = await actors(client, customers=2, riders=1)
+    (somebody, other), rest = a["customers"], a["restaurants"][0]
+    body = {"restaurant_id": rest["id"], "items": [{"name": "Dosa", "price": 60}]}
+
+    admin = uuid.uuid4()
+    await sql("INSERT INTO users (id, role, name) VALUES (:id, 'admin', 'Ops')", id=admin)
+    ops = {"token": create_token(admin, "admin")}
+
+    async def order(who: dict, customer_id: object = None):
+        return await client.post("/api/orders", json={**body, "customer_id": customer_id}, headers=keyed(who))
+
+    r = await order(ops)
+    assert r.status_code == 400 and r.json()["error"]["code"] == "CUSTOMER_REQUIRED"
+    r = await order(ops, str(uuid.uuid4()))
+    assert r.status_code == 404 and r.json()["error"]["code"] == "CUSTOMER_NOT_FOUND"
+    r = await order(ops, somebody["id"])
+    assert r.status_code == 201 and r.json()["customer_id"] == somebody["id"]
+    assert (await client.get(f"/api/orders/{r.json()['id']}", headers=auth(somebody))).status_code == 200
+    # Nobody else can order in another one's name: a customer's order is their own, and the others cannot order at all.
+    assert (await order(other, somebody["id"])).json()["customer_id"] == other["id"]
+    assert [(await order(who, somebody["id"])).status_code for who in (rest, a["riders"][0])] == [403, 403]
+
+
+async def test_an_order_no_rider_takes_is_cancelled_after_two_hours(client):
+    """However often it was searched for in the meantime. The customer gets their money back, and nobody searches any more."""
+    a = await actors(client, riders=2, capacity=1)
+    cust, rest, (carrier, asked) = a["customers"][0], a["restaurants"][0], a["riders"]
+    taken, being_asked, hopeless, recent = [await ready_order(client, cust, rest) for _ in range(4)]
+    for order, rider in ((taken, carrier), (being_asked, asked)):
+        await ping(client, rider, rest["lat"], rest["lng"])
+        offer = await dispatch_order(uuid.UUID(order["id"]))
+        assert str(offer.rider_id) == rider["id"]
+        if order is taken:
+            assert (await accept(client, rider, offer.offer_id)).status_code == 200
+    old = [uuid.UUID(o["id"]) for o in (taken, being_asked, hopeless)]
+
+    async def now(order: dict) -> dict:
+        return (await client.get(f"/api/orders/{order['id']}", headers=auth(cust))).json()
+
+    await sql("UPDATE orders SET ready_at = now() - interval '119 minutes' WHERE id = ANY(:ids)", ids=old)
+    assert (await dispatch_order(uuid.UUID(hopeless["id"]))).outcome == "no_rider"
+    await reconcile_once()
+    assert (await now(hopeless))["status"] == "READY"
+    await sql("UPDATE orders SET ready_at = now() - interval '121 minutes' WHERE id = ANY(:ids)", ids=old)
+    await reconcile_once()
+    seen = await now(hopeless)
+    assert (seen["status"], seen["cancel_reason"]) == ("CANCELLED", "No rider was found within 120 minutes")
+    assert (seen["payment_status"], seen["refund_due"]) == ("REFUND_DUE", hopeless["total"])
+    assert {(await now(order))["status"] for order in (taken, being_asked, recent)} == {"READY"}
+    assert (await dispatch_order(uuid.UUID(hopeless["id"]))).outcome == "not_needed"
+
+
 async def test_an_address_too_far_from_the_restaurant_is_refused(client):
     a = await actors(client)
     cust, rest = a["customers"][0], a["restaurants"][0]
@@ -280,12 +389,16 @@ async def test_an_address_too_far_from_the_restaurant_is_refused(client):
     assert (await order()).json()["error"]["code"] == "DELIVERY_TOO_FAR"
 
 
-async def test_customers_from_the_test_hook_can_always_order_from_its_restaurants(client):
-    near = {"lat": 12.9716, "lng": 77.5946}
-    a = (await client.post("/api/eval/actors", json={"restaurants": 5, "customers": 40, "near": near, "radius_km": 50})).json()
-    for i, cust in enumerate(a["customers"]):
-        body = {"restaurant_id": a["restaurants"][i % 5]["id"], "items": ["Dosa"]}
-        assert (await client.post("/api/orders", json=body, headers=keyed(cust))).status_code == 201
+@pytest.mark.parametrize("radius_km", [None, 1, 9, 50])
+async def test_customers_from_the_test_hook_can_always_order_from_its_restaurants(client, monkeypatch, radius_km):
+    """However unlucky they are: the restaurant at one end of its area, the customer at the opposite end of theirs."""
+    ends = iter((180, 0))
+    monkeypatch.setattr(eval_router, "random_point_near", lambda lat, lng, max_km, rng: offset_point(lat, lng, max_km, next(ends)))
+    asked = {"restaurants": 1, "customers": 1, "near": {"lat": 12.9716, "lng": 77.5946}, "radius_km": radius_km}
+    a = (await client.post("/api/eval/actors", json=asked)).json()
+    body = {"restaurant_id": a["restaurants"][0]["id"], "items": ["Dosa"]}
+    r = await client.post("/api/orders", json=body, headers=keyed(a["customers"][0]))
+    assert r.status_code == 201, r.text
 
 
 DOOR = {"lat": 12.985, "lng": 77.605}

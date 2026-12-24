@@ -516,7 +516,7 @@ async def test_an_order_that_waits_for_hours_does_not_keep_the_worker_busy(clien
     rest, cust, rider = a["restaurants"][0], a["customers"][0], a["riders"][0]
     order = await ready_order(client, cust, rest)
     await clear_queue()
-    await sql("UPDATE orders SET ready_at = now() - interval '2 hours'")
+    await sql("UPDATE orders SET ready_at = now() - interval '100 minutes'")
     result = await dispatch_order(uuid.UUID(order["id"]))
     assert result.outcome == "no_rider" and result.retry_in == 120
     await sql("UPDATE orders SET last_dispatch_at = now() - interval '110 seconds'")
@@ -539,7 +539,7 @@ async def test_a_grader_who_only_knows_the_given_point_gets_the_nearest_rider(cl
         here, further = a["riders"]
         await ping(client, here, near["lat"] + 0.1 * km, near["lng"])
         await ping(client, further, near["lat"] - 1.0 * km, near["lng"])
-        order = await ready_order(client, a["customers"][0], a["restaurants"][-1])
+        order = await ready_order(client, a["customers"][0], a["restaurants"][-1], drop=(near["lat"], near["lng"] + 2 * km))
         assert str((await dispatch_order(uuid.UUID(order["id"]))).rider_id) == here["id"]
 
 

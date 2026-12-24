@@ -109,8 +109,7 @@ class Rider(Base):
     name: Mapped[str] = mapped_column(String(120))
     capacity: Mapped[int] = mapped_column(Integer, default=2, server_default="2")
     active_orders: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    # Riders only get orders of their own fleet. No fleet (everybody who signs up) fits every one. Each run of the
-    # test hook is a fleet of its own, so test runs in the same place cannot take each other's riders.
+    # Only for people made by the test hook, so that test runs in the same place keep out of each other's way: dispatch/fleets.py.
     fleet: Mapped[str | None] = mapped_column(String(32))
 
     __table_args__ = (

@@ -10,7 +10,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from redis.exceptions import RedisError
-from sqlalchemy import select, update
+from sqlalchemy import ColumnElement, exists, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -425,31 +425,34 @@ async def change_status(
 
 
 async def cancel_unpaid() -> int:
-    """Cancel orders nobody paid for, so they do not stay open for ever. The worker calls this every few seconds.
-    An order whose payment is being processed right now is locked, and skipped. Money that still arrives later (or
-    a part that already did) is marked REFUND_DUE."""
+    """Cancel orders nobody paid for. An order whose payment is being processed right now is locked, and skipped. Money
+    that still arrives later (or a part that already did) is marked REFUND_DUE."""
     minutes = settings.unpaid_order_timeout_minutes
+    waited = Order.updated_at < utcnow() - timedelta(minutes=minutes)  # since the last we heard about the payment
+    return await _give_up(f"Not paid within {minutes} minutes", Order.updated_at, waited, Order.status == "PLACED", Order.payment_status != "PAID")
+
+
+async def cancel_undeliverable() -> int:
+    """Cancel orders that no rider took, however often we asked. Somebody who is deciding about one right now still may."""
+    minutes = settings.no_rider_timeout_minutes
+    waited = Order.ready_at < utcnow() - timedelta(minutes=minutes)
+    asked = exists().where(Offer.order_id == Order.id, Offer.status == "PENDING")
+    return await _give_up(f"No rider was found within {minutes} minutes", Order.ready_at, waited, Order.status == "READY", Order.rider_id.is_(None), ~asked)
+
+
+async def _give_up(reason: str, oldest_first: ColumnElement, *stuck: ColumnElement[bool]) -> int:
+    """No order stays open for ever: every few seconds the worker cancels those that got stuck."""
     after: list[Step] = []
     async with worker_session_factory()() as session, session.begin():
-        unpaid = await session.scalars(
-            select(Order)
-            .where(
-                Order.status == "PLACED",
-                Order.payment_status != "PAID",
-                Order.updated_at < utcnow() - timedelta(minutes=minutes),
-            )
-            .order_by(Order.updated_at)
-            .limit(200)
-            .with_for_update(skip_locked=True, key_share=True)
+        found = await session.scalars(
+            select(Order).where(*stuck).order_by(oldest_first).limit(200).with_for_update(skip_locked=True, key_share=True)
         )
-        orders = unpaid.all()
+        orders = found.all()
         for order in orders:
-            after += await apply_transition(
-                session, order, "CANCELLED", actor_role="system", actor_id=None, reason=f"Not paid within {minutes} minutes"
-            )
+            after += await apply_transition(session, order, "CANCELLED", actor_role="system", actor_id=None, reason=reason)
     if orders:
-        log.info("unpaid orders cancelled", extra={"data": {"count": len(orders)}})
-        await run_after_commit("unpaid orders cancelled", after)
+        log.info("orders given up", extra={"data": {"count": len(orders), "reason": reason}})
+        await run_after_commit("orders given up", after)
     return len(orders)
 
 

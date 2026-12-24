@@ -15,6 +15,7 @@ from app.core.security import Principal, require_roles
 from app.core.time import utcnow
 from app.dispatch import queue, scoring, timing
 from app.dispatch.engine import free_riders, orders_waiting_near, reach_km
+from app.dispatch.fleets import EVERYBODY
 from app.dispatch.route import ACTIVE
 from app.models import Offer, Order, OrderEvent, Rider, owes_refund, still_open
 from app.orders import service as orders
@@ -192,8 +193,8 @@ async def surge(
 ) -> dict:
     """Counted exactly as the dispatcher counts it, for riders and orders of every fleet."""
     nearby = await nearby_online_riders(get_redis(), lat, lng, scoring.SURGE_AREA_KM)
-    supply = len(await free_riders(session, [r.id for r in nearby], None))
-    demand = await orders_waiting_near(session, lat, lng, scoring.SURGE_AREA_KM)
+    supply = len(await free_riders(session, [r.id for r in nearby], EVERYBODY))
+    demand = await orders_waiting_near(session, lat, lng, scoring.SURGE_AREA_KM, EVERYBODY)
     return {"area_km": scoring.SURGE_AREA_KM, **scoring.surge_level(demand, supply).as_dict()}
 
 
