@@ -41,20 +41,15 @@ from app.dispatch.route import ACTIVE
 from app.dispatch.timing import Stopwatch, trigger_of
 from app.models import Order, OrderEvent
 from app.orders.service import cancel_unpaid
+from app.orders.state_machine import TERMINAL
 from app.riders.locations import sweep_offline
-from app.tracking.state import (
-    TERMINAL,
-    load_order_states,
-    publish_ops_event,
-    publish_order_event,
-    publish_rider_event,
-    save_order_state,
-)
+from app.tracking.state import load_order_states, publish_order_event, publish_rider_event, save_order_state
 
 log = logging.getLogger("tomato.worker")
 
 SECOND_LOOK_SECONDS = 0.5
 LOST_AFTER_SECONDS = 2.0  # an order nobody has looked at: normally that takes milliseconds
+SURE_AFTER_SECONDS = 0.5  # an offer is closed, and milliseconds later its order is on the queue again
 
 EXPIRE_SQL = text(
     """
@@ -269,7 +264,6 @@ async def presence_once() -> list[str]:
             {"rider_ids": gone, "swept_at": swept_at},
         )
     for rider_id in gone:
-        await publish_ops_event(redis, {"type": "rider_offline", "rider_id": rider_id})
         carried = await load_order_states(redis, sorted(await redis.smembers(keys.rider_orders(rider_id))))
         for state in carried:
             if state and state["rider_id"] == rider_id and state["status"] in ACTIVE:
@@ -319,8 +313,12 @@ async def recover_once() -> int:
     redis = get_redis()
     await queue.drop_abandoned(redis)
     overdue = await _overdue()
-    if missing := overdue.keys() - await queue.planned(redis, list(overdue)):
-        # A search may have ended between the two questions, so the first one is asked again: who is left was lost.
+    missing = overdue.keys() - await queue.planned(redis, list(overdue))
+    if missing:
+        # Not lost yet: a search may have ended between the two questions, or an offer was just closed and the order is about
+        # to be queued. So both are asked again a moment later, the other way round. Who is left was lost.
+        await asyncio.sleep(SURE_AFTER_SECONDS)
+        missing -= await queue.planned(redis, list(missing))
         missing &= (await _overdue()).keys()
     lost = {order_id: searched for order_id, searched in overdue.items() if order_id in missing}
     for order_id, searched in lost.items():

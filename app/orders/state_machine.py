@@ -22,7 +22,6 @@ from app.core.errors import Conflict, Forbidden
 from app.core.security import Principal
 from app.models import Order
 
-FLOW = ("PLACED", "ACCEPTED", "READY", "PICKED_UP", "DELIVERED")
 TERMINAL = frozenset({"DELIVERED", "CANCELLED"})
 
 ALLOWED: dict[str, frozenset[str]] = {

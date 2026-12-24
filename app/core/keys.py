@@ -45,7 +45,6 @@ HTTP_COUNTS = "metrics:http"  # requests by route and status, and how long they 
 
 # Realtime pub/sub channels. One pattern subscription per API process covers them all.
 REALTIME_PATTERN = "rt:*"
-OPS_CHANNEL = "rt:ops"
 
 
 def close_channel(stream_id: str) -> str:

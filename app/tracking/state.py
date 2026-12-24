@@ -21,9 +21,8 @@ from app.core.redis import LuaScript
 from app.core.time import iso, to_epoch
 from app.dispatch.route import ACTIVE
 from app.models import Order
+from app.orders.state_machine import TERMINAL
 from app.tracking.eta import Eta, compute_eta
-
-TERMINAL = ("DELIVERED", "CANCELLED")
 
 # Only write the cached state if it is newer than what is there (two quick transitions
 # can finish their after-commit work out of order).
@@ -204,12 +203,3 @@ async def publish_order_event(
 async def publish_rider_event(redis: Redis, rider_id: object, payload: dict[str, Any]) -> None:
     payload = {"ts": iso(time.time()), **payload}
     await redis.publish(keys.rider_channel(rider_id), json.dumps(payload, default=str))
-
-
-async def publish_ops_event(redis: Redis, payload: dict[str, Any]) -> None:
-    payload = {"ts": iso(time.time()), **payload}
-    await redis.publish(keys.OPS_CHANNEL, json.dumps(payload, default=str))
-
-
-def as_uuid(value: object) -> uuid.UUID:
-    return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))

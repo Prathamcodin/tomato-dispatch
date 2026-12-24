@@ -291,6 +291,29 @@ async def test_an_order_whose_job_never_reached_the_queue_is_found_within_second
     assert counts["lost_orders_found"] == 1 and counts["searches"] == 1, counts
 
 
+@pytest.mark.parametrize("then", ["it is on the queue again", "somebody else has been asked already"])
+async def test_an_order_whose_offer_was_just_closed_is_not_taken_for_lost(client, then):
+    """The offer is closed in Postgres, and the order is on the queue a moment later. Whoever looks for lost orders between
+    the two finds one that nobody has and nobody is going to look at: a false alarm, once, in a load run."""
+    a = await actors(client, riders=2)
+    await everybody_online(client, a)
+    order = await ready_order(client, a["customers"][0], a["restaurants"][0])
+    await dispatch_order(uuid.UUID(order["id"]))
+    await clear_queue()
+    await sql("UPDATE offers SET status = 'EXPIRED', responded_at = now(), close_reason = 'timeout'")
+    await sql("UPDATE orders SET ready_at = now() - interval '31 seconds', last_dispatch_at = now() - interval '30 seconds'")
+
+    async def a_moment_later() -> None:
+        await asyncio.sleep(0.1)
+        if then == "it is on the queue again":
+            await queue.enqueue(get_redis(), order["id"], "offer_expired")
+        else:
+            assert (await dispatch_order(uuid.UUID(order["id"]))).outcome == "offered"
+
+    found, _ = await asyncio.gather(recover_once(), a_moment_later())
+    assert found == 0 and (await today(client))["lost_orders_found"] == 0
+
+
 async def test_a_worker_that_dies_with_its_jobs_loses_no_order(client):
     """One it had begun with, one it had only read, and one it never saw."""
     a = await actors(client, riders=5)
