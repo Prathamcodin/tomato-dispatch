@@ -32,7 +32,9 @@ from app.core.redis import get_redis  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base  # noqa: E402
 
-TABLES = "refresh_tokens, payment_events, idempotency_keys, order_events, offers, orders, riders, restaurants, customers, users"
+TABLES = ("refresh_tokens", "payment_events", "idempotency_keys", "order_events", "offers", "orders", "riders", "restaurants", "customers", "users")
+# Not TRUNCATE: that makes new files for every table and index. It took 0.4 s before every single test, and this takes 2 ms.
+EMPTY_ALL = text(f"DO $$ BEGIN {' '.join(f'DELETE FROM {table};' for table in TABLES)} END $$")
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -58,7 +60,7 @@ def database() -> None:
 async def client():
     async with app.router.lifespan_context(app):
         async with get_engine().begin() as conn:
-            await conn.execute(text(f"TRUNCATE {TABLES} CASCADE"))
+            await conn.execute(EMPTY_ALL)
         await get_redis().flushdb()
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=30) as c:

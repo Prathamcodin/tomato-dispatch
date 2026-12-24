@@ -31,7 +31,7 @@ from app.main import app
 from app.models import Rider
 from app.orders import service
 from app.tracking.hub import RealtimeHub, hub
-from tests.conftest import TABLES
+from tests.conftest import EMPTY_ALL
 from tests.helpers import actors, an_admin, auth, give, keyed, open_offers, pay, ping, place, ready_order, set_status
 
 
@@ -133,7 +133,7 @@ async def the_whole_app() -> AsyncIterator[httpx.AsyncClient]:
     """The API with its dispatch worker, from start to stop."""
     async with app.router.lifespan_context(app):
         async with get_engine().begin() as conn:
-            await conn.execute(text(f"TRUNCATE {TABLES} CASCADE"))
+            await conn.execute(EMPTY_ALL)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=30) as c:
             yield c
 
