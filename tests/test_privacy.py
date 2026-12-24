@@ -7,9 +7,11 @@ import pytest
 from sqlalchemy import text
 
 from app.core.db import session_factory
+from app.core.redis import get_redis
 from app.dispatch.engine import dispatch_order
 from app.models import Order
 from app.support.tools import SupportTools, load_context
+from app.tracking.state import load_order_state, tracking_payload
 from tests.helpers import accept, actors, an_admin, auth, give, keyed, pay, ping, put_restaurant_at, ready_order, set_status
 from tests.test_tracking import events_of
 
@@ -43,6 +45,38 @@ async def test_a_rider_with_an_open_offer_sees_only_what_they_need_to_decide(cli
     assert body["customer_id"] is None and body["notes"] is None and body["rider"] is None
     assert (await codes(client, order, near))[1:] == [403, 403]  # no timeline and no live tracking before accepting
     assert await codes(client, order, far) == [403, 403, 403]  # never asked
+
+
+async def test_a_rider_is_seen_in_the_order_they_carry_and_not_in_the_one_before(client):
+    """One list, one customer, one rider: where they are is shown with one order, and with the finished one no more."""
+    a = await actors(client, riders=1)
+    rest, cust, rider = a["restaurants"][0], a["customers"][0], a["riders"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    before, now = [await ready_order(client, cust, rest) for _ in range(2)]
+    for order in (before, now):
+        await give(client, order, rider)
+        await set_status(client, order, rider, "PICKED_UP")
+    await set_status(client, before, rider, "DELIVERED")
+    listed = {o["id"]: o["rider"] for o in (await client.get("/api/orders", headers=auth(cust))).json()["orders"]}
+    assert listed[now["id"]]["lat"] is not None and (listed[before["id"]]["lat"], listed[before["id"]]["lng"]) == (None, None)
+
+    # And should somebody hand the position of a rider to a live event of a finished order: it is left out there too.
+    where = {"id": rider["id"], "lat": 12.97, "lng": 77.59, "online": True}
+    states = [await load_order_state(get_redis(), order["id"]) for order in (now, before)]
+    assert [tracking_payload("snapshot", state, where)["rider"] is None for state in states] == [False, True]
+
+
+async def test_only_ops_read_in_the_history_who_was_asked(client):
+    _, cust, near, _, order = await two_riders(client)
+    await dispatch_order(uuid.UUID(order["id"]))
+
+    async def told(who: dict) -> dict:
+        history = (await client.get(f"/api/orders/{order['id']}/events", headers=auth(who))).json()["events"]
+        return next(event["data"] for event in history if event["type"] == "offer_created")
+
+    ops, customer = await told(an_admin()), await told(cust)
+    assert ops["rider_id"] == near["id"] and ops["distance_km"] == 0 and "score" in ops and "why" in ops
+    assert not {"rider_id", "distance_km", "score", "why", "batch_with"} & set(customer)
 
 
 @pytest.mark.parametrize("how", ["declined", "deadline_passed", "expired"])

@@ -14,6 +14,7 @@ from app.core.config import settings
 from app.core.redis import get_redis
 from app.dispatch import queue
 from app.dispatch.worker import consumer_name
+from app.ops import health
 from app.ops.health import Problem, find_problems, ready
 from app.watch import LOOKS_BEFORE_OVER, REPEAT_SECONDS, Alarms, Watch, payload
 from tests.helpers import actors, an_admin, auth, pay, place, ready_order, sql
@@ -91,6 +92,38 @@ async def test_nothing_is_wrong_on_a_healthy_system(client):
     assert await codes() == set()
     r = await client.get("/api/ops/health", headers=auth(an_admin()))
     assert r.json() == {"ok": True, "problems": []}
+
+
+async def test_a_store_that_is_away_is_told_once_and_not_by_everything_that_needs_it(client, monkeypatch):
+    await a_worker_asks_for_jobs()
+
+    async def away() -> None:
+        raise ConnectionError("refused")
+
+    with monkeypatch.context() as postgres:
+        postgres.setattr(health, "ping", away)
+        (problem,) = await find_problems()
+        assert (problem.code, problem.message, problem.critical) == ("DATABASE_DOWN", "PostgreSQL does not answer (ConnectionError)", True)
+    with monkeypatch.context() as redis:
+        redis.setattr(get_redis(), "ping", away)
+        assert await codes() == {"REDIS_DOWN"}
+    with monkeypatch.context() as slow:
+
+        async def stands_still() -> None:
+            await asyncio.sleep(60)
+
+        slow.setattr(health, "CHECK_TIMEOUT", 0.1)
+        slow.setattr(health, "ping", stands_still)
+        assert [(p.code, "TimeoutError" in p.message) for p in await find_problems()] == [("DATABASE_DOWN", True)]
+
+        async def breaks() -> list[Problem]:
+            raise ValueError
+
+        slow.setattr(health, "ping", get_redis().ping)
+        slow.setattr(health, "_rules", breaks)
+        (problem,) = await find_problems()
+        assert (problem.code, problem.critical) == ("CHECK_FAILED", False)
+    assert await codes() == set()
 
 
 async def test_one_message_when_it_breaks_and_one_when_it_is_over(watched):

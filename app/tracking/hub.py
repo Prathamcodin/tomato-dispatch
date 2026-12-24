@@ -110,11 +110,12 @@ class RealtimeHub:
             pubsub = redis.pubsub()
             try:
                 await pubsub.psubscribe(keys.REALTIME_PATTERN)
-                self._tried.set()
-                backoff = 0.5
                 async for message in pubsub.listen():
-                    if message.get("type") == "pmessage":
+                    if message["type"] == "pmessage":
                         self._deliver(message["channel"], message["data"])
+                    elif message["type"] == "psubscribe":  # Redis says yes. Until then it was only asked, and nothing would arrive
+                        self._tried.set()
+                        backoff = 0.5
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

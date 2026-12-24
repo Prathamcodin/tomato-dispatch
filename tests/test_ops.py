@@ -3,20 +3,24 @@
 import asyncio
 import random
 import re
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
+from app.core import keys
 from app.core.config import settings
+from app.core.redis import get_redis
 from app.dispatch.engine import dispatch_order
+from app.dispatch.worker import run_job
 from app.main import create_app
 from app.models import Order, OrderEvent
 from app.ops import live
 from app.support.delays import LABELS, classify
 from app.tracking.eta import promised_seconds
-from tests.helpers import actors, an_admin, auth, give, ping, place, ready_order, set_status, sql
+from tests.helpers import actors, an_admin, auth, give, pay, ping, place, ready_order, set_status, sql
 
 MINUTE = 60
 
@@ -64,6 +68,26 @@ async def test_unpaid_orders_do_not_hide_the_late_ones(client):
     assert body["count"] == 200 and body["truncated"] is True  # there are more than the limit, and it says so
     everything = (await client.get("/api/ops/delays?limit=1000", headers=auth(an_admin()))).json()
     assert everything["count"] >= 252 and everything["truncated"] is False
+
+
+async def test_the_reasons_of_an_open_order_come_from_where_its_rider_is_now(client):
+    a = await actors(client, riders=1)
+    rest, rider = a["restaurants"][0], a["riders"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    order = await ready_order(client, a["customers"][0], rest)
+    await give(client, order, rider)
+    await sql("UPDATE orders SET promised_at = now() - interval '10 minutes'")
+
+    async def reasons() -> set[str]:
+        (seen,) = (await client.get("/api/ops/delays", headers=auth(an_admin()))).json()["orders"]
+        return {reason["code"] for reason in seen["reasons"]}
+
+    assert await reasons() == set()  # they are there, and we hear from them
+    await ping(client, rider, rest["lat"] + 0.04, rest["lng"])
+    assert await reasons() == {"RIDER_FAR_FROM_RESTAURANT"}
+    await get_redis().zadd(keys.RIDERS_SEEN, {rider["id"]: time.time() - 90})
+    await get_redis().hset(keys.rider_location(rider["id"]), "ts", time.time() - 90)
+    assert await reasons() == {"RIDER_OFFLINE"}
 
 
 # ---------- delivered orders ----------
@@ -250,6 +274,46 @@ async def test_the_admin_sees_every_online_rider_and_what_they_have(client):
         asked["id"]: (0, 1, 2, rest["lat"], rest["lng"], 0.0),
     }
     assert all(r["name"] and r["fleet"] for r in seen["riders"])
+
+
+async def test_the_overview_adds_up(client):
+    a = await actors(client, riders=3, capacity=1)
+    cust, rest, (first, second, far) = a["customers"][0], a["restaurants"][0], a["riders"]
+    empty = (await client.get("/api/ops/overview", headers=auth(an_admin()))).json()
+    assert empty["orders_by_status"] == {} and empty["avg_seconds_ready_to_assigned"] is None and empty["first_offer_ms"] is None
+    await ping(client, first, rest["lat"], rest["lng"])
+    delivered = await ready_order(client, cust, rest)
+    await give(client, delivered, first)
+    for status in ("PICKED_UP", "DELIVERED"):
+        await set_status(client, delivered, first, status)
+    await sql("UPDATE orders SET assigned_at = ready_at + interval '30 seconds'")
+    await ping(client, second, rest["lat"] + 0.001, rest["lng"])
+    asked = await ready_order(client, cust, rest)
+    await run_job((await get_redis().xrange(keys.DISPATCH_STREAM))[-1][1])  # as a worker does it, with a stopwatch
+    await place(client, cust, rest)
+    cancelled = await place(client, cust, rest)
+    await pay(client, cancelled)
+    await set_status(client, cancelled, cust, "CANCELLED")
+    await ping(client, far, rest["lat"] + 0.02, rest["lng"])
+    seen = (await client.get("/api/ops/overview", headers=auth(an_admin()))).json()
+    assert seen["orders_by_status"] == {"DELIVERED": 1, "READY": 1, "PLACED": 1, "CANCELLED": 1}
+    assert (seen["riders_online"], seen["open_offers"], seen["offers_by_outcome"]) == (3, 1, {"ACCEPTED": 1, "PENDING": 1})
+    assert seen["avg_seconds_ready_to_assigned"] == 30.0 and seen["first_offer_ms"] > 0
+    assert (seen["refunds_due"], seen["refund_amount_due"]) == (1, cancelled["total"])
+    assert seen["invariants"] == {"orders_with_two_accepted_offers": 0, "riders_over_capacity": 0}
+    await sql("ALTER TABLE riders DROP CONSTRAINT ck_riders_load_within_capacity")  # so that a broken rule can be seen at all
+    await sql("DROP INDEX uq_offers_one_accepted_per_order")
+    try:
+        await sql("UPDATE riders SET active_orders = 2 WHERE id = :id", id=uuid.UUID(far["id"]))
+        await sql("UPDATE offers SET status = 'ACCEPTED', order_id = :id", id=uuid.UUID(asked["id"]))
+        broken = (await client.get("/api/ops/overview", headers=auth(an_admin()))).json()["invariants"]
+        assert broken == {"orders_with_two_accepted_offers": 1, "riders_over_capacity": 1}
+        assert "RULE_BROKEN" in {p["code"] for p in (await client.get("/api/ops/health", headers=auth(an_admin()))).json()["problems"]}
+    finally:
+        await sql("DELETE FROM offers")
+        await sql("UPDATE riders SET active_orders = 0")
+        await sql("ALTER TABLE riders ADD CONSTRAINT ck_riders_load_within_capacity CHECK (active_orders >= 0 AND active_orders <= capacity)")
+        await sql("CREATE UNIQUE INDEX uq_offers_one_accepted_per_order ON offers (order_id) WHERE status = 'ACCEPTED'")
 
 
 async def test_many_viewers_cost_one_look(client, monkeypatch):

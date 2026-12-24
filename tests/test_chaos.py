@@ -125,7 +125,7 @@ class World:
         order_id = self.pick(await self.orders_where("status = 'ACCEPTED'"))
         if order_id:
             r = await set_status(self.c, {"id": order_id}, self.order(order_id)["restaurant"], "READY")
-            assert r.status_code == 200, r.text
+            assert r.status_code == 200 or r.json()["error"]["details"]["from"] == "CANCELLED", r.text  # at the very same moment
 
     async def cancel(self) -> None:
         order_id = self.pick(await self.orders_where("status NOT IN ('DELIVERED', 'CANCELLED')"))

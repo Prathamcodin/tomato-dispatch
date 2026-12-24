@@ -26,7 +26,6 @@ class AppError(Exception):
         message: str,
         *,
         code: str | None = None,
-        status_code: int | None = None,
         details: Any = None,
         headers: dict[str, str] | None = None,
     ) -> None:
@@ -34,8 +33,6 @@ class AppError(Exception):
         self.message = message
         if code:
             self.code = code
-        if status_code:
-            self.status_code = status_code
         self.details = details
         self.headers = headers
 

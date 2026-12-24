@@ -7,6 +7,7 @@ import uuid
 
 from sqlalchemy import update
 
+from app.core.config import settings
 from app.core.db import session_factory
 from app.models import Restaurant
 from app.payments.signature import signature_header
@@ -52,7 +53,9 @@ async def test_malformed_or_missing_signature(client):
         assert r.status_code == 401 and r.json()["error"]["code"] == "MALFORMED_SIGNATURE", header
 
 
-async def test_a_second_copy_of_an_event_is_acknowledged_and_changes_nothing(client):
+async def test_a_copy_changes_nothing_and_its_signature_says_who_sent_it(client):
+    """A provider who never got our answer signs again, with the time of now: that is a retry, and an error would make it try
+    for ever. The very same signature is a recording of a request, played again."""
     a = await actors(client)
     order = await place(client, a["customers"][0], a["restaurants"][0])
     raw, now = webhook_body(order["id"], order["total"], event_id="evt_same"), int(time.time())
@@ -67,6 +70,22 @@ async def test_a_second_copy_of_an_event_is_acknowledged_and_changes_nothing(cli
     assert (seen["amount_paid"], seen["refund_due"], seen["status"]) == (order["total"], 0, "ACCEPTED")
     events = (await client.get(f"/api/orders/{order['id']}/events", headers=auth(a["customers"][0]))).json()["events"]
     assert sum(e["type"] == "payment" for e in events) == 1
+
+
+async def test_the_pretend_payment_works_in_test_mode_and_nowhere_else(client, monkeypatch):
+    a = await actors(client, customers=2)
+    cust, other = a["customers"]
+    order = await place(client, cust, a["restaurants"][0])
+
+    async def pretend(who: dict):
+        return await client.post("/api/payments/mock/pay", json={"order_id": order["id"]}, headers=auth(who))
+
+    monkeypatch.setattr(settings, "eval_mode", False)  # as on a real server: nobody eats for free there
+    assert [(await pretend(who)).status_code for who in (cust, an_admin())] == [404, 404]
+    assert (await client.get(f"/api/orders/{order['id']}", headers=auth(cust))).json()["payment_status"] == "PENDING"
+    monkeypatch.setattr(settings, "eval_mode", True)
+    assert (await pretend(other)).status_code == 403
+    assert (await pretend(cust)).json()["payment_status"] == "PAID"
 
 
 async def test_ten_identical_deliveries_at_once_take_effect_once(client):
@@ -149,7 +168,9 @@ async def test_cancelling_a_paid_order_marks_the_refund(client):
     # Money that arrives after the cancellation is owed back too, and a failed attempt later does not hide that.
     late = await send_webhook(client, webhook_body(unpaid["id"], unpaid["total"]))
     assert late.json()["payment_status"] == "REFUND_DUE" and late.json()["order_status"] == "CANCELLED"
-    failed = await send_webhook(client, webhook_body(unpaid["id"], unpaid["total"], kind="payment.failed"))
+    for amount in (unpaid["total"], None):  # nothing was paid, so nobody has to say how much
+        failed = await send_webhook(client, webhook_body(unpaid["id"], amount, kind="payment.failed"))
+        assert failed.status_code == 200, failed.text
     assert failed.json()["payment_status"] == "REFUND_DUE"
     overview = (await client.get("/api/ops/overview", headers=auth(an_admin()))).json()
     assert overview["refunds_due"] == 2
@@ -188,8 +209,12 @@ async def test_money_paid_twice_or_too_much_is_flagged_for_a_refund(client):
     assert overview["refunds_due"] == 3 and overview["refund_amount_due"] == 5010.5
     listed = (await client.get("/api/orders?refund_due=true", headers=auth(an_admin()))).json()["orders"]
     assert {o["id"] for o in listed} == {twice["id"], too_much["id"], in_parts["id"]}
-    # Cancelling owes them everything they paid, not just the extra.
+    # Cancelling owes them everything they paid, not just the extra. And nothing to somebody who has not paid.
     assert (await set_status(client, twice, rest, "CANCELLED")).json()["refund_due"] == 200
+    unpaid = await place(client, cust, rest, price=100)
+    assert (await set_status(client, unpaid, cust, "CANCELLED")).json()["refund_due"] == 0
+    listed = (await client.get("/api/orders?refund_due=true", headers=auth(an_admin()))).json()["orders"]
+    assert {o["id"] for o in listed} == {twice["id"], too_much["id"], in_parts["id"]}
 
 
 async def test_an_event_id_that_was_used_for_another_payment_is_refused(client):

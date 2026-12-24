@@ -19,11 +19,12 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
-from app.core import db
+from app.core import after, db
 from app.core import redis as redis_module
 from app.core.config import settings
 from app.core.db import any_of, close_db, get_engine, init_db, session_factory
 from app.core.logging import JsonFormatter
+from app.core.middleware import RequestContextMiddleware
 from app.core.redis import close_redis, get_redis, init_redis
 from app.dispatch import worker
 from app.dispatch.worker import reconcile_once
@@ -172,10 +173,10 @@ async def test_the_app_stops_even_when_a_cancel_gets_lost():
             pass
 
         async def listen(self) -> AsyncIterator[dict]:
+            yield {"type": "psubscribe"}
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.sleep(3600)
             await asyncio.sleep(3600)
-            yield {}
 
     listener = RealtimeHub()
     await listener.start(Deaf())
@@ -501,6 +502,34 @@ async def test_a_crash_is_a_clean_500_whose_id_is_in_the_log(client, monkeypatch
     assert crash["request_id"] == error["request_id"] and "nobody expected" in crash["exc"]
 
 
+@pytest.mark.parametrize(
+    "path, status, ms, level",
+    [
+        ("/api/orders", 201, 1000, "INFO"), ("/api/orders", 201, 1001, "WARNING"), ("/api/orders", 404, 5, "INFO"), ("/api/orders", 500, 5, "WARNING"),
+        ("/api/riders/1/location", 200, 5, None), ("/api/riders/1/location", 200, 1001, "WARNING"), ("/api/riders/1/location", 503, 5, "WARNING"),
+        ("/api/orders/1/track", 200, 600_000, "INFO"),
+    ],
+)  # fmt: skip
+def test_the_log_points_out_what_failed_or_took_too_long(caplog, path, status, ms, level):
+    """Pings come every few seconds from every rider, so the good ones are left out. A live stream is long, not slow."""
+    caplog.set_level(logging.INFO, logger="tomato.request")
+    RequestContextMiddleware._log({"method": "GET", "path": path}, status, ms)
+    assert [record.levelname for record in caplog.records] == ([level] if level else [])
+
+
+async def test_nobody_waits_for_redis_again_while_it_is_known_to_be_away(monkeypatch):
+    """The first request found out, which took seconds. The next ones must not find out for themselves."""
+    tried = []
+
+    async def step() -> None:
+        tried.append(1)
+
+    for away, expected in ((True, 0), (False, 2)):
+        monkeypatch.setattr(after, "redis_is_away", lambda away=away: away)
+        await after.run_after_commit("a test", [step, step])
+        assert len(tried) == expected
+
+
 async def test_strange_request_ids_are_replaced_and_good_ones_kept(client):
     kept = await client.get("/healthz", headers={"X-Request-ID": "trace-123"})
     assert kept.headers["X-Request-ID"] == "trace-123"
@@ -526,3 +555,7 @@ async def test_ops_can_take_an_order_back_from_a_rider_who_vanished(client):
     assert (await set_status(client, order, gone, "PICKED_UP")).status_code == 403
     assert (await client.post(url, headers=auth(an_admin()))).status_code == 200
     assert (await set_status(client, order, backup, "PICKED_UP")).status_code == 403
+    history = (await client.get(f"/api/orders/{order['id']}/events", headers=auth(an_admin()))).json()["events"]
+    assert [event["data"] for event in history if event["type"] == "rider_released"] == [
+        {"rider_id": gone["id"], "reason": "phone is dead"}, {"rider_id": backup["id"], "reason": "taken back by ops"},
+    ]  # fmt: skip

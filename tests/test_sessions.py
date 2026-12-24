@@ -166,6 +166,15 @@ async def test_there_is_only_the_admin_that_the_settings_name(client, monkeypatc
     assert (await log_in(client, "new@example.com", "new-password")).status_code == 401
 
 
+@pytest.mark.parametrize(("email", "password"), [(None, None), ("new@example.com", None), (None, "new-password"), ("", "")])
+async def test_half_an_admin_in_the_settings_changes_nothing(client, monkeypatch, email, password):
+    await admin_is(monkeypatch, "boss@example.com", "first-password")
+    await admin_is(monkeypatch, email, password)
+    assert (await log_in(client, "boss@example.com", "first-password")).json()["role"] == "admin"  # and nobody is locked out
+    async with session_factory()() as s:
+        assert (await s.scalars(text("SELECT email FROM users WHERE role = 'admin'"))).all() == ["boss@example.com"]
+
+
 async def test_an_admin_address_that_belongs_to_a_customer_is_reported(client, monkeypatch, caplog):
     """The unique index refuses the second account, and that was taken for another process being faster: no admin, and not a word."""
     await admin_is(monkeypatch, "boss@example.com", "the-password")

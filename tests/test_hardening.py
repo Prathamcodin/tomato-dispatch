@@ -5,6 +5,7 @@ import asyncio
 import time
 import uuid
 
+import pytest
 from sqlalchemy import select
 
 from app.core import keys
@@ -151,8 +152,8 @@ async def test_limits_still_hold_while_redis_is_away(client, monkeypatch):
     assert 429 in codes, codes
 
 
-
-async def test_the_stream_limit_holds_over_all_api_processes(client):
+@pytest.mark.parametrize("sixth_opens", ["on another process", "where the oldest is"])
+async def test_the_stream_limit_holds_over_all_api_processes(client, sixth_opens):
     """Two hubs stand for two API processes. Six streams of one person on one order: the oldest closes, wherever it is."""
     from app.tracking.hub import RealtimeHub
 
@@ -168,8 +169,9 @@ async def test_the_stream_limit_holds_over_all_api_processes(client):
             opened.append(queue)
             await asyncio.sleep(0.02)  # the oldest goes first: they need different times, also by a clock with coarse ticks (Windows)
         assert all(q.empty() for q in opened)  # five are allowed
-        newest = second.subscribe(channel, person)
-        await second.claim(redis, channel, person, newest)
+        there = second if sixth_opens == "on another process" else first
+        newest = there.subscribe(channel, person)
+        await there.claim(redis, channel, person, newest)
         for _ in range(50):
             if not opened[0].empty():
                 break

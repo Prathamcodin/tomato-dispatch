@@ -12,12 +12,14 @@ from sqlalchemy import delete, false, func, select, text, update
 
 from app.core import keys
 from app.core.db import close_db, session_factory
+from app.core.geo import offset_point
 from app.core.redis import get_redis
 from app.dispatch import engine, queue
 from app.dispatch.engine import dispatch_order, retry_delay, work_for
 from app.dispatch.timing import STAGES
 from app.dispatch.worker import expire_offers, presence_once, reconcile_once, retry_once, run_job, run_worker, serve_riders_once
 from app.models import Offer, Order, OrderEvent, Rider
+from app.orders.service import cancel_unpaid
 from app.riders.locations import everybody_online, nearby_online_riders, place_at_start, sweep_offline
 from tests.helpers import (
     accept,
@@ -27,7 +29,9 @@ from tests.helpers import (
     clear_queue,
     give,
     open_offers,
+    pay,
     ping,
+    place,
     put_restaurant_at,
     ready_order,
     set_status,
@@ -57,6 +61,18 @@ async def test_who_is_near_and_who_is_online(client):
     online = await everybody_online(get_redis())
     assert set(online) == {rider["id"] for rider in (far, near, away, placed)}
     assert online[near["id"]] == {"lat": lat + km, "lng": lng, "speed_kmh": 0.0}
+
+
+async def test_the_map_shows_every_rider_of_a_big_city(client):
+    """They come in pages of a few hundred."""
+    city = {str(uuid.uuid4()): time.time() for _ in range(1_700)}
+    async with get_redis().pipeline(transaction=False) as pipe:
+        pipe.zadd(keys.RIDERS_SEEN, city)
+        for rider in city:
+            pipe.hset(keys.rider_location(rider), mapping={"lat": 12.9, "lng": 77.6, "speed_kmh": 21.04})
+        await pipe.execute()
+    online = await everybody_online(get_redis())
+    assert set(online) == set(city) and {rider["speed_kmh"] for rider in online.values()} == {21.0}
 
 
 async def test_a_search_is_not_held_up_by_new_database_connections(client, monkeypatch):
@@ -840,6 +856,38 @@ async def test_an_order_offered_a_moment_ago_by_another_worker_is_not_offered_ag
     assert sorted(map(str, pending)) == sorted([waiting["id"], new["id"]])
 
 
+async def test_somebody_who_only_refers_to_a_row_holds_up_nobody(client):
+    """Whoever saves an offer or an event takes a light lock (KEY SHARE) on the order and the rider that it names. Our own locks
+    (FOR NO KEY UPDATE) get along with it. FOR UPDATE would not: everything here would wait until the other one is done, and a
+    search would take the order for busy."""
+
+    async def meanwhile(what):
+        async with session_factory()() as somebody, somebody.begin():
+            for table in ("orders", "riders", "offers"):
+                await somebody.execute(text(f"SELECT 1 FROM {table} FOR KEY SHARE"))
+            return await asyncio.wait_for(what, 5)
+
+    a = await actors(client, riders=1, restaurants=2, capacity=2)
+    rider, (there, here), cust = a["riders"][0], a["restaurants"], a["customers"][0]
+    (waiting,) = await orders_left_waiting(client, {**a, "restaurants": [there]}, [(0.1, 10)])
+    await put_restaurant_at(here, *KITCHEN)
+    await ping(client, rider, *KITCHEN)
+    new, unpaid = await place(client, cust, here), await place(client, cust, here)
+    assert (await meanwhile(pay(client, new))).status_code == 200
+    assert (await meanwhile(set_status(client, new, here, "READY"))).status_code == 200
+
+    result = await meanwhile(dispatch_order(uuid.UUID(new["id"])))
+    assert (result.outcome, result.order_id) == ("gave_way", uuid.UUID(waiting["id"]))  # it has waited longer
+    assert (await meanwhile(accept(client, rider, result.offer_id))).status_code == 200
+    result = await meanwhile(dispatch_order(uuid.UUID(new["id"])))
+    assert result.outcome == "offered"
+    no = client.post(f"/api/riders/{rider['id']}/offers/{result.offer_id}/decline", headers=auth(rider))
+    assert (await meanwhile(no)).status_code == 200
+
+    await sql("UPDATE orders SET updated_at = now() - interval '1 hour' WHERE id = :id", id=uuid.UUID(unpaid["id"]))
+    assert await meanwhile(cancel_unpaid()) == 1
+
+
 # ---------- the slow lane: orders nobody can take
 
 
@@ -895,6 +943,45 @@ async def test_a_rider_who_rides_into_range_is_found_by_the_next_retry(client):
     await ping(client, rider, rest["lat"], rest["lng"])
     await make_due([order_id])
     await retry_once()
+    assert [o["order_id"] for o in await open_offers(client, rider)] == [order_id]
+
+
+@pytest.mark.parametrize(("km", "found"), [(7.5, True), (-7.5, True), (8.5, False)])
+async def test_an_order_in_the_east_or_west_is_as_near_as_one_in_the_north(client, km, found):
+    """A degree of longitude gets shorter to the north: 108 km in Bengaluru, and 98 in Delhi."""
+    a = await actors(client, riders=1)
+    rider, rest = a["riders"][0], a["restaurants"][0]
+    there = offset_point(28.6, 77.2, abs(km), 90 if km > 0 else 270)
+    await put_restaurant_at(rest, *there)
+    order = await ready_order(client, a["customers"][0], rest, drop=there)
+    assert (await dispatch_order(uuid.UUID(order["id"]))).outcome == "no_rider"
+    await ping(client, rider, 28.6, 77.2)
+    assert (await work_for(uuid.UUID(rider["id"])))[1] == ([uuid.UUID(order["id"])] if found else [])
+
+
+async def test_nobody_looks_for_work_for_a_rider_who_is_not_there(client):
+    a = await actors(client, riders=2)
+    silent, unknown = (uuid.UUID(rider["id"]) for rider in a["riders"])
+    rest = a["restaurants"][0]
+    (order_id,) = await waiting_orders(client, a, 1)
+    await ping(client, a["riders"][0], rest["lat"], rest["lng"])
+    assert await work_for(silent) == (2, [uuid.UUID(order_id)])
+    await get_redis().zadd(keys.RIDERS_SEEN, {str(silent): time.time() - 61})
+    assert await work_for(silent) == (0, [])
+    await get_redis().delete(keys.rider_location(unknown))  # as if they had never sent a position
+    assert await work_for(unknown) == (0, [])
+
+
+async def test_an_order_that_redis_has_forgotten_is_searched_for_all_the_same(client):
+    """The glance works from what is cached. When in doubt it says: search."""
+    a = await actors(client, riders=1)
+    rider, rest = a["riders"][0], a["restaurants"][0]
+    (order_id,) = await waiting_orders(client, a, 1)
+    await ping(client, rider, rest["lat"], rest["lng"])
+    await clear_queue()  # so that nobody but the next retry can bring them together
+    await get_redis().delete(keys.order_track(order_id))
+    await make_due([order_id])
+    assert await retry_once() == 1
     assert [o["order_id"] for o in await open_offers(client, rider)] == [order_id]
 
 
