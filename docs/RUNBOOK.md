@@ -92,7 +92,7 @@ streams end with "restarting", and browsers open them again by themselves. A ver
 within three minutes, is thrown away before anybody has met it. `sudo tomato rollback` goes back later on, in the same way. If
 an update is cut off in the middle, because you lost the connection for example, the app goes on working: run it again.
 
-Still not in the evening rush: for a minute or two there are two apps, which takes 400 MB and at times a whole processor. And if
+Still not in the evening rush: for a minute or two there are two apps, which takes 600 MB and at times a whole processor. And if
 the update changes the settings of PostgreSQL, Redis or Caddy, those restart, which is a few seconds without an answer. An
 hourly backup that is under way is stopped, because a migration would have to wait for it, and is made again afterwards.
 

@@ -13,10 +13,11 @@ Open `/` on a server in test mode. (On your own computer: `docker compose up --b
 
 1. **Watch** one order from the payment to the door, two orders on one trip, or more orders than riders. Your browser plays
    the customers, the restaurant and the riders with real requests, and the server says why it asked this rider and not another.
-2. **Check every point of the brief** with one button: 24 checks in 40 seconds, in the order of the brief's own table, each with
+2. **Ask support anything,** in English, Hindi or Hinglish, and type as sloppily as you like. The page shows what the question was taken for.
+3. **Check every point of the brief** with one button: 25 checks in 40 seconds, in the order of the brief's own table, each with
    the requests and the answers. Among them: twenty dispatchers at once, a late accept after a real wait of 30 seconds, forged and
    replayed payments, and a server and a worker that die at the worst moment.
-3. **See a rush evening twice,** at `/evening`: under our first dispatch rule, and under the one that a test city found.
+4. **See a rush evening twice,** at `/evening`: under our first dispatch rule, and under the one that a test city found.
 
 ![The same rush evening at 21:02: under the old rule 78 meals are waiting for a rider, under the new one 26](docs/images/evening.png)
 
@@ -34,6 +35,7 @@ Then there are the API docs (`/docs`, `/redoc`), a public live map (`/live`, tes
 | **[Why this rider?](#why-this-rider)** | Every choice explains itself: `GET /api/orders/{id}/dispatch` says who was asked, who stood nearer, and why not them |
 | **[An ETA that learns](#live-tracking-and-eta)** | From the last deliveries around the restaurant. In a rush it is wrong by half as much |
 | **[Support in English, Hindi and Hinglish](#ai-support-and-delay-reasons)** | Claude looks the order up through tools, and code checks every fact and number in its answer. Without Claude there is a plain answer from the same data |
+| **[A small model of our own](#our-own-small-model)** | "bruh its been forever": what does that customer want? Word rules understood 16 of 60 questions like this. With a small model that we trained ourselves it is **58 of 60**. It only says what a question is about, so it cannot invent an answer |
 
 **Stack:** Python 3.12, FastAPI, PostgreSQL 16 (SQLAlchemy 2 async, Alembic), Redis 7 (GEO, Streams, pub/sub), Claude for AI support.
 One deployable with clear modules; the dispatch worker is a process of its own.
@@ -118,7 +120,7 @@ Test riders are online where the hook put them for 60 s, and longer with every l
 | **M4** Nearest free rider first, 30 s to accept, safe in parallel | done | `test_dispatch`, `test_queue`, `test_every_order`, and the [load runs](#the-load-simulator) |
 | **M5** Live tracking with an ETA that updates | done, with SSE | `test_tracking`, `test_usual`, and the load runs, which follow 20 orders live |
 | **M6** Signed payment webhook, each event once, no cooking before the payment | done | `test_payments` |
-| **M7** Support answers from real order data through tool calls, delay reasons for ops | done. Claude needs `ANTHROPIC_API_KEY`; without it, plain answers from the same data | `test_support`, `test_support_matrix`, `test_support_hindi`, `test_ops` |
+| **M7** Support answers from real order data through tool calls, delay reasons for ops | done. Claude needs `ANTHROPIC_API_KEY`; without it, plain answers from the same data | `test_support`, `test_support_matrix`, `test_support_hindi`, `test_reader`, `test_ops` |
 | **G1** Tests for dispatch races | done | [`test_every_order`](#every-order-of-events), `test_dispatch`, `test_queue`, `test_chaos` |
 | **G2** Simulator with 200 orders and 100 moving riders | done, usually with 300 orders | `scripts/simulate.py`; `test_simulator` checks that it notices what is wrong |
 | **Bonus** Two orders on one route, surge, rate limits | done | the start page, `scripts/demo_bonus.py`, `test_route`, `test_dispatch`, `test_ratelimit` |
@@ -448,7 +450,39 @@ answer's `language` says how the question was understood.
 The `status` field always comes from the database, and `evidence` holds what every tool returned, so anybody can check
 the answer against it.
 
-**Delay classification for ops** (`GET /api/ops/delays`, also used by the `get_delay_analysis` tool) works from
+### Our own small model
+
+Who understands the customer when there is no Claude key? At first only word rules did. They know "cancel my order", but not
+"ditch my order", and nobody can write a rule for everything. So a small language model of our own reads the question now. It
+understands "ditch", "the chicken was rancid" and "i want my dough back", although none of these words is in its practice questions.
+
+- **What it is:** two readers whose chances are multiplied, so a topic has to convince both. One knows what words mean: an open model
+  with 23 million numbers (all-MiniLM-L6-v2, Apache License 2.0), which we taught our 19 topics. The other knows how words are spelled:
+  it learned from nothing but our practice questions which groups of letters are typical for a topic, and so "nahi", "nhi" and "nahin"
+  are nearly the same to it.
+- **How it learned:** from about 2,750 practice questions, nearly half of them in Hindi and Hinglish. That takes ten minutes on a laptop without a
+  graphics card ([`training/`](training/README.md)). Hindi letters become Latin ones first: "मेरा ऑर्डर कहाँ है" is read as "mera order kahan hai".
+- **What it does:** it says what a question is about, and how sure it is. Below 50% the word rules decide.
+- **What it cannot do:** write. The answer is put together from the database, as always. It can misunderstand a question, but it
+  cannot invent a status.
+- **How it runs:** inside the API, about 10 ms a question on one processor. Reading means multiplying tables of numbers, and that is
+  written out in one short file ([`app/support/reader.py`](app/support/reader.py)), so the server needs no AI library.
+
+| Questions that it never practised, and how many were understood | Word rules alone | With our model |
+|---|---|---|
+| 50 typical ones, put together by me | 36 at first, 48 with new rules | **50** (41 at first) |
+| 60 casual ones, like "bruh its been forever" | 16 | **58** |
+| 60 casual ones in Hinglish and Hindi, like "yaar had hai do ghante lag gaye" | 21 | **57** |
+| 3,603 from a public dataset, by other people and for shops in general | 68% | **80%** |
+
+The last row is the honest one: nobody here wrote those questions, and nothing was changed because of them. (Claude helped to write the
+practice questions and wrote the casual ones, so real customers will do worse there.) Every plain answer says
+who read the question: `"understood": {"topics": ["cancel"], "by": "our model", "sure": 0.93}`. More about it, and what else we tried:
+[docs/MEASUREMENTS.md](docs/MEASUREMENTS.md#what-does-the-customer-mean).
+
+### Delay reasons for ops
+
+**Delay classification** (`GET /api/ops/delays`, also used by the `get_delay_analysis` tool) works from
 real timestamps and events, and every reason carries its evidence: PAYMENT_PENDING,
 RESTAURANT_CONFIRMATION_DELAY, KITCHEN_DELAY, NO_RIDER_NEARBY, WAITING_FOR_RIDER_ANSWER, RIDERS_NOT_ACCEPTING,
 ASSIGNMENT_DELAY, RIDER_OFFLINE, RIDER_REASSIGNED, RIDER_FAR_FROM_RESTAURANT, RIDER_STATIONARY, SLOW_PICKUP, SLOW_TRAFFIC, SLOW_RIDE,
@@ -520,7 +554,7 @@ See all three on the start page, or in 15 seconds from a terminal, on any server
 
 ```bash
 docker compose up -d postgres redis
-pytest -q          # 884 tests, nearly all against a real Postgres and a real Redis
+pytest -q          # 952 tests, nearly all against a real Postgres and a real Redis
 ```
 
 | What | Where | Among other things |
@@ -529,14 +563,14 @@ pytest -q          # 884 tests, nearly all against a real Postgres and a real Re
 | **Every order of events** | `test_every_order` | see below |
 | **Money and orders** | `test_orders`, `test_payments` | one key sent 20 times at once, forged, changed, old and recorded webhooks, ten copies of one payment at the same moment, part payments, refunds, prices from the menu, what nobody pays for or can deliver |
 | **Tracking and ETA** | `test_tracking`, `test_eta`, `test_usual`, `test_privacy` | every message arrives or is made up for, the ETA in every state against numbers worked out on paper, who may see what and until when |
-| **Support** | `test_support`, `test_support_matrix`, `test_support_hindi`, `test_delays` | each check on Claude's answers through the real SDK, every order state against every kind of question, the same facts in three languages, every delay reason from both sides of its limit |
+| **Support** | `test_support`, `test_support_matrix`, `test_support_hindi`, `test_reader`, `test_delays` | each check on Claude's answers through the real SDK, every order state against every kind of question, the same facts in three languages, our own model against the original library and against questions from outside, every delay reason from both sides of its limit |
 | **Everybody at once** | `test_chaos` | 300 random actions by everybody, some at the same moment, with every bookkeeping rule checked after each step (`CHAOS_SEED` repeats a run) |
 | **Enemies and accidents** | `test_security`, `test_sessions`, `test_hostile`, `test_hardening`, `test_ratelimit`, `test_resilience`, `test_faults` | absurd input, somebody else's things on every endpoint, limits that made-up addresses cannot escape, working without Redis, connections that break in the middle of a statement |
 | **The contract** | `test_brief`, `test_contract`, `test_geo` | the brief's own examples, field by field; every answer of every endpoint against what `/docs` promises; places in whatever shape they are sent |
 | **Running it** | `test_watch`, `test_ops` | one alert when something breaks and one when it is over; the pages, and that they run nothing a user typed |
 | **Our own tools** | `test_simulator`, `test_lab`, `test_bugs` | the simulator fails a bad run; the test city decides as the real server does; the bugs made on purpose are the ones that were promised |
 
-CI runs all of it on every push, then the quick start above word for word with the 24 checks of the start page against it, and
+CI runs all of it on every push, then the quick start above word for word with the 25 checks of the start page against it, and
 `deploy/drill.sh`, a fire drill for the server setup.
 
 ### Every order of events
@@ -660,11 +694,11 @@ not when it looked right: against real Postgres and Redis, under load, and with 
 | **21 Dec** | A first version of everything the brief asks for. Then prices from menus, private secrets, the checks on AI answers | Dispatch looked at the nearest 60 riders only, full ones included, so 40 of 100 riders never got an order. The README blamed the orders left over on full riders, without having checked. **A load run** found it. **A review** found that the ops page ran names as HTML, and that a customer could still see the rider after the delivery |
 | **22 Dec** | A dispatch worker of its own with a stopwatch for every stage, plain answers that fit the question, the public map, the server setup | `{"delivery_window": [12, 14]}` was taken for a place on the map (**a review**). Riders who came online searched for orders that had a job already, and orders nobody can take stood in front of new ones, so first offers took up to half a minute (**a review** saw it, and **runs of both versions side by side** showed the reasons) |
 | **23 Dec** | Logins that renew themselves, backups, alerts, updates without a break, runs with a month of orders and with a server killed. The start page | A backup at full speed held up the whole app (**a load run**). The simulator left a live connection closed after a break, and the latency it printed left out the slowest orders (**a review**). A new query took over 20 s with old table statistics (**the test suite** hung, and has a test for it now). The safety net took orders for lost whose offer had just been closed (**a run with a killed server**) |
-| **24 Dec** | The test city, every order of events, the ETA that learns, a reason for every choice of a rider, answers in Hindi and Hinglish, the stories and checks on the start page, bugs on purpose | The waiting rule, there since the first day, made everybody wait longer in a rush (**the test city**). The tests ran many lines without noticing what they did: of the first 144 small bugs put in on purpose, 46 went unnoticed (**bugs on purpose**). A server said that it was listening for live messages before Redis had confirmed it (**a test written because of those bugs**). What a request costs was measured three times too high, because a health check in the same container was counted too (**looking into the container**) |
+| **24 Dec** | The test city, every order of events, the ETA that learns, a reason for every choice of a rider, answers in Hindi and Hinglish, the stories and checks on the start page, bugs on purpose, our own small model and its practice questions | The waiting rule, there since the first day, made everybody wait longer in a rush (**the test city**). The tests ran many lines without noticing what they did: of the first 144 small bugs put in on purpose, 46 went unnoticed (**bugs on purpose**). A server said that it was listening for live messages before Redis had confirmed it (**a test written because of those bugs**). What a request costs was measured three times too high, because a health check in the same container was counted too (**looking into the container**). The word rules for support looked thorough and understood 14 of 40 casual questions, and four things that customers ask for had no answer at all (**questions from outside**) |
 
 **What no AI decides in this system:** who gets an order, what was paid, what status an order has, and when the food will come.
 That is ordinary code. Claude only puts into words what the database says, and only answers that pass
-[five checks](#ai-support-and-delay-reasons) reach a customer.
+[five checks](#ai-support-and-delay-reasons) reach a customer. Our own model only says what a question is about.
 
 ## Configuration
 
@@ -692,5 +726,5 @@ That is ordinary code. Claude only puts into words what the database says, and o
 | `DISPATCH_RADIUS_KM` | 8 | Search radius (×1.5 in a surge) |
 | `RATE_LIMIT_ENABLED` | `true` | Turn rate limiting off for local load tests if needed |
 | `CLIENT_IP_HEADER` | detected on Railway and Render | The header with the caller's address that your proxy always overwrites |
-| `WEB_CONCURRENCY` | one per CPU, at most 4 | API processes in the image, about 90 MB each, and 130 with a Claude key |
+| `WEB_CONCURRENCY` | one per CPU, at most 4 | API processes in the image, about 170 MB each (80 of them for our own model), and 210 with a Claude key |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | unset | The admin account, created or updated on startup. A new password ends its logins, a new address locks the account before |

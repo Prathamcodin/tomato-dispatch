@@ -89,6 +89,50 @@ counts (`app/tracking/usual.py`). How far the ETA was off on average, before a r
 After the food was picked up it is within 3 minutes for more than nine looks out of ten, with either. `python scripts/lab.py --eta`,
 [`lab-eta.json`](../reports/lab-eta.json).
 
+## What does the customer mean?
+
+Without a Claude key, word rules alone decided what a question to support is about. They had been written with care and tested with
+hundreds of sentences. Then we asked them 40 casual questions like "abort", "is the chef done" and "give me my cash back", and they
+understood 14. A rule can only know the words that its author thought of.
+
+So a model had to learn it. All of these were trained with the same practice questions, about 2,750, and none of them has seen a
+question that it is asked here:
+
+| Understood | 3,603 public questions, English | 60 casual ones, English | 60 casual ones, Hinglish and Hindi |
+|---|---|---|---|
+| Our word rules | 68% | 27% | 35% |
+| **By spelling:** groups of letters, a model that starts from zero | 72% | 78% | 95% |
+| **By meaning:** an open language model, only its new top layer trained | 76% | 95% | 78% |
+| **By meaning:** the same, all layers trained | 74% | 95% | 88% |
+| **Both together**, their chances multiplied | 79% | 97% | 95% |
+| **... and the word rules where they are less than 50% sure: this is what runs** | 80% | 97% | 95% |
+
+The two are good at different things. The open model knows English, so it understands "ditch my order", although the word is in none of
+the practice questions. It knows no Hindi, and there the one that only looks at letters is better. Together they are better than each alone.
+
+**The public dataset** (Bitext, license CDLA-Sharing-1.0) is a hard test: written by other people, for shops in general, full of typing
+mistakes, and 39% of its questions are about things like newsletters, which we have no topic for and should say so. It is
+also the only one of the three that nobody here wrote. The casual ones ([`casual.txt`](../training/casual.txt), [`hindi.txt`](../training/hindi.txt)) come
+from Claude, like the practice questions, so with real customers it will be fewer. They were written before the last trainings, and no
+practice question was added because of them. But they did show that the letters are better at Hindi, and so led to the second reader.
+
+**The 50 questions in [`test.txt`](../training/test.txt)** came when a first model was already trained, so that was a blind test: the
+rules understood 72%, the model 78%, and both together 82%. They showed something more important, too. Ten of them asked for things that
+had no answer: change the address, call the rider, a rider who was rude, talk to a person. Each has a topic and an honest answer now, and
+mostly that answer is "this cannot be done from here". Now it is 50 of 50, but that is no longer blind.
+
+**What we chose by practice questions that were kept back, and not by the tests:** how hard to train the open model (gently was worse, 82
+against 85%), whether to go half of the way back to the original afterwards (worse, 83%), and whether to add the chances of both
+readers or to multiply them. Hindi costs a little English: a model for English alone had reached 80 and 82% on the public questions.
+
+**What it costs:** about 10 ms of one processor for a question, and 80 MB of memory in every API process. The workers do not load it.
+A question that was asked before is not read again, and only one is read at a time, so that a flood of questions cannot take the processors
+from dispatch. During a standard load run on two processors (see below) somebody asked support a new question every second: 116
+questions, half of them answered within 70 ms and 95% within 115 ms, and the first offers came as quickly as ever (median 37 ms, slowest 198 ms). Side by side with the version before, at the same moment and
+twice, the median was 37 and 33 ms with the model, and 36 and 32 ms without.
+
+`python training/check.py --public` measures all of this again. All numbers: [`reports/reader.json`](../reports/reader.json).
+
 ## What one request costs
 
 Processor time of all containers together, with 20 clients asking at once and the server allowed two processors:
@@ -181,7 +225,7 @@ What only shows after a while, such as a connection that is never given back, wo
 | | First run | Last run |
 |---|---|---|
 | Food ready to first offer, median / 95% | 55 / 115 ms | 55 / 171 ms |
-| Memory of the app (two API processes and the worker) | 295 MB | 299 MB |
+| Memory of the app (two API processes and the worker), before our own model came, which adds 80 MB to each API process | 295 MB | 299 MB |
 | Connections to PostgreSQL / to Redis | 29 / 45 | 29 / 105 |
 
 No error, no warning, no order with two riders, and every order delivered or on its way. The seven medians are between 55 and 57 ms, and 95%
