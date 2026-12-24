@@ -118,15 +118,15 @@ async def lifespan(app: FastAPI):
 
 
 ERROR = {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}
-# Headers the handler checks itself, so that a missing one gets the error the brief's callers expect (400, not 422).
-REQUIRED_HEADERS = {("/api/payments/webhook", "post"): "X-Signature"}
+# Headers that a handler checks itself, so that a missing one gets an answer of its own (401 and 400, not 422).
+REQUIRED_HEADERS = {("/api/payments/webhook", "post"): "X-Signature", ("/api/orders", "post"): "Idempotency-Key"}
 
 
 def _documented_as_served(app: FastAPI) -> dict:
     """The generated schema, corrected where FastAPI cannot know what we really send:
     - every error, validation included, is {"error": {...}} (app/core/errors.py), never FastAPI's {"detail": [...]};
     - an error not listed for an operation (a 429, a 503 while a database is away) still has that shape: "default";
-    - X-Signature is required, although the handler reads it itself."""
+    - X-Signature and Idempotency-Key are required, although the handlers read them themselves."""
     if app.openapi_schema:
         return app.openapi_schema
     schema = get_openapi(title=app.title, version=app.version, description=app.description, routes=app.routes)
@@ -222,6 +222,12 @@ def create_app() -> FastAPI:
             raise Unavailable(f"Not ready: {', '.join(failing)}", code="NOT_READY", details={"failing": failing})
         return {"status": "ready", "checked_in_ms": round((time.perf_counter() - started) * 1000, 1)}
 
+    @app.get("/health", tags=["Health"], summary="The same for people: is everything there?")
+    async def health() -> dict:
+        ready = await readyz()
+        return {"status": "ok", "database": "ok", "redis": "ok", "version": __version__, "checked_in_ms": ready["checked_in_ms"]}
+
+    app.get("/ready", include_in_schema=False)(readyz)  # the address many try first
     return app
 
 

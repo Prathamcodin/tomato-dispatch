@@ -196,10 +196,11 @@ async def test_an_idempotency_key_is_required(client):
     a = await actors(client)
     cust, rest = a["customers"][0], a["restaurants"][0]
     body = {"restaurant_id": rest["id"], "items": [{"name": "Dosa", "price": 50}]}
-    for headers in ({}, {"Idempotency-Key": ""}, {"Idempotency-Key": "   "}, {"Idempotency-Key": "k" * 256}):
+    for headers in ({}, {"Idempotency-Key": ""}, {"Idempotency-Key": "   "}):
         r = await client.post("/api/orders", json=body, headers={**auth(cust), **headers})
-        assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR", headers
-        assert r.json()["error"]["details"][0]["field"].lower() == "idempotency-key"
+        assert r.status_code == 400 and r.json()["error"]["code"] == "IDEMPOTENCY_KEY_REQUIRED", headers
+    r = await client.post("/api/orders", json=body, headers={**auth(cust), "Idempotency-Key": "k" * 256})
+    assert r.status_code == 422 and r.json()["error"]["details"][0]["field"].lower() == "idempotency-key"
     assert (await client.get("/api/orders", headers=auth(cust))).json()["orders"] == []
     assert (await client.post("/api/orders", json=body, headers={**auth(cust), "Idempotency-Key": "k" * 255})).status_code == 201
 

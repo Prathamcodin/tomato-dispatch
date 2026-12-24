@@ -20,13 +20,16 @@ router = APIRouter(prefix="/api/payments", tags=["Payments"])
     response_model=WebhookOut,
     summary="Payment provider webhook (signed)",
     responses={
-        400: {
+        400: {"model": ErrorResponse, "description": "INVALID_PAYLOAD"},
+        401: {
             "model": ErrorResponse,
-            "description": "MALFORMED_SIGNATURE, INVALID_SIGNATURE (forged), STALE_WEBHOOK (an old request replayed) "
-            "or INVALID_PAYLOAD",
+            "description": "INVALID_SIGNATURE (forged), STALE_WEBHOOK (an old request replayed) or MALFORMED_SIGNATURE",
         },
         404: {"model": ErrorResponse, "description": "Unknown order"},
-        409: {"model": ErrorResponse, "description": "EVENT_ID_REUSED: the id belongs to a different payment"},
+        409: {
+            "model": ErrorResponse,
+            "description": "WEBHOOK_REPLAYED: this very request was processed before. EVENT_ID_REUSED: the id belongs to a different payment",
+        },
     },
     openapi_extra={
         "requestBody": {
@@ -49,9 +52,9 @@ async def payment_webhook(
     x_signature: str | None = Header(default=None, alias="X-Signature"),
 ) -> dict:
     """Header `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`.
-    The signature is checked against the raw bytes of the body. Each event id takes effect once; sending it
-    again returns 200 with `"duplicate": true` and changes nothing. Money that is too much is kept as the order's
-    `refund_due`."""
+    The signature is checked against the raw bytes of the body. Each event id takes effect once. The provider sending it again,
+    signed anew, gets 200 with `"duplicate": true`; an exact copy of a request that was processed gets 409. Neither changes
+    anything. Money that is too much is kept as the order's `refund_due`."""
     raw_body = await request.body()
     return await service.process_webhook(session, raw_body, x_signature)
 

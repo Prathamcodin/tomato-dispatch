@@ -131,16 +131,10 @@ class ActorsIn(BaseModel):
     customers: int = Field(default=0, ge=0, le=5000)
     near: Point = Field(default_factory=lambda: Point(lat=12.9716, lng=77.5946))
     rider_capacity: int = Field(default=2, ge=1, le=10)
-    radius_km: float | None = Field(default=None, gt=0, le=50, description="Not in the contract: scatter everybody this far around `near`")
-    online: bool = Field(default=True, description="Not in the contract: false leaves the riders offline until their first ping")
-
-
-class RiderActor(BaseModel):
-    id: str
-    token: str
-    capacity: int
-    lat: float
-    lng: float
+    # The rest is not in the contract. It is for our own pages and scripts.
+    radius_km: float | None = Field(default=None, gt=0, le=50, description="Scatter everybody this far around `near`")
+    online: bool = Field(default=True, description="false leaves the riders offline until their first ping")
+    details: bool = Field(default=False, description="Also say what they are called and where they are")
 
 
 class Actor(BaseModel):
@@ -149,6 +143,10 @@ class Actor(BaseModel):
     name: str | None = None
     lat: float | None = None
     lng: float | None = None
+
+
+class RiderActor(Actor):
+    capacity: int
 
 
 class ActorsOut(BaseModel):
@@ -229,7 +227,8 @@ class OrderCreate(BaseModel):
                 "deliverylocation", "dropoff", "dropofflocation", "drop", "droplocation", "destination", "deliverypoint", "dropoffpoint",
                 "droppoint", "deliverto", "customerlocation", "deliveryaddress", "dropoffaddress", "dropaddress", "customeraddress", "to",
                 "location", "coords", "coordinates", "latlng", "geo", "point", "position", "gps", "deliverycoordinates",
-                "dropoffcoordinates", "customercoordinates", "destinationlocation", "shippingaddress", "shipto",
+                "dropoffcoordinates", "customercoordinates", "deliverycoords", "dropoffcoords", "dropcoords", "customercoords",
+                "destinationlocation", "shippingaddress", "shipto",
             ),
             "total": ("totalamount", "ordertotal", "totalprice", "grandtotal", "amount", "price"),
             "notes": ("note", "instructions", "deliveryinstructions", "specialinstructions", "comment", "comments"),

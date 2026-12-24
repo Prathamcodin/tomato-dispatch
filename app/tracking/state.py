@@ -167,6 +167,7 @@ def tracking_payload(
     shown_rider = public_rider(rider)
     payload: dict[str, Any] = {
         "type": kind,
+        "id": state["id"],  # as in the order itself
         "order_id": state["id"],
         "status": state["status"],
         "version": state["v"],

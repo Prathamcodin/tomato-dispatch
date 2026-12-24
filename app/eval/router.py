@@ -32,7 +32,12 @@ def create_token(user_id: uuid.UUID, role: str) -> str:
     return sign_token(user_id, role, settings.eval_token_ttl_seconds)
 
 
-@router.post("/actors", response_model=ActorsOut, summary="Create riders, restaurants and customers near a point")
+@router.post(
+    "/actors",
+    response_model=ActorsOut,
+    response_model_exclude_none=True,
+    summary="Create riders, restaurants and customers near a point",
+)
 async def create_actors(
     body: ActorsIn,
     session: AsyncSession = Depends(get_session),
@@ -40,7 +45,8 @@ async def create_actors(
 ) -> dict:
     """Riders are online where they were created, near the given point, and go offline after 60 seconds without a ping.
     Restaurants are right at the point. They confirm paid orders automatically (auto-accept), so a payment moves an
-    order straight to ACCEPTED; a restaurant repeating ACCEPTED afterwards gets a harmless 200."""
+    order straight to ACCEPTED; a restaurant repeating ACCEPTED afterwards gets a harmless 200.
+    The answer has the fields of the contract and no others, unless `details` asks for more."""
     rng = random.Random()
     lat0, lng0 = body.near.lat, body.near.lng
     batch = uuid.uuid4().hex[:6]
@@ -85,17 +91,12 @@ async def create_actors(
     if riders and body.online:
         await run_after_commit("test riders", [lambda: place_at_start(get_redis(), [(r["id"], r["_lat"], r["_lng"]) for r in riders])])
 
+    def actor(role: str, row: dict, lat: float, lng: float) -> dict:
+        details = {"name": row["name"], "lat": lat, "lng": lng} if body.details else {}
+        return {"id": str(row["id"]), "token": create_token(row["id"], role), **details}
+
     return {
-        "riders": [
-            {"id": str(r["id"]), "token": create_token(r["id"], "rider"), "capacity": r["capacity"], "lat": r["_lat"], "lng": r["_lng"]}
-            for r in riders
-        ],
-        "restaurants": [
-            {"id": str(r["id"]), "token": create_token(r["id"], "restaurant"), "name": r["name"], "lat": r["lat"], "lng": r["lng"]}
-            for r in restaurants
-        ],
-        "customers": [
-            {"id": str(c["id"]), "token": create_token(c["id"], "customer"), "name": c["name"], "lat": c["lat"], "lng": c["lng"]}
-            for c in customers
-        ],
+        "riders": [{**actor("rider", r, r["_lat"], r["_lng"]), "capacity": r["capacity"]} for r in riders],
+        "restaurants": [actor("restaurant", r, r["lat"], r["lng"]) for r in restaurants],
+        "customers": [actor("customer", c, c["lat"], c["lng"]) for c in customers],
     }

@@ -26,10 +26,10 @@ async def test_forged_signature_is_rejected(client):
     order = await place(client, a["customers"][0], a["restaurants"][0])
     raw = webhook_body(order["id"], order["total"])
     r = await send_webhook(client, raw, signature_header("not-the-secret", raw))
-    assert r.status_code == 400 and r.json()["error"]["code"] == "INVALID_SIGNATURE"
+    assert r.status_code == 401 and r.json()["error"]["code"] == "INVALID_SIGNATURE"
     tampered = raw.replace(b"payment.succeeded", b"payment.failed")
     r = await send_webhook(client, tampered, signature_header("whsec_aiopen_r2_test", raw))
-    assert r.status_code == 400 and r.json()["error"]["code"] == "INVALID_SIGNATURE"
+    assert r.status_code == 401 and r.json()["error"]["code"] == "INVALID_SIGNATURE"
     order_now = (await client.get(f"/api/orders/{order['id']}", headers=auth(a["customers"][0]))).json()
     assert order_now["payment_status"] == "PENDING"
 
@@ -39,7 +39,8 @@ async def test_old_replayed_webhook_is_rejected(client):
     order = await place(client, a["customers"][0], a["restaurants"][0])
     raw = webhook_body(order["id"], order["total"])
     r = await send_webhook(client, raw, stale_header(raw, 3600))
-    assert r.status_code == 400 and r.json()["error"]["code"] == "STALE_WEBHOOK"
+    assert r.status_code == 401 and r.json()["error"]["code"] == "STALE_WEBHOOK"
+    assert 3600 <= r.json()["error"]["details"]["age_seconds"] < 3660  # so that the provider sees that a clock is wrong
 
 
 async def test_malformed_or_missing_signature(client):
@@ -48,20 +49,22 @@ async def test_malformed_or_missing_signature(client):
     raw = webhook_body(order["id"], order["total"])
     for header in ("", "garbage", "t=abc,v1=00", "t=123"):
         r = await send_webhook(client, raw, header)
-        assert r.status_code == 400 and r.json()["error"]["code"] == "MALFORMED_SIGNATURE", header
+        assert r.status_code == 401 and r.json()["error"]["code"] == "MALFORMED_SIGNATURE", header
 
 
 async def test_a_second_copy_of_an_event_is_acknowledged_and_changes_nothing(client):
     a = await actors(client)
     order = await place(client, a["customers"][0], a["restaurants"][0])
-    raw = webhook_body(order["id"], order["total"], event_id="evt_same")
-    header = signature_header("whsec_aiopen_r2_test", raw)
-    first = await send_webhook(client, raw, header)
+    raw, now = webhook_body(order["id"], order["total"], event_id="evt_same"), int(time.time())
+    first = await send_webhook(client, raw, signature_header("whsec_aiopen_r2_test", raw, now))
     assert first.status_code == 200 and first.json()["duplicate"] is False
-    # The very same request again, and a provider retry signed with a new timestamp.
-    for again in (header, signature_header("whsec_aiopen_r2_test", raw, int(time.time()) + 1)):
-        copy = await send_webhook(client, raw, again)
-        assert copy.status_code == 200 and copy.json()["duplicate"] is True
+    for _ in range(2):
+        replay = await send_webhook(client, raw, signature_header("whsec_aiopen_r2_test", raw, now))
+        assert replay.status_code == 409 and replay.json()["error"]["code"] == "WEBHOOK_REPLAYED"
+        retry = await send_webhook(client, raw, signature_header("whsec_aiopen_r2_test", raw, now + 1))
+        assert retry.status_code == 200 and retry.json()["duplicate"] is True and retry.json()["payment_status"] == "PAID"
+    seen = (await client.get(f"/api/orders/{order['id']}", headers=auth(a["customers"][0]))).json()
+    assert (seen["amount_paid"], seen["refund_due"], seen["status"]) == (order["total"], 0, "ACCEPTED")
     events = (await client.get(f"/api/orders/{order['id']}/events", headers=auth(a["customers"][0]))).json()["events"]
     assert sum(e["type"] == "payment" for e in events) == 1
 
@@ -72,8 +75,8 @@ async def test_ten_identical_deliveries_at_once_take_effect_once(client):
     raw = webhook_body(order["id"], order["total"], event_id="evt_burst")
     header = signature_header("whsec_aiopen_r2_test", raw)
     responses = await asyncio.gather(*[send_webhook(client, raw, header) for _ in range(10)])
-    processed = [r for r in responses if r.status_code == 200 and not r.json()["duplicate"]]
-    assert len(processed) == 1
+    assert sorted(r.status_code for r in responses) == [200] + [409] * 9
+    assert {r.json()["error"]["code"] for r in responses if r.status_code == 409} == {"WEBHOOK_REPLAYED"}
     events = (await client.get(f"/api/orders/{order['id']}/events", headers=auth(a["customers"][0]))).json()["events"]
     assert sum(e["type"] == "payment" for e in events) == 1
 
@@ -123,7 +126,7 @@ async def test_nonsense_never_crashes_the_webhook_and_never_pays(client):
     raw = webhook_body(order["id"], 500)
     for forged in (b"t=123,v1=\xe9\xe9", f"t={int(time.time())},v1=".encode() + b"\xff" * 64, b"t=-5,v1=aa", b"t=1e9,v1=aa"):
         r = await client.post("/api/payments/webhook", content=raw, headers={b"X-Signature": forged})
-        assert r.status_code == 400, (forged, r.text)
+        assert r.status_code == 401, (forged, r.text)
     now = (await client.get(f"/api/orders/{order['id']}", headers=auth(a["customers"][0]))).json()
     assert now["status"] == "PLACED" and now["payment_status"] == "PENDING"
 
@@ -193,15 +196,21 @@ async def test_an_event_id_that_was_used_for_another_payment_is_refused(client):
     a = await actors(client)
     cust, rest = a["customers"][0], a["restaurants"][0]
     first, second = [await place(client, cust, rest) for _ in range(2)]
-    assert (await send_webhook(client, webhook_body(first["id"], 100, "evt_1"))).json()["payment_status"] == "PAID"
+    now = int(time.time())
+
+    async def send(raw: bytes, seconds: int = 0):
+        return await send_webhook(client, raw, signature_header("whsec_aiopen_r2_test", raw, now + seconds))
+
+    assert (await send(webhook_body(first["id"], 100, "evt_1"))).json()["payment_status"] == "PAID"
     for order, amount, kind in ((second, 100, "payment.succeeded"), (first, 99, "payment.succeeded"),
                                 (first, 100, "payment.failed"), (first, 100, "payout.sent")):
         r = await send_webhook(client, webhook_body(order["id"], amount, "evt_1", kind=kind))
         assert r.status_code == 409 and r.json()["error"]["code"] == "EVENT_ID_REUSED", (amount, kind)
-    copy = await send_webhook(client, webhook_body(first["id"], 100, "evt_1"))
+    copy = await send(webhook_body(first["id"], 100, "evt_1"), 1)
     assert copy.status_code == 200 and copy.json()["duplicate"] is True
     seen = (await client.get(f"/api/orders/{second['id']}", headers=auth(cust))).json()
     assert seen["payment_status"] == "PENDING"  # not lost in silence: the provider got an error, and a new event pays it
     assert (await send_webhook(client, webhook_body(second["id"], 100, "evt_2"))).json()["payment_status"] == "PAID"
-    for _ in range(2):  # events we do not handle may repeat as well
-        assert (await send_webhook(client, webhook_body(first["id"], 1, "evt_3", kind="payout.sent"))).status_code == 200
+    for again in range(2):  # events we do not handle may repeat as well
+        r = await send(webhook_body(first["id"], 1, "evt_3", kind="payout.sent"), again)
+        assert r.status_code == 200 and (r.json()["received"], r.json()["outcome"]) == (True, "ignored")

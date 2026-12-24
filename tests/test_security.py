@@ -106,7 +106,7 @@ async def test_every_door_without_a_login_has_a_limit(client, monkeypatch):
     answers = {path: (await client.request(method, path)).status_code for method, path in doors}
     assert len(doors) > 5
     # The webhook wants a signature before it does anything, and the health checks have a connection of their own.
-    assert {path for path, status in answers.items() if status != 429} == {"/api/payments/webhook", "/healthz", "/readyz"}
+    assert {path for path, status in answers.items() if status != 429} == {"/api/payments/webhook", "/health", "/healthz", "/readyz"}
 
 
 async def test_guessing_one_account_from_many_addresses_is_limited(client, monkeypatch):

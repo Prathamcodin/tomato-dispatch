@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
 from app.core.db import get_read_session, get_session
-from app.core.errors import Forbidden, Unprocessable
+from app.core.errors import BadRequest, Forbidden, Unprocessable
 from app.core.ratelimit import rate_limit
 from app.core.redis import get_redis
 from app.core.security import Principal, current_principal, current_principal_stream, require_roles
@@ -36,22 +36,27 @@ ERRORS = {
     status_code=201,
     response_model=OrderOut,
     summary="Place an order (needs an Idempotency-Key header)",
-    responses={**ERRORS, 409: {"model": ErrorResponse, "description": "Idempotency-Key reused with a different body"}},
+    responses={
+        400: {"model": ErrorResponse, "description": "IDEMPOTENCY_KEY_REQUIRED"},
+        **ERRORS,
+        409: {"model": ErrorResponse, "description": "Idempotency-Key reused with a different body"},
+    },
 )
 async def create_order(
     payload: OrderCreate,
     response: Response,
     idempotency_key: Annotated[
-        str,
-        Header(alias="Idempotency-Key", max_length=255, pattern=r"\S", description="Any value of your own, new for each order"),
-    ],
+        str | None, Header(alias="Idempotency-Key", max_length=255, description="Any value of your own, new for each order")
+    ] = None,
     principal: Principal = Depends(require_roles("customer", "admin")),
     session: AsyncSession = Depends(get_session),
     _: None = Depends(rate_limit("orders", capacity=300, per_minute=1200)),
 ) -> dict:
     """Sending the same Idempotency-Key again returns the same order (header `Idempotent-Replayed: true`),
-    even when both requests arrive at the same moment. Without a key a retry could order twice, so it is required. The server works out the total; if the restaurant has
-    published a menu, only the menu's prices count."""
+    even when both requests arrive at the same moment. Without a key a retry could order twice, so it is required. The server
+    works out the total; if the restaurant has published a menu, only the menu's prices count."""
+    if not idempotency_key or not idempotency_key.strip():
+        raise BadRequest("Send an Idempotency-Key header: any value of your own, new for each order", code="IDEMPOTENCY_KEY_REQUIRED")
     order, status_code, replayed = await service.create_order(session, principal, payload, idempotency_key)
     response.status_code = status_code
     if replayed:

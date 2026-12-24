@@ -588,7 +588,7 @@ class Sim:
         a = self.a
         near = {"lat": a.lat, "lng": a.lng}
         r = await self.c.post("/api/eval/actors", json={"riders": a.riders, "restaurants": a.restaurants, "customers": a.customers,
-                                                        "near": near, "rider_capacity": a.capacity, "radius_km": a.radius_km})
+                                                        "near": near, "rider_capacity": a.capacity, "radius_km": a.radius_km, "details": True})
         r.raise_for_status()
         actors = r.json()
         r = await self.c.post("/api/auth/login", json={"email": a.admin_email, "password": a.admin_password})

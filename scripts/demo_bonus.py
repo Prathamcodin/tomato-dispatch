@@ -46,7 +46,7 @@ class Demo:
         return r.json()
 
     async def actors(self, riders: int, customers: int = 1) -> dict:
-        body = {"riders": riders, "restaurants": 1, "customers": customers, "near": NEAR, "rider_capacity": 2}
+        body = {"riders": riders, "restaurants": 1, "customers": customers, "near": NEAR, "rider_capacity": 2, "details": True}
         return await self.ask("POST", "/api/eval/actors", json=body)
 
     async def ping(self, rider: dict, north_km: float) -> None:

@@ -60,7 +60,7 @@ async def test_what_the_server_sends_is_what_the_docs_say(client, spec):
         ("GET", f"/api/orders/{order['id']}", {}, None, 401),
         ("GET", f"/api/orders/{order['id']}", auth(other), None, 403),
         ("POST", "/api/orders", keyed(cust), body, 201),
-        ("POST", "/api/orders", auth(cust), body, 422),
+        ("POST", "/api/orders", auth(cust), body, 400),
         ("POST", "/api/orders", keyed(rider), body, 403),
         ("POST", "/api/orders", keyed(cust), {"restaurant_id": rest["id"]}, 422),
         ("POST", f"/api/orders/{order['id']}/status", auth(rest), {"status": "PLACED"}, 409),
@@ -90,7 +90,7 @@ async def test_what_the_server_sends_is_what_the_docs_say(client, spec):
             shape.model_validate(r.json())
         if r.status_code >= 400:
             assert schemas.ErrorResponse.model_validate(r.json()).error.request_id, (method, url)
-    for header, code in ((None, 400), ("t=1,v1=00", 400)):
-        r = await send_webhook(client, raw, header or "")
-        assert r.status_code == code and "400" in operation(spec, "POST", "/api/payments/webhook")["responses"]
+    for header in ("", "t=1,v1=00"):
+        r = await send_webhook(client, raw, header)
+        assert r.status_code == 401 and "401" in operation(spec, "POST", "/api/payments/webhook")["responses"]
         schemas.ErrorResponse.model_validate(r.json())

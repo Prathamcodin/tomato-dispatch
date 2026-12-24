@@ -4,10 +4,12 @@ Order of checks:
 1. Signature and freshness (signature.verify): forged and old replayed requests stop here.
 2. Idempotency: the event id is inserted with ON CONFLICT DO NOTHING in the same transaction
    that updates the order, so an event takes effect exactly once, even if two copies arrive
-   at the same moment. A later copy (a provider retry, or a capture replayed inside the five
-   minutes) gets 200 with "duplicate": true and changes nothing. Answering an error instead
-   would make a real provider retry forever. The same id on a different payment is no copy: it
-   gets a 409, because calling it a duplicate would lose that payment without a word.
+   at the same moment. The answer to a later copy depends on its signature, which covers the time:
+   - signed again, it is the provider, who never got our answer: 200 with "duplicate": true. An
+     error would make them try again for ever.
+   - the very same signature is a replay, somebody sending what they have recorded: 409.
+   Neither changes anything. The same id on a different payment is no copy at all: it gets a 409
+   too, because calling it a duplicate would lose that payment without a word.
 3. payment.succeeded marks the order PAID once everything paid so far covers the total. Only then
    can the restaurant accept it (or, for restaurants with auto-accept on, it is accepted right away).
 4. Every payment is added to the order's amount_paid, so money that is too much is never lost sight
@@ -88,6 +90,7 @@ async def process_webhook(session: AsyncSession, raw_body: bytes, signature_head
     event_id, event_type, data = _parse_event(raw_body)
     order_id, amount = _parse_payment(event_type, data) if event_type in HANDLED else (None, None)
     after: list[Step] = []
+    signed = signature.sign(settings.webhook_secret, signed_at, raw_body)
 
     async with session.begin():
         inserted = await session.execute(
@@ -95,7 +98,7 @@ async def process_webhook(session: AsyncSession, raw_body: bytes, signature_head
             .values(
                 id=event_id,
                 type=event_type,
-                signature=signature.sign(settings.webhook_secret, signed_at, raw_body),
+                signature=signed,
                 signed_at=signed_at,
                 outcome="received",
                 received_at=utcnow(),
@@ -110,6 +113,10 @@ async def process_webhook(session: AsyncSession, raw_body: bytes, signature_head
                 log.warning("payment event id used twice for different payments",
                             extra={"data": {"event_id": event_id, "first_order": str(existing.order_id), "order_id": str(order_id)}})
                 raise Conflict("This event id was already used for a different payment", code="EVENT_ID_REUSED",
+                               details={"event_id": event_id})
+            if existing.signature == signed:
+                log.warning("payment webhook replayed", extra={"data": {"event_id": event_id}})
+                raise Conflict("This very request was processed before, and changes nothing now", code="WEBHOOK_REPLAYED",
                                details={"event_id": event_id})
             order = await session.get(Order, existing.order_id) if existing.order_id else None
             return {

@@ -31,20 +31,22 @@ def check(cond: bool, label: str, extra: object = "") -> None:
 async def main(base: str, secret: str) -> None:
     async with httpx.AsyncClient(base_url=base, timeout=30) as c:
         near = {"lat": 12.9716, "lng": 77.5946}
+        r = await c.get("/health")
+        check(r.status_code == 200, "the server is there", r.text[:200])
         r = await c.post("/api/eval/actors", json={"riders": 3, "restaurants": 1, "customers": 1, "near": near, "rider_capacity": 2})
         check(r.status_code == 200, "eval actors", r.status_code)
         actors = r.json()
         riders, rest, cust = actors["riders"], actors["restaurants"][0], actors["customers"][0]
         H = lambda tok: {"Authorization": f"Bearer {tok}"}  # noqa: E731
 
-        # Riders come online; rider 0 sits right at the restaurant, the others further away.
-        spots = [(rest["lat"], rest["lng"]), (rest["lat"] + 0.02, rest["lng"]), (rest["lat"] + 0.04, rest["lng"])]
+        # Riders come online; rider 0 sits right at the restaurant (which is at `near`), the others further away.
+        spots = [(near["lat"], near["lng"]), (near["lat"] + 0.02, near["lng"]), (near["lat"] + 0.04, near["lng"])]
         for rider, (lat, lng) in zip(riders, spots, strict=True):
             r = await c.post(f"/api/riders/{rider['id']}/location", json={"lat": lat, "lng": lng}, headers=H(rider["token"]))
             check(r.status_code == 200, "rider ping", r.json().get("status"))
 
         key = str(uuid.uuid4())
-        body = {"restaurant_id": rest["id"], "items": [{"name": "Dosa", "price": 120, "quantity": 2}], "delivery": {"lat": cust["lat"], "lng": cust["lng"]}}
+        body = {"restaurant_id": rest["id"], "items": [{"name": "Dosa", "price": 120, "quantity": 2}], "delivery": {"lat": near["lat"] + 0.02, "lng": near["lng"] + 0.02}}
         r1 = await c.post("/api/orders", json=body, headers={**H(cust["token"]), "Idempotency-Key": key})
         r2 = await c.post("/api/orders", json=body, headers={**H(cust["token"]), "Idempotency-Key": key})
         check(r1.status_code == 201, "order created", r1.text[:200])
@@ -57,18 +59,20 @@ async def main(base: str, secret: str) -> None:
 
         event = json.dumps({"id": f"evt_{uuid.uuid4().hex}", "type": "payment.succeeded", "data": {"order_id": order["id"], "amount": order["total"]}}).encode()
         bad = await c.post("/api/payments/webhook", content=event, headers={"X-Signature": sign(event, "wrong-secret"), "Content-Type": "application/json"})
-        check(bad.status_code == 400 and bad.json()["error"]["code"] == "INVALID_SIGNATURE", "forged webhook rejected")
+        check(bad.status_code == 401 and bad.json()["error"]["code"] == "INVALID_SIGNATURE", "forged webhook rejected")
         old = await c.post("/api/payments/webhook", content=event, headers={"X-Signature": sign(event, secret, int(time.time()) - 3600), "Content-Type": "application/json"})
-        check(old.status_code == 400 and old.json()["error"]["code"] == "STALE_WEBHOOK", "old (replayed) webhook rejected")
+        check(old.status_code == 401 and old.json()["error"]["code"] == "STALE_WEBHOOK", "old (replayed) webhook rejected")
         header = sign(event, secret)
         ok = await c.post("/api/payments/webhook", content=event, headers={"X-Signature": header, "Content-Type": "application/json"})
         check(ok.status_code == 200 and ok.json()["payment_status"] == "PAID", "valid webhook accepted", ok.json().get("outcome"))
         again = await c.post("/api/payments/webhook", content=event, headers={"X-Signature": header, "Content-Type": "application/json"})
-        check(again.status_code == 200 and again.json()["duplicate"] is True, "the same event again changes nothing")
+        check(again.status_code == 409 and again.json()["error"]["code"] == "WEBHOOK_REPLAYED", "an exact copy of it is refused")
+        retry = await c.post("/api/payments/webhook", content=event, headers={"X-Signature": sign(event, secret, int(time.time()) + 1), "Content-Type": "application/json"})
+        check(retry.status_code == 200 and retry.json()["duplicate"] is True, "the provider's own retry, signed again, changes nothing")
         empty = await c.post("/api/orders", json={"restaurant_id": rest["id"], "items": []}, headers={**H(cust["token"]), "Idempotency-Key": str(uuid.uuid4())})
         check(empty.status_code == 422, "an empty order is refused")
         keyless = await c.post("/api/orders", json=body, headers=H(cust["token"]))
-        check(keyless.status_code == 422, "an order without an Idempotency-Key is refused")
+        check(keyless.status_code == 400, "an order without an Idempotency-Key is refused")
 
         r = await c.post(f"/api/orders/{order['id']}/status", json={"status": "ACCEPTED"}, headers=H(rest["token"]))
         check(r.status_code == 200 and r.json()["status"] == "ACCEPTED", "restaurant accept", r.json().get("status"))
@@ -105,10 +109,9 @@ async def main(base: str, secret: str) -> None:
         codes = sorted(x.status_code for x in others)
         check(codes.count(200) == 1, "5 parallel accepts -> exactly one wins", codes)
 
-        lat, lng = rest["lat"], rest["lng"]
+        lat, lng = near["lat"], near["lng"]
         for step in range(3):
-            lat += (cust["lat"] - rest["lat"]) / 4
-            lng += (cust["lng"] - rest["lng"]) / 4
+            lat, lng = lat + 0.02 / 4, lng + 0.02 / 4
             if step == 0:
                 r = await c.post(f"/api/orders/{order['id']}/status", json={"status": "PICKED_UP"}, headers=H(riders[0]["token"]))
                 check(r.status_code == 200, "picked up")
