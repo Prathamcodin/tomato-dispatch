@@ -25,7 +25,6 @@ class Settings(BaseSettings):
     # .env next to the code, then one in the current folder (which wins); real env vars win over both.
     model_config = SettingsConfigDict(env_file=(PROJECT_ROOT / ".env", ".env"), env_file_encoding="utf-8", extra="ignore")
 
-    app_name: str = "Tomato Dispatch API"
     # Production unless told otherwise, so a forgotten variable is a clear startup error and not an open door.
     environment: Literal["production", "development", "test"] = "production"
     log_level: str = "INFO"

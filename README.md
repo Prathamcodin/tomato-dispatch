@@ -5,18 +5,24 @@ When food is ready, the nearest free rider gets a 30-second offer; if they don't
 No order ever goes to two riders, no rider ever carries more than they can, and the customer watches the
 rider move with an ETA that updates on every ping.
 
+![The start page: one order from payment to delivery, with a forged payment, 20 accepts at once and a question to support](docs/images/start-page.png)
+
+- **Start page:** `/` In test mode it plays one real order in your browser, as in the picture, and makes test logins
 - **API docs:** `/docs` (Swagger) and `/redoc`
 - **Live map:** `/live` (test mode, no login) shows test riders moving, their loads and open orders, without names or ids;
   run the simulator to watch it
 - **Ops map:** `/ops` shows riders moving, their loads, open orders and the two safety counters
   (orders accepted twice, riders over capacity) for everybody, updating every 2 s. Log in as admin.
 - **Stack:** Python 3.12, FastAPI, PostgreSQL 16 (SQLAlchemy 2 async, Alembic), Redis 7 (GEO, Streams, pub/sub), Claude for AI support
-- **Guides:** [how dispatch works](docs/DISPATCH.md) for whoever changes it, [runbook](docs/RUNBOOK.md) for whoever runs it
+- **Guides:** [architecture](ARCHITECTURE.md) with the data model and the trade-offs, [how dispatch works](docs/DISPATCH.md) for
+  whoever changes it, [runbook](docs/RUNBOOK.md) for whoever runs it
 - **One deployable** with clear modules; the dispatch worker can run inside the API process or as separate processes
 
 ## Contents
 
 - [Quick start](#quick-start)
+- [Test logins](#test-logins)
+- [Feature status](#feature-status)
 - [Architecture](#architecture)
 - [API](#api)
 - [Order state machine](#order-state-machine)
@@ -29,13 +35,14 @@ rider move with an ETA that updates on every ping.
 - [Tests and the load simulator](#tests-and-the-load-simulator)
 - [Deployment](#deployment)
 - [Running it: backups, alerts, updates](#running-it-backups-alerts-updates)
+- [How AI was used](#how-ai-was-used)
 - [Configuration](#configuration)
 
 ## Quick start
 
 ```bash
 docker compose up --build
-# API on http://localhost:8000, docs at http://localhost:8000/docs
+# start page on http://localhost:8000, API docs at http://localhost:8000/docs
 ```
 
 That starts Postgres, Redis, a one-off migration, the API, and a separate dispatch worker. To watch parallel
@@ -61,48 +68,53 @@ uvicorn app.main:app --reload            # dispatch worker runs embedded (WORKER
 pytest -q                                # uses its own database (tomato_test) and Redis DB 15
 ```
 
-## Architecture
+## Test logins
 
-```mermaid
-flowchart LR
-    C[Customer app] -->|REST| API
-    R[Restaurant app] -->|REST| API
-    D[Rider app] -->|pings every 5 s, accept| API
-    P[Payment provider] -->|signed webhook| API
-    C -.->|SSE /track| GW
+In test mode (`EVAL_MODE=true`) nobody has to share a password. Everybody gets people of their own, who cannot get in each
+other's way:
 
-    subgraph API process
-      API[FastAPI: orders, payments, riders, support, ops]
-      GW[Realtime gateway: one Redis subscription per process]
-    end
+| How | What you get |
+|---|---|
+| "Make test logins" on the start page | A customer, a restaurant and a rider, each with a token. In `/docs`, press *Authorize* and paste one |
+| `POST /api/eval/actors`, the brief's test hook | As many as you like, with tokens, and no login needed (example below) |
+| `POST /api/auth/register` | A customer, restaurant or rider of your own, with an email and a password. No mail is sent, so any address will do |
+| Admin | On your own computer `admin@tomato.local` / `admin-password-change-me`. The live server's admin is not public, because an admin can cancel anybody's order. `/live` shows the same map to everybody |
 
-    API -->|transactions, row locks| PG[(PostgreSQL)]
-    API -->|GEOADD, last seen, track cache| RD[(Redis)]
-    API -->|dispatch job when READY, riders who are free| RD
-    W[Dispatch worker x N] -->|XREADGROUP| RD
-    W -->|lock order, lock rider, create offer| PG
-    W -->|GEOSEARCH nearest online riders| RD
-    API -->|PUBLISH rt:order:id| RD
-    RD -->|pattern subscription| GW
-    API -->|tool calls| AI[Claude]
+```bash
+curl -X POST http://localhost:8000/api/eval/actors -H "Content-Type: application/json" \
+  -d '{"riders": 3, "restaurants": 1, "customers": 1, "near": {"lat": 12.9716, "lng": 77.5946}, "rider_capacity": 2}'
 ```
 
-| Module | What it owns |
-|---|---|
-| `app/orders` | Order API, state machine with role rules, idempotent creation, pricing, timeline |
-| `app/restaurants` | Menus. Once a restaurant has one, prices come from it and nowhere else |
-| `app/payments` | Webhook signature check, replay protection, idempotent processing, mock provider |
-| `app/riders` | Location pings (Redis GEO, one Lua script per ping), offers, accept and decline |
-| `app/dispatch` | Queue and its side lanes (Redis), matching engine, route planner, scoring (surge, batching, fairness), worker loops, stopwatch |
-| `app/tracking` | Realtime gateway (SSE fan-out), tracking state cache, ETA model |
-| `app/support` | AI support (Claude tool loop, answer checks, fallback), delay classification |
-| `app/ops` | Public live map (test mode) and admin views: live overview with safety invariants, delays, riders, surge; taking an order back |
-| `app/eval` | The graders' test hook, mounted only when `EVAL_MODE=true` |
+Test riders are online where the hook put them for 60 s, and longer with every location they send.
 
-Where state lives: **Postgres** holds everything that must be correct (orders, offers, riders' loads,
-payments, idempotency keys, the event timeline). **Redis** holds everything that is fast and replaceable:
-rider positions, last-seen times, the dispatch queue, per-order tracking caches, realtime channels and rate
-limit buckets. If Redis loses data, the worker rebuilds what matters from Postgres.
+## Feature status
+
+| The brief asks for | Status | Checked by (in `tests/`, unless it says otherwise) |
+|---|---|---|
+| **M1** Four roles with JWT, validation, one error format | done | `test_security`, `test_sessions`, `test_contract`, `test_hostile` |
+| **M2** Order states, cancellation rules, idempotent creation | done | `test_orders`, `test_chaos` |
+| **M3** Rider positions in Redis GEO, offline after 60 s | done | `test_dispatch`, `test_hardening`, and [2,000 pings a second](#how-location-writes-scale) |
+| **M4** Nearest free rider first, 30 s to accept, safe in parallel | done | `test_dispatch`, `test_queue`, and the [load runs](#tests-and-the-load-simulator) |
+| **M5** Live tracking with an ETA that updates | done, with SSE | `test_tracking`, and the load runs, which follow 20 orders live |
+| **M6** Signed payment webhook, each event once, no cooking before the payment | done | `test_payments` |
+| **M7** Support answers from real order data through tool calls, delay reasons for ops | done. Claude needs `ANTHROPIC_API_KEY`; without it, plain answers from the same data | `test_support`, `test_support_matrix`, `test_ops` |
+| **G1** Tests for dispatch races | done | `test_dispatch`, `test_queue`, `test_chaos` |
+| **G2** Simulator with 200 orders and 100 moving riders | done, usually with 300 orders | `scripts/simulate.py`; `test_simulator` checks that it notices what is wrong |
+| **Bonus** Two orders on one route, surge, rate limits | done | `scripts/demo_bonus.py`, `test_route`, `test_dispatch`, `test_ratelimit` |
+| **Not asked for** | [backups, alerts, updates without a break](#running-it-backups-alerts-updates), logins that renew themselves, menus, part payments and refunds we owe, a live map | `test_watch`, `test_sessions`, `deploy/drill.sh` |
+
+**Not done:** nobody sends refunds (we record and list exactly what is owed), the ETA knows no traffic jams, and one server is
+a single point of failure. The tests give Claude's part prepared answers through the real SDK; it has not run with a real key yet.
+
+## Architecture
+
+**Postgres knows what is true, Redis only makes it quick.** The API saves an order and leaves a job in Redis. A worker in a
+process of its own finds the best rider, locks the order and the rider in Postgres, and saves the offer. Everything in Redis
+(positions, jobs, live events, caches, limits) can be lost without an order going to two riders. It comes back from Postgres,
+or with the riders' next pings.
+
+**[ARCHITECTURE.md](ARCHITECTURE.md)** has the diagram, the path of one order step by step, the data model, and what we gave
+up for what.
 
 ## API
 
@@ -281,15 +293,16 @@ table would say the same thing a second time.)
 
 An order that needs somebody to look at it is always on one of three lists in Redis: *queued*, *being looked at*, or
 *look again at this time*. Every second, one worker asks Postgres for the orders that nobody has looked at for too long,
-and takes those that are on none of the lists: they were lost, and go back on the queue. An order that only waits its turn
+and takes those that are on none of the lists. If that is still so half a second later, they were lost, and go back on the
+queue. (An order whose offer was just closed is on no list for a few milliseconds.) An order that only waits its turn
 is on the first list, so a long queue never makes itself longer.
 
 | What was lost | The order is found |
 |---|---|
-| Its job never reached the queue: Redis was away, or the API died right after saving READY | within about 3 s, or 2 s after Redis is back |
+| Its job never reached the queue: Redis was away, or the API died right after saving READY | within 3 to 4 s |
 | Redis handed the job to a worker that could not listen: a paused container, a machine that slept | as soon as the worker goes on. After a read that broke off, it first asks Redis which jobs it was given already |
 | A worker died with the job | after about 10 s: looking at an order takes milliseconds, so by then nobody is still at it. After about 15 s if it had been searched for a moment before |
-| Redis lost all its data | within about 3 s. One that had gone without a rider before: when riders come back online with their next ping, or after about 15 s |
+| Redis lost all its data | within 3 to 4 s. One that had gone without a rider before: when riders come back online with their next ping, or after about 15 s |
 | A worker died with free riders it was about to help | the orders they could have had are served by their own next look |
 
 ### How location writes scale
@@ -331,8 +344,14 @@ data: {"type":"location","order_id":"9c1e...","status":"PICKED_UP","version":6,"
 
 Types: `snapshot`, `status`, `assigned`, `location`, `eta` (every 15 s while nothing else happens, so the time also counts
 down while the food is cooking), `rider_offline` (no ping for a minute; the next `location` means they are back),
-`dispatch` (finding a rider), `closed` (we end the stream; its `reason` is `opened_elsewhere`, or `restarting` during an
-update: open it again in a moment, as browsers do by themselves).
+`dispatch` (finding a rider), `closed` (we end the stream; its `reason` is `opened_elsewhere`, `restarting` during an
+update: open it again in a moment, as browsers do by themselves, or `token_expired`: log in again first).
+
+**When a connection breaks,** a browser's `EventSource` opens it again after 3 s (the stream asks for that). Nothing is
+replayed, because nothing has to be: the first event of every connection is the whole state of the order, so whatever
+happened in between is in it. The last event of a finished order has the id `end`. A browser that comes back with it gets a
+`204`, the only answer that makes it stay away. A rider's feed works the same way: it begins with the offers that are open
+now. And when it has been quiet for 15 s, it looks for offers whose message was lost.
 
 **Limits.** One person can have five streams of the same order open, and 500 in all, counted over every API process
 through Redis (each process on its own while Redis is away). One more closes
@@ -413,13 +432,16 @@ first, then the late deliveries of the last 24 hours (`delivered_late`), and cou
 - **Secrets.** The app is in production mode unless told otherwise, and then refuses to start without a private
   `JWT_SECRET` of at least 32 characters, or with any example password from this repository. The graders' webhook secret is
   public, so it is only accepted together with `EVAL_MODE=true`; otherwise `WEBHOOK_SECRET` must be private too.
-- **Admins** come from `ADMIN_EMAIL` / `ADMIN_PASSWORD` only. Neither sign-up nor the test hook can create one.
+- **Admins** come from `ADMIN_EMAIL` / `ADMIN_PASSWORD` only. Neither sign-up nor the test hook can create one. Somebody may
+  have changed them because others know the old ones: a new password logs the admin out everywhere, and a new address locks
+  the old account.
 - **Staying logged in.** An access token cannot be taken back, so a login's ends after 12 hours. A refresh token (30 days, only its
   hash is stored) gets the next one. Each works once; if a used one comes back, somebody copied it, and every token from that
   login stops working. `/api/auth/logout` does the same on purpose. (Tokens of the test hook last seven days.)
 - **Logins** are limited per address and per account. The address comes from the one header the host's edge always
-  overwrites (`X-Real-IP` on Railway, `CF-Connecting-IP` on Render), never from `X-Forwarded-For`, which anyone can make up. Argon2 runs in two threads of its own: 400 sign-ups a
-  second leave `/healthz` at 1 ms.
+  overwrites (`X-Real-IP` on Railway, `CF-Connecting-IP` on Render), never from `X-Forwarded-For`, which anyone can make up.
+  Of an IPv6 address only the network counts: every home has 2^64 addresses, and a guesser could take a new one each time.
+  Argon2 runs in two threads of its own: 400 sign-ups a second leave `/healthz` at 1 ms.
 - **The ops page** holds an admin's token, and shows names that strangers chose when they signed up. It puts data on the
   page as text only, and a Content-Security-Policy allows no script but its own and the map library (pinned by hash),
   and no connection to anywhere else.
@@ -432,8 +454,9 @@ first, then the late deliveries of the last 24 hours (`delivered_late`), and cou
 | Redis comes back empty | Riders are back with their next ping. Caches and [lost jobs](#what-happens-when-a-job-gets-lost) are rebuilt from Postgres within seconds |
 | Redis was away while an order changed, so its cached state is out of date | The reconcile loop compares versions with Postgres (every order changed since its last good run), corrects the cache and tells whoever is watching |
 | A worker dies in the middle of a job | Another one finds the order after about 10 s |
-| The API crashes between saving READY and queueing the job | A worker finds the order within about 3 s |
+| The API crashes between saving READY and queueing the job | A worker finds the order within 3 to 4 s |
 | A worker stands still for a while (a paused container, a machine that slept) | It goes on the moment it can, and loses no job: the orders that had to wait get their first offers about 0.2 s later, the slowest after 0.7 s |
+| A database connection breaks in the middle of a request | That request gets a `503` with `Retry-After`, never a half-done change, and can be sent again. The next one gets a new connection |
 | Every database connection is busy | Requests stand in line, first come, first served, for up to 10 s, then get a `503`, never a half-done change. `/readyz` has a connection of its own: a busy server must not look broken, or a load balancer takes it out |
 
 ## Bonus features
@@ -464,30 +487,30 @@ See all three in 15 seconds, on any server in test mode: `python scripts/demo_bo
 
 ```bash
 docker compose up -d postgres redis
-pytest -q          # 384 tests, nearly all against real Postgres and Redis
+pytest -q          # 450 tests, nearly all against real Postgres and Redis
 ```
 
 | File | Covers |
 |---|---|
 | `tests/test_dispatch.py` | nearest rider, a free rider behind 70 full ones, 20 parallel dispatches → 1 offer, 10 parallel accepts → 1 winner, late accept, expiry hand-over, capacity, batching, waiting orders before new ones, serving the queue the moment a rider is free, test runs kept apart, 24 dispatchers on 8 riders without deadlock, 3 workers with doubled accepts, what counts as a surge |
-| `tests/test_queue.py` | the queue and its lanes, with real workers: 100 riders coming online do not hold up new orders, one search per new order, one job per order however long the queue, a rider who frees up in the middle of a search, five orders for every rider without a storm of searches, lost jobs, workers that die or stand still |
+| `tests/test_queue.py` | the queue and its lanes, with real workers: 100 riders coming online do not hold up new orders, one search per new order, one job per order however long the queue, a rider who frees up in the middle of a search, five orders for every rider without a storm of searches, lost jobs, and no false alarm about an order whose offer was just closed, workers that die or stand still |
 | `tests/test_route.py` | the route planner and scoring; a second order never delays the first customer by more than 1 km per stop |
 | `tests/test_orders.py` | state machine, roles, cancellation rules, 20 concurrent creates with one key → 1 order, prices and menus, the distance limit, unpaid orders, error format |
 | `tests/test_payments.py` | forged, tampered, stale, malformed, duplicate, 10 simultaneous deliveries, reused event ids, nonsense amounts, part payments, paying too much, refunds |
-| `tests/test_tracking.py` | SSE end to end, falling ETA, also while cooking, a rider who goes silent, lost messages, two orders on one rider, no change missed while connecting, too many streams, a goodbye before the server restarts |
+| `tests/test_tracking.py` | SSE end to end, falling ETA, also while cooking, a rider who goes silent, lost messages, two orders on one rider, no change missed while connecting, an offer whose message got lost, too many streams, a goodbye before the server restarts, streams that are over or whose token ran out |
 | `tests/test_privacy.py` | who may see an order, and when the rider's position and the customer's address stop being shown |
-| `tests/test_ops.py` | the ops page runs nothing a user typed, the public map shows no real people, late orders in the right order, a true reason for every late delivery |
+| `tests/test_ops.py` | the start page, the ops page runs nothing a user typed, the public map shows no real people, every online rider is on the admin's map, late orders in the right order, a true reason for every late delivery |
 | `tests/test_contract.py` | the API docs: every status an endpoint really answers with is documented, in the documented shape |
 | `tests/test_chaos.py` | 300 random actions by everybody, some at the same moment, with every bookkeeping rule checked after each step (`CHAOS_SEED` repeats a run) |
 | `tests/test_hostile.py` | absurd input (deep JSON, NaN, NUL), somebody else's things on every endpoint, races between people, the AI bill, lockouts |
 | `tests/test_hardening.py` | offline riders, coordinates that are almost a place, what the dispatch numbers count, refunds, limits across processes and without Redis |
 | `tests/test_support_matrix.py` | every order state against every kind of question: the plain answers are true, and their numbers are in the data |
-| `tests/test_simulator.py` | the simulator fails a run that is incomplete, late, broken or unverified |
+| `tests/test_simulator.py` | the simulator fails a run that is incomplete, late, broken or unverified; it opens a broken live connection again, waits longer each time, and notices a customer who was left with something wrong; it sends requests again that died with a killed server, and never those the app itself refused |
 | `tests/test_support.py` | each check on Claude's answers, the exact request through the real SDK, the right plain answer for each question, delay reasons |
-| `tests/test_sessions.py` | renewing a login, a copied refresh token, a phone that lost the answer, logging out, also in the middle of a renewal |
-| `tests/test_watch.py` | one alert when something breaks and one when it is over, also if it comes and goes, alerts that did not arrive, backups that are too old, a new version whose dispatch worker is broken, metrics |
-| `tests/test_security.py`, `test_ratelimit.py` | no admin from outside, published secrets refused, forged and expired tokens, limits that made-up addresses cannot escape |
-| `tests/test_resilience.py` | working and starting without Redis, orders that became ready while it was away, lost jobs, a fair line for database connections, oversized bodies, crashes, taking an order back |
+| `tests/test_sessions.py` | renewing a login, a copied refresh token, a phone that lost the answer, logging out, also in the middle of a renewal, a new admin password or address that ends the old logins |
+| `tests/test_watch.py` | one alert when something breaks and one when it is over, also if it comes and goes, alerts that did not arrive, a disk that fills up, paid orders nobody looks at, backups that are too old, a new version whose dispatch worker is broken, metrics |
+| `tests/test_security.py`, `test_ratelimit.py` | no admin from outside, published secrets refused, forged and expired tokens, limits that made-up addresses cannot escape, nor a whole IPv6 network |
+| `tests/test_resilience.py` | working and starting without Redis, orders that became ready while it was away, lost jobs, a fair line for database connections, also when people give up waiting, connections that break in the middle of a statement, 40,000 ids in one question, oversized bodies, crashes, taking an order back |
 
 `scripts/simulate.py` creates 100 riders who move (time-warped so deliveries finish in a short run), ping,
 poll and accept offers (each accept sent twice in parallel; 15% ignored on purpose to exercise the timeout),
@@ -497,10 +520,18 @@ waiting while a rider with a free slot was in range**, checked every second. It 
 not created, paid or made ready, placed too slowly, left without a rider, any unexpected error or crash, or results it
 could not verify. The report shows the state after exactly 120 s apart from the state after the extra time.
 
-`--strict` forgives nothing: every order created and paid before the 120 s are up, 95% of first offers within half a
-second and 99% within a second, every tracking stream showing a moving rider with an ETA, and a known reason for every
-order without a rider. The report also says how busy the simulator itself was, so that a slow test machine is not mistaken
-for a slow server.
+**When a live connection breaks off,** the simulator does what a browser does and opens it again: after half a second, then
+later each time, and never all at the same moment. In the end it compares what each customer saw last with how the order
+really stands. Somebody who looked at READY while the food was delivered makes the run fail.
+
+`--strict` forgives nothing: every order created and paid before the 120 s are up; 95% of first offers within half a second
+and 99% within a second, counting **all orders** and not only those whose first search found a rider; no live connection
+broken off, and each one showing a moving rider with an ETA; and a known reason for every order without a rider. The report
+also says how busy the simulator itself was, so that a slow test machine is not mistaken for a slow server.
+
+`--expect-interruptions` is for runs in which a server is killed on purpose. Live connections may break off then, and must be
+back within 20 s. Nobody knows whether a request that died with the server was done, so it is sent again, as an app does it.
+Everything in this API can be sent twice, and the checks show whether anything happened twice.
 
 `python scripts/simulate.py --orders 300 --riders 100 --duration 120 --strict`, **passed** three ways: against everything
 a small server runs (`deploy/`: Caddy, the app, Postgres and Redis, sharing two CPUs), against an API with three dedicated
@@ -509,48 +540,57 @@ polling (`--listen`). Raw reports are in `reports/`.
 
 | Check | Everything on 2 CPUs | API + 3 dedicated workers | Riders listen |
 |---|---|---|---|
-| Orders created and paid within 120 s / assigned by the end | 300 / 300 | 300 / 300 | 300 / 300 |
+| Orders created and paid within 120 s / assigned by the end | 300 / 299 (a rider was still deciding about the last one) | 300 / 300 | 300 / 300 |
 | **Orders accepted by two riders** | **0** | **0** | **0** |
 | **Riders over capacity** (client and server view) | **0** | **0** | **0** |
 | **Orders that waited while a free rider was in range** | **0** | **0** | **0** |
-| Food ready to first offer (server), median / p95 | 45 / 120 ms | 48 / 113 ms | 45 / 108 ms |
-| Food ready to rider assigned, median (all orders) | 0.6 s | 0.6 s | 0.09 s |
-| Unexpected errors | 0 | 0 | 0 |
-| Server warnings (requests slower than 1 s) | 0 | 0 | 0 |
+| Food ready to first offer, **all orders**: median / 95% / 99% / slowest | 66 / 165 / 221 / 261 ms | 73 / 158 / 255 / 357 ms | 70 / 180 / 271 / 412 ms |
+| Only those whose first search found a rider | 66 / 163 / 221 / 261 ms (296 of 300) | 72 / 148 / 202 / 294 ms (297) | 69 / 142 / 235 / 271 ms (294) |
+| First offers after more than a second / orders that never got one | 0 / 0 | 0 / 0 | 0 / 0 |
+| Food ready to rider assigned, median | 0.6 s | 0.6 s | 0.1 s |
+| Live connections that broke off / customers who saw something wrong at the end | 0 / 0 | 0 / 0 | 0 / 0 |
+| Unexpected errors / requests slower than 1 s | 0 / 0 | 0 / 0 | 0 / 0 |
 
-The first offer is the server's work; the simulator measures it from its side too, under the same names, and the two
-agree within about 20 ms. What the live feed changes is how soon a rider learns about an offer: polling riders look every
-0.75 s, listening riders hear at once, so the median order is accepted in 0.09 s instead of 0.6 s. The polling endpoint the
-brief requires is one indexed query and stays fast under this load. (Live streams are left out of the slow-request row:
-they stay open for minutes by design.) The p95 of "assigned" is about 31 s for every setup: those are the orders whose
-first rider ignored the offer on purpose or had gone silent, 30 s of waiting for an answer, then the next rider.
+**The laptop was not calm** in these runs of 23 December: other programs used two to five of its sixteen processors all the
+time. When it was, the version before needed 45 / 120 ms (median and 95%) for the first column. So both versions ran again
+[at the same moment](#the-same-comparison-after-another-review), and the new one was not slower: it was the laptop.
+
+The first offer is the server's work, measured with its own stopwatch until the offer is saved. The simulator works it out
+again from the public history of each order, where the saving is not counted, and gets 5 to 50 ms less. What the live feed
+changes is how soon a rider learns about an offer: polling riders look every 0.75 s, listening riders hear at once, so the
+median order is accepted in 0.1 s instead of 0.6 s. The polling endpoint the brief requires is one indexed query and stays
+fast under this load. (Live streams are left out of the slow requests: they stay open for minutes by design.) The slowest
+5% of "assigned" take 31 s and more in every setup: those are the orders whose first rider ignored the offer on purpose or
+had gone silent, 30 s of waiting for an answer, then the next rider.
 
 `--strict` also judges the machine: on a laptop slowing itself down at 20% battery the first setup failed it, with 283 of
 the 300 orders created in time. Even then no order had two riders and no rider was over capacity.
 
-Every first offer also records what started its search (`GET /api/ops/dispatch`): 295 to 300 of the 300 were found by
-the search that began when the food was ready; the others by a rider freeing up, or a retry, less than a second later.
+Every first offer also records what started its search (`GET /api/ops/dispatch`): 294 to 297 of the 300 were found by
+the search that began when the food was ready; the others by a rider freeing up, or a retry, less than half a second later.
 When every rider is full, orders wait for one to free up; the check above makes sure that is the only reason.
 
-Killing two of the three workers in the middle of a run (`docker kill`) left 200 of 200 orders assigned, and
+Killing two of the three workers in the middle of a run (`docker kill`, on 22 December) left 200 of 200 orders assigned, and
 no first offer took longer than 0.1 s.
 
-Measured on a laptop with everything, including the simulator, on the same machine. The app's container used about 390 MB,
+Measured on a laptop with everything, including the simulator, on the same machine. The app's container used about 420 MB,
 all six containers of the server setup together 650 MB.
 
 ### With a month of orders, in a rush, and with a server killed
 
 `scripts/fill_history.py` filled a database with a month at 50,000 orders a day: 1.5 million orders, 11.5 million timeline
-entries, 4.1 GB. The `--strict` runs again, on top of that, with an API and three dispatch workers on four processors:
+entries, 4.1 GB. The first two `--strict` runs below had that to work on, with an API and three dispatch workers on four
+processors, earlier on 23 December (commit `7efe898`). The last one ran that evening with the present version, on a fresh
+database and a busier laptop:
 
 | | Standard load | A rush, while a backup is made | A server dies |
 |---|---|---|---|
 | What happens | 300 orders in 120 s, 100 riders | 600 orders in 120 s, 400 riders. That is 5 a second; if half of a day's 50,000 orders come between 19:00 and 23:00, the city has 2. The hourly backup runs from beginning to end | The standard load on two API servers behind a load balancer. Halfway, one of them and one of the three workers are killed (`docker kill`) |
 | Orders created, paid and assigned | 300 of 300 | 600 of 600 | 300 of 300 |
 | **Accepted by two riders / riders over capacity / waited while a free rider was in range** | **0 / 0 / 0** | **0 / 0 / 0** | **0 / 0 / 0** |
-| Food ready to first offer, median / p95 | 59 / 136 ms (with an empty database: 48 / 113 above, 62 / 142 in an earlier run) | 216 / 418 ms | 44 / 102 ms, measured by the simulator |
-| Unexpected errors | 0 | 0 | 4 live tracking connections broke off (browsers open them again by themselves), so `--strict` says no |
-| Requests slower than 1 s | 0 | 5 | 1 |
+| Food ready to first offer, all orders: median / 95% / 99% / slowest | 59 / 136 / 228 / 400 ms (median and 95% with an empty database that day: 48 / 113 and 62 / 142) | 216 / 418 / 690 / 1,292 ms | 58 / 114 / 176 / 278 ms |
+| Unexpected errors | 0 | 0 | 0. Six requests died with the server, two of them about orders. They were sent again, and nothing happened twice. Three live connections broke off, and were back after 0.8 s at the latest |
+| Requests slower than 1 s | 0 | 5 | 0 |
 
 With that month in the database, and 50,000 of the orders in the last 24 hours, every admin page answers in 7 to 200 ms
 (median); the first look after a restart took up to 3.4 s. The rush found two things that were wrong, and both are fixed:
@@ -626,6 +666,38 @@ a rider who came free. In a test with 40 orders for 4 riders it was 110 searches
 nobody can take still costs CPU time: with 900 of them the workers used 2.3 times as much as with 300. If a worker dies
 with a job, the order waits about 10 s. And all of this was measured on one laptop.
 
+### The same comparison after another review
+
+The next review, on 23 December, tried commit `7efe898`. In its own case, the last one in the table above, the first offer took
+0.5 s and the last one a second: more than it should. So the two versions ran side by side again, in the same way:
+
+| | Before | After |
+|---|---|---|
+| **Standard load**: food ready to first offer, median / 95% / 99% / longest | 67 / 150 / 217 / 327 ms | 60 / 131 / 218 / 373 ms |
+| **The review's own case**, ten rounds each: first / last offer after the workers go on | 241 / 494 ms | 146 / 354 ms |
+| The same with workers that had only just been started | 320 / 646 ms | 224 / 578 ms |
+| **Eight pauses of 3 s during the load**: orders that had to wait for the workers, two runs each | 357 / 1,095 / 1,191 / 1,191 ms, 526 / 1,026 / 1,765 / 1,765 ms | 510 / 982 / 1,102 / 1,102 ms, 484 / 1,257 / 1,415 / 1,415 ms |
+| **600 orders that nobody can take**, then new ones | 139 / 608 / 1,016 / 1,128 ms | 113 / 526 / 1,264 / 1,293 ms |
+| Processor time of the workers in that run | 94 s | 71 s |
+| **One search**, with 1,000 / 10,000 riders in range | 31 / 432 ms | 12 / 115 ms |
+| **The admin's map**, with 1,000 / 10,000 riders | 178 / 1,496 ms | 30 / 272 ms |
+| **Full runs together**: orders delivered; rules broken | 900 of 900; 0 | 1,200 of 1,200; 0 |
+
+Two things had held up the workers, and both are gone:
+
+1. **Redis's answers were taken apart in Python, value by value.** With 1,000 riders in range that kept a worker busy for 28 ms
+   in every search. Who is near comes as one text now, and that takes 6. Redis needs longer to pack it (6 ms instead of 3) and
+   does nothing else meanwhile, so the script asks no question per rider.
+2. **Every new database connection stopped to ask PostgreSQL what a `uuid[]` is**: 25 ms, and 115 ms when twelve open at
+   once. Ids go as text now. (The first form of that query was as quick in every load run, and took over twelve seconds for
+   10,000 riders once PostgreSQL had planned it for an empty table. [Why it looks as it does](docs/DISPATCH.md).)
+
+What did not get better: orders that pile up in a pause wait as long as before, and the runs differ more than the versions do.
+Ten and more of them become due at the same moment, on two processors that also run the API, PostgreSQL and Redis. The laptop
+was busier than on the day before, so compare the columns with each other and not with the table above: the version of 22
+December, run beside today's, now needs 553 / 920 / 1,011 / 1,011 ms where that table says 202 / 552 / 632 / 632, and today's
+needs 433 / 776 / 939 / 939. All numbers: [`reports/dispatch-second-comparison.json`](reports/dispatch-second-comparison.json).
+
 ## Deployment
 
 **One small server, everything on it** (`deploy/`): any Ubuntu machine with 2 CPUs and 4 GB, for example a free one from a
@@ -657,13 +729,29 @@ that does not sleep, because the dispatch worker and live tracking must always b
 | | |
 |---|---|
 | **Backups** | Every hour, kept for a day, and one a day for a week. Every night the newest is really restored beside the live database and counted. They are made slowly, so that orders do not notice, and can never fill the disk. With `BACKUP_UPLOAD_URL` each is copied to an Azure container too |
-| **Alerts** | A watchdog in a container of its own looks every 30 s: stores, API, dispatch worker, a slow queue, orders stuck without a rider, broken safety rules, server errors, old backups, a full disk. It sends a message to a phone (ntfy), Slack or Discord, once when it starts and once when it is over. `HEARTBEAT_URL` covers the case that the whole server is gone |
-| **Updates** | `sudo tomato update`: backup, build, start the new version beside the old one, and send everybody over when its API and its dispatch worker both work. During a load run of 500 orders no request failed ([report](reports/update-during-load.json)); simply replacing the app had cost 454. Nobody meets a version that does not come up, and an update that is cut off in the middle does no harm. `sudo tomato rollback` goes back later |
+| **Alerts** | A watchdog in a container of its own looks every 30 s: stores, API, dispatch worker, a slow queue, paid orders that nobody accepts or carries, broken safety rules, server errors, old backups, a full disk. It sends a message to a phone (ntfy), Slack or Discord, once when it starts and once when it is over. `HEARTBEAT_URL` covers the case that the whole server is gone |
+| **Updates** | `sudo tomato update`: backup, build, start the new version beside the old one, and send everybody over when its API and its dispatch worker both work. During a load run of 500 orders no request failed ([report](reports/update-during-load.json)); half of the first offers came within 0.22 s, 95% within 1.4 s, the slowest after 3.8 s. Simply replacing the app had cost 454 requests. Nobody meets a version that does not come up, and an update that is cut off in the middle does no harm. `sudo tomato rollback` goes back later |
 | **Rehearsed** | `deploy/drill.sh` does all of it on throwaway containers, on every push: it lets the disk get nearly full, deletes every order and restores them, installs a version whose dispatch worker is broken and which had already changed the database, cuts an update off in the middle, asks the app twice a second during every update whether it is still there, and stops it to see whether the message arrives |
 
 What to do about each alert, how to restore, and what to enlarge first: [docs/RUNBOOK.md](docs/RUNBOOK.md). The limit of one
 server stays: if its disk dies, up to an hour of orders is lost, and while it is down, so is everything. A real city needs a
 managed PostgreSQL with a standby and a second app server; the code is ready for both.
+
+## How AI was used
+
+The code, the tests and the documents here were written with Claude Code, an AI coding agent. I decided what gets built and
+what does not, and had a second AI model review the result again and again. A change counted as done when it had been tried,
+not when it looked right: against real Postgres and Redis, under load, and with the version before running beside it.
+
+| Day | What AI did | Where it was wrong, and what found it |
+|---|---|---|
+| **21 Dec** | A first version of everything the brief asks for. Then prices from menus, private secrets, the checks on AI answers | Dispatch looked at the nearest 60 riders only, full ones included, so 40 of 100 riders never got an order. The README blamed the orders left over on full riders, without having checked. **A load run** found it. **A review** found that the ops page ran names as HTML, and that a customer could still see the rider after the delivery |
+| **22 Dec** | A dispatch worker of its own with a stopwatch for every stage, plain answers that fit the question, the public map, the server setup | `{"delivery_window": [12, 14]}` was taken for a place on the map (**a review**). Riders who came online searched for orders that had a job already, and orders nobody can take stood in front of new ones, so first offers took up to half a minute (**a review** saw it, and **runs of both versions side by side** showed the reasons) |
+| **23 Dec** | Logins that renew themselves, backups, alerts, updates without a break, runs with a month of orders and with a server killed. The start page | A backup at full speed held up the whole app (**a load run**). The simulator left a live connection closed after a break, and the latency it printed left out the slowest orders (**a review**). A new query took over 20 s with old table statistics (**the test suite** hung, and has a test for it now). The safety net took orders for lost whose offer had just been closed (**a run with a killed server**) |
+
+**What no AI decides in this system:** who gets an order, what was paid, what status an order has, and when the food will come.
+That is ordinary code. Claude only puts into words what the database says, and only answers that pass
+[five checks](#ai-support-and-delay-reasons) reach a customer.
 
 ## Configuration
 
@@ -674,7 +762,7 @@ managed PostgreSQL with a standby and a second app server; the code is ready for
 | `ENVIRONMENT` | `production` | `development` allows the example secrets (docker compose sets it) |
 | `JWT_SECRET` | none | **Required in production**: at least 32 random characters |
 | `WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | HMAC secret for payment webhooks. **Must be private (32+ characters) in production unless `EVAL_MODE=true`** |
-| `EVAL_MODE` | `false` | Mounts `POST /api/eval/actors`, the mock payment helper and the public live map |
+| `EVAL_MODE` | `false` | Test mode: `POST /api/eval/actors`, the mock payment helper, the public live map, and the start page's demo |
 | `WORKER_MODE` | the image: its own process; otherwise `embedded` | `embedded` (inside the API), `separate` (run `python -m app.worker`) or `off` |
 | `ANTHROPIC_API_KEY` | unset | Enables Claude for `/api/support/ask`; without it, the fallback answers |
 | `SUPPORT_MODEL`, `SUPPORT_JUDGE_MODEL` | `claude-opus-5-5`, `claude-haiku-5-5` | Who answers, and who checks the wording |
@@ -691,4 +779,4 @@ managed PostgreSQL with a standby and a second app server; the code is ready for
 | `RATE_LIMIT_ENABLED` | `true` | Turn rate limiting off for local load tests if needed |
 | `CLIENT_IP_HEADER` | detected on Railway and Render | The header with the caller's address that your proxy always overwrites |
 | `WEB_CONCURRENCY` | one per CPU, at most 4 | API processes in the image, about 130 MB each |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | unset | The admin account, created or updated on startup |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | unset | The admin account, created or updated on startup. A new password ends its logins, a new address locks the account before |

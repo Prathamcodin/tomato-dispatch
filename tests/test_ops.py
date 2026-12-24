@@ -264,6 +264,17 @@ async def test_many_viewers_cost_one_look(client, monkeypatch):
     assert {r.status_code for r in answers} == {200} and len(looks) == 1
 
 
+async def test_the_first_address_is_a_page_for_people_and_json_for_programs(client):
+    program = await client.get("/")
+    assert program.json()["docs"] == "/docs" and program.json()["live_map"] == "/live"
+    page = await client.get("/", headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+    assert "script-src 'self';" in page.headers["Content-Security-Policy"] and "Accept" in page.headers["Vary"]
+    assert "<script src=\"/start.js\"></script>" in page.text and "onclick=" not in page.text
+    script = await client.get("/start.js")
+    assert script.status_code == 200 and "innerHTML" not in script.text
+
+
 def test_no_live_map_outside_test_mode(monkeypatch):
     monkeypatch.setattr(settings, "eval_mode", False)
     paths = {route.path for route in create_app().routes if hasattr(route, "path")}

@@ -17,10 +17,10 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app import __version__
 from app.auth.router import ensure_admin
@@ -45,7 +45,7 @@ from app.support.router import router as support_router
 from app.tracking.hub import hub, streams_end_when_told_to_stop
 
 log = logging.getLogger("tomato")
-OPS_FILES = Path(__file__).parent / "ops" / "static"
+PAGES = Path(__file__).parent / "ops" / "static"
 # The ops page holds an admin's token, so nothing runs in it but our own script and the map library, and it can only
 # talk to us. A second line of defence: map.js already shows what strangers typed as text, never as HTML.
 OPS_POLICY = "; ".join(
@@ -60,6 +60,17 @@ OPS_POLICY = "; ".join(
         "frame-ancestors 'none'",
     )
 )
+# The start page needs nothing from anywhere else, not even the map library.
+START_POLICY = (
+    "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+
+
+def page_file(name: str, **headers: str) -> FileResponse:
+    """One of our pages, or its script. Browsers keep no copy of it, so after an update no new page runs an old script."""
+    kind = "text/javascript" if name.endswith(".js") else "text/html"
+    return FileResponse(PAGES / name, media_type=kind, headers={"Cache-Control": "no-store", **headers})
 
 DESCRIPTION = """
 Backend for **Tomato** food delivery: orders, payments, rider locations, dispatch, live tracking and AI support.
@@ -173,14 +184,21 @@ def create_app() -> FastAPI:
         app.include_router(live_router)
 
     @app.get("/", include_in_schema=False)
-    async def root() -> dict:
-        return {"name": "Tomato Dispatch API", "version": __version__, "docs": "/docs", "ops_map": "/ops", "health": "/healthz",
-                **({"live_map": "/live"} if settings.eval_mode else {})}  # fmt: skip
+    async def root(request: Request) -> Response:
+        """For people, a page to try it on. For programs, the same address says in JSON what is where."""
+        if "text/html" in request.headers.get("accept", ""):
+            return page_file("start.html", **{"Content-Security-Policy": START_POLICY, "Vary": "Accept"})
+        where = {"docs": "/docs", "ops_map": "/ops", "health": "/healthz", **({"live_map": "/live"} if settings.eval_mode else {})}
+        return JSONResponse({"name": "Tomato Dispatch API", "version": __version__, **where}, headers={"Vary": "Accept"})
+
+    @app.get("/start.js", include_in_schema=False)
+    async def start_page_script() -> FileResponse:
+        return page_file("start.js")
 
     @app.get("/ops", include_in_schema=False)
     async def ops_map() -> FileResponse:
         """Live dispatch map for admins (the data endpoints it calls need an admin token)."""
-        return FileResponse(OPS_FILES / "ops.html", media_type="text/html", headers={"Content-Security-Policy": OPS_POLICY})
+        return page_file("ops.html", **{"Content-Security-Policy": OPS_POLICY})
 
     if settings.eval_mode:
         # The same page without a login; map.js sees the address and asks /api/live/map instead.
@@ -188,7 +206,7 @@ def create_app() -> FastAPI:
 
     @app.get("/ops/map.js", include_in_schema=False)
     async def ops_map_script() -> FileResponse:
-        return FileResponse(OPS_FILES / "map.js", media_type="text/javascript")
+        return page_file("map.js")
 
     @app.get("/healthz", tags=["Health"], summary="Liveness")
     async def healthz() -> dict:

@@ -40,9 +40,9 @@ ROLES = ("customer", "restaurant", "rider", "admin")
 ORDER_STATUSES = ("PLACED", "ACCEPTED", "READY", "PICKED_UP", "DELIVERED", "CANCELLED")
 OFFER_STATUSES = ("PENDING", "ACCEPTED", "EXPIRED", "DECLINED", "CANCELLED")
 PAYMENT_STATUSES = ("PENDING", "PAID", "FAILED", "UNDERPAID", "REFUND_DUE")
-TAKEN_BACK = "taken_back_by_ops"
+TAKEN_BACK = "taken_back_by_ops"  # why an accepted offer was closed; that rider is not asked again for the order
 # The orders whose refund_due is above zero, written so that the partial index ix_orders_refund_due can find them.
-OWES_REFUND = "amount_paid > total OR (status = 'CANCELLED' AND amount_paid > 0)"  # why an accepted offer was closed; that rider is not asked again for the order
+OWES_REFUND = "amount_paid > total OR (status = 'CANCELLED' AND amount_paid > 0)"
 
 
 def _one_of(column: str, values: tuple[str, ...]) -> str:

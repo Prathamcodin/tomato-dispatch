@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tomato: food-delivery dispatch</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#262b36; --text:#e7e9ee; --muted:#9aa3b2; --ok:#3ecf8e; --warn:#f5a524; --bad:#f2555a; --accent:#e23744; --blue:#7aa2ff; }
+  * { box-sizing: border-box; }
+  body { margin:0 auto; padding:28px 20px 60px; max-width:1040px; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  h1 { font-size:26px; margin:0; } h1 span { color:var(--accent); }
+  h2 { font-size:18px; margin:0 0 4px; }
+  p { margin:6px 0 12px; color:var(--muted); max-width:68ch; }
+  a { color:var(--blue); }
+  nav { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0 26px; }
+  nav a { padding:7px 14px; border:1px solid var(--line); border-radius:8px; background:var(--panel); color:var(--text); text-decoration:none; }
+  nav a:hover { border-color:var(--accent); }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:18px; }
+  button { padding:9px 18px; border:0; border-radius:8px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .two { display:grid; grid-template-columns: minmax(0, 1fr) 320px; gap:22px; }
+  @media (max-width: 800px) { .two { grid-template-columns: minmax(0, 1fr); } }
+  ol { list-style:none; margin:16px 0 0; padding:0; }
+  li { padding:9px 0 9px 26px; border-top:1px solid var(--line); position:relative; }
+  li::before { content:"✓"; position:absolute; left:2px; color:var(--ok); font-weight:700; }
+  li.bad::before { content:"✗"; color:var(--bad); }
+  li small { display:block; color:var(--muted); font: 12px/1.5 ui-monospace, Consolas, monospace; overflow-wrap:anywhere; }
+  svg { width:100%; background:var(--bg); border:1px solid var(--line); border-radius:10px; }
+  .rider { fill:var(--ok); transition: cx .35s linear, cy .35s linear; } .rider.chosen { fill:var(--warn); }
+  .kitchen { fill:var(--accent); } .home { fill:var(--blue); }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--muted); margin:8px 0 14px; }
+  .legend i { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:5px; }
+  #status { font-size:20px; font-weight:650; } #eta { color:var(--muted); }
+  table { width:100%; border-collapse:collapse; margin-top:14px; font-size:13px; }
+  th { text-align:left; color:var(--muted); font-weight:500; } td, th { padding:5px 8px 5px 0; }
+  td input { width:100%; padding:5px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--text); font: 12px ui-monospace, Consolas, monospace; }
+</style>
+</head>
+<body>
+<h1><span>Tomato</span> dispatch</h1>
+<p>The backend of a food-delivery service. When the food is ready, the nearest free rider gets an offer for 30 seconds. An
+  order never goes to two riders, no rider gets more than they can carry, and the customer watches the rider come.</p>
+<nav>
+  <a href="/docs">API docs</a>
+  <a href="/live" id="live" hidden>Live map</a>
+  <a href="https://github.com/Prathamcodin/tomato-dispatch">Source code</a>
+</nav>
+
+<div id="try" hidden>
+  <section class="two">
+    <div>
+      <h2>Follow one order</h2>
+      <p>Your browser plays the customer, the restaurant and three riders, and also somebody with a forged payment. Every line is
+        a real request to this server, and anybody can send the same one from the API docs.</p>
+      <button id="run">Run it (15 seconds)</button>
+      <ol id="steps" aria-live="polite"></ol>
+    </div>
+    <div>
+      <svg id="map" viewBox="0 0 100 100" role="img" aria-label="Where the restaurant, the customer and the riders are"></svg>
+      <div class="legend">
+        <span><i style="background:var(--accent)"></i>restaurant</span><span><i style="background:var(--blue)"></i>customer</span>
+        <span><i style="background:var(--ok)"></i>rider</span><span><i style="background:var(--warn)"></i>the one who was asked</span>
+      </div>
+      <h2>What the customer sees</h2>
+      <div id="status">No order yet</div>
+      <div id="eta"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Test logins</h2>
+    <p>One person for each role, made for you alone and good for seven days. In the <a href="/docs">API docs</a>, press
+      Authorize and paste a token: now you are that person. The rider is online for a minute, and longer while they send
+      their location.</p>
+    <button id="make">Make test logins</button>
+    <table id="logins"></table>
+  </section>
+</div>
+<script src="/start.js"></script>
+</body>
+</html>
