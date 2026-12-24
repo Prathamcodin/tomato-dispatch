@@ -1,8 +1,9 @@
 # Architecture
 
-How Tomato is built, where its data lives, and what we gave up for what. The [README](README.md) describes the API and the
-measurements, [docs/DISPATCH.md](docs/DISPATCH.md) the matching of orders and riders in detail, and
-[docs/RUNBOOK.md](docs/RUNBOOK.md) what to do when something is wrong.
+How Tomato is built, where its data lives, and what we gave up for what. The [README](README.md) describes the API,
+[docs/DISPATCH.md](docs/DISPATCH.md) the matching of orders and riders in detail,
+[docs/MEASUREMENTS.md](docs/MEASUREMENTS.md) what was measured, and [docs/RUNBOOK.md](docs/RUNBOOK.md) what to do when something
+is wrong.
 
 **The one idea: Postgres knows what is true, Redis only makes it quick.** Everything in Redis can be lost, doubled or out of
 date without an order going to two riders. It is rebuilt from Postgres, or from the riders' next pings.
@@ -37,11 +38,12 @@ anything in memory that another one would miss.
 | `app/restaurants` | Menus. Once a restaurant has one, prices come from it and nowhere else |
 | `app/payments` | Webhook signature check, replay protection, idempotent processing, mock provider |
 | `app/riders` | Location pings (Redis GEO, one Lua script per ping), offers, accept and decline |
-| `app/dispatch` | Queue and its side lanes (Redis), matching engine, route planner, scoring (surge, batching, fairness), worker loops, stopwatch |
-| `app/tracking` | Live connections (SSE: one Redis subscription per process serves them all), tracking state cache, ETA model |
-| `app/support` | AI support (Claude tool loop, answer checks, fallback), delay classification |
-| `app/ops` | Start page and public live map, and the admin's views: overview with safety invariants, delays, riders, surge; taking an order back |
-| `app/eval` | The graders' test hook, mounted only when `EVAL_MODE=true` |
+| `app/dispatch` | Queue and its side lanes (Redis), matching engine, route planner, scoring (surge, batching, fairness), worker loops, stopwatch, who may serve whom in a test run (`fleets`), and why a rider was asked (`explain`) |
+| `app/tracking` | Live connections (SSE: one Redis subscription per process serves them all), tracking state cache, ETA model, and what deliveries around here usually take (`usual`) |
+| `app/support` | AI support: Claude's tool loop (`agent`), the checks on its answers (`grounding`), delay reasons (`delays`). The plain answers: what is asked (`topics`), what is said (`fallback`), in which words and which language (`words`) |
+| `app/ops` | The public live map's data, and the admin's views: overview with safety invariants, delays, riders, surge; taking an order back |
+| `app/eval` | The graders' test hook, and accidents on purpose (`faults`). Mounted only when `EVAL_MODE=true` |
+| `app/pages` | The pages: start page with its stories and checks, the rush evening, the live map. Plain HTML and JavaScript modules, no build step; `main.py` serves these files and no others |
 
 ## The path of one order
 
@@ -122,6 +124,7 @@ erDiagram
         numeric total
         numeric amount_paid "all payments together"
         int version "goes up with every change"
+        int usual_extra_seconds "for the ETA: what others took"
         timestamptz ready_at "and one for every step"
     }
     offers {
@@ -172,6 +175,7 @@ erDiagram
 | Where online riders are, and when they last pinged | a GEO set, a sorted set, a hash per rider | back with their next ping |
 | The dispatch queue, and orders to look at again later | a Stream with a consumer group, sorted sets | rebuilt from the orders in Postgres within seconds |
 | An order's state for tracking | a small JSON per order | read from Postgres again |
+| What the last deliveries in a neighbourhood took | a short list per neighbourhood | the ETA assumes two minutes again until five new ones are in |
 | Messages to open streams | pub/sub | a stream that was quiet for 15 s compares versions and sends the whole state |
 | Rate limits, counters | hashes | start again at zero |
 
@@ -184,13 +188,16 @@ erDiagram
 | **Positions only in Redis** | Postgres with PostGIS | 10,000 riders are 2,000 writes a second, and only the newest position matters | No record of where a rider has been |
 | **One offer at a time,** for 30 s | Ask several riders, the first one wins | The brief wants it, and no rider accepts in vain | A rider who does not answer costs up to 30 s |
 | **An open offer takes one of the rider's places** | Count only what they have accepted | Nobody is ever offered more than they can carry | A silent rider blocks one place until the offer ends |
+| **Waiting counts little:** 5 minutes are worth 1 km when orders compete for a rider | The oldest order always first, or a fixed queue | The oldest first sends riders across the city, and in the end everybody waits longer ([measured](docs/MEASUREMENTS.md#which-order-should-the-next-free-rider-get)) | An order at the edge of town can see a few newer ones go first. It gets its rider sooner all the same |
+| **Match each order at once** | Collect orders and riders for a minute, and match all of them together | The brief wants a rider within seconds, and in our test city it gains only 1 to 6% | Those 1 to 6% |
 | **SSE** for tracking | WebSocket | The customer only listens. It is ordinary HTTP, and browsers reconnect by themselves | One direction. Riders answer with ordinary requests |
 | **The whole state first** on every connection | Store events and replay the missed ones | Nothing to store, and nothing can be missing after a break | What happened during a break is seen as a result, not step by step (the timeline endpoint has the steps) |
 | **Straight line × 1.3** and the rider's measured speed for the ETA | Routes from a map service | Nothing else to pay for or to wait for, and every ping corrects the estimate | It knows no rivers, one-way streets or traffic jams |
 | **One deployable** with modules | A service for each part | An order, its offer and its rider change in one transaction. Between services that would be a distributed one | Everything is released together. (The API and the worker are separate processes already) |
 | **Claude explains, code decides:** each answer is checked against the database, or replaced | Let the model answer freely | A customer must never read a status that is not true | A second small model call for every answer, and sometimes a plainer sentence |
 | **Limits, tracking and caches may fail,** orders and payments go on | Stop everything when Redis is away | People can still order and pay | No new riders are found and nobody is seen moving until it is back |
-| **A repeated webhook gets a 200** that says `duplicate` | An error | A provider repeats an event until it gets a 200 | A caller has to read the body to notice the repeat |
+| **A provider's repeat gets a 200, a copy a `409`.** A repeat is signed anew, a copy carries the old signature | The same answer for both | A provider repeats an event until it gets a 200; somebody who recorded a request must not hear that it worked | We keep the signature of every payment event |
+| **An order nobody can deliver ends after two hours** | Search for ever | The food is no longer worth bringing, the customer gets their money back, and the search costs nothing any more | Ops have to be quicker than that if they want to save it |
 
 ## How far it goes, and what comes next
 

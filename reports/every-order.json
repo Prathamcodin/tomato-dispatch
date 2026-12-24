@@ -1,0 +1,101 @@
+{
+ "schedules": 10582,
+ "rules_broken": 0,
+ "pairs": {
+  "a rider taps accept twice": {
+   "schedules": 216,
+   "steps_together": 12,
+   "tried": "every one"
+  },
+  "an accept, and the end of the 30 seconds": {
+   "schedules": 40,
+   "steps_together": 10,
+   "tried": "every one"
+  },
+  "an accept, and the order is cancelled": {
+   "schedules": 57,
+   "steps_together": 14,
+   "tried": "every one"
+  },
+  "an accept and a decline": {
+   "schedules": 45,
+   "steps_together": 10,
+   "tried": "every one"
+  },
+  "a late accept, and the next rider accepts": {
+   "schedules": 120,
+   "steps_together": 12,
+   "tried": "every one"
+  },
+  "two workers, one order": {
+   "schedules": 606,
+   "steps_together": 21,
+   "tried": "at most 3 interruptions"
+  },
+  "two orders, one free place": {
+   "schedules": 2786,
+   "steps_together": 37,
+   "tried": "at most 3 interruptions"
+  },
+  "a rider handed over to an order that is looking itself": {
+   "schedules": 2572,
+   "steps_together": 38,
+   "tried": "at most 3 interruptions"
+  },
+  "an accept, and another order wants the rider": {
+   "schedules": 1284,
+   "steps_together": 24,
+   "tried": "at most 3 interruptions"
+  },
+  "a search for a rider, and the order is cancelled": {
+   "schedules": 66,
+   "steps_together": 22,
+   "tried": "every one"
+  },
+  "a search for a rider, and the order is given up": {
+   "schedules": 186,
+   "steps_together": 19,
+   "tried": "every one"
+  },
+  "an accept, the end of the 30 seconds, and the order is given up": {
+   "schedules": 826,
+   "steps_together": 12,
+   "tried": "at most 3 interruptions"
+  },
+  "an accept, the end of the 30 seconds, and the next search": {
+   "schedules": 251,
+   "steps_together": 24,
+   "tried": "at most 2 interruptions"
+  },
+  "taken back, and collected": {
+   "schedules": 10,
+   "steps_together": 7,
+   "tried": "every one"
+  },
+  "delivered, and cancelled": {
+   "schedules": 11,
+   "steps_together": 7,
+   "tried": "every one"
+  },
+  "one payment, delivered twice": {
+   "schedules": 20,
+   "steps_together": 14,
+   "tried": "every one"
+  },
+  "a payment, and the customer cancels": {
+   "schedules": 63,
+   "steps_together": 15,
+   "tried": "every one"
+  },
+  "a payment, and the clock cancels": {
+   "schedules": 91,
+   "steps_together": 12,
+   "tried": "every one"
+  },
+  "one order, sent twice": {
+   "schedules": 1332,
+   "steps_together": 15,
+   "tried": "every one"
+  }
+ }
+}

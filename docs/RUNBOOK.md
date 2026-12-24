@@ -32,8 +32,9 @@ crashes: `sudo tomato logs app`, logger `tomato.worker`.
 is where the time goes. If it is `in_queue`, add a worker (see below).
 
 **ORDERS_STUCK** (warning) Paid for, and for ten minutes nothing has happened. `GET /api/ops/delays` lists them.
-- *Ready without a rider:* usually there really is none, compare `GET /api/ops/surge`. If riders are free nearby, it is a
-  bug: save the output of `/api/ops/dispatch` and restart the app.
+- *Ready without a rider:* `GET /api/orders/{id}/dispatch` tells in words who was asked and why nobody has it. Usually there really
+  is no free rider, compare `GET /api/ops/surge`. If riders are free nearby, it is a bug: save the output of `/api/ops/dispatch`
+  and restart the app. You have two hours: then the order is cancelled by itself, and what the customer paid is due back to them.
 - *Not confirmed:* the restaurant does not look at its orders. Call it, or cancel them (`POST /api/orders/{id}/status`):
   what the customer paid is then listed as due back to them.
 

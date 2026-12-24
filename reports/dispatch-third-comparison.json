@@ -1,0 +1,338 @@
+{
+ "what": "Dispatch before and after the changes of 24 December: 5 minutes of waiting count as 1 km instead of 10 seconds, every choice of a rider writes down its reasons, test runs are closed worlds, and the ETA learns.",
+ "setup": "As in dispatch-second-comparison.json. Both versions at the same time, each on two CPUs of its own; in the second run of each kind they changed places. 'before' is commit 7efe898. A laptop (i5-13500H), plugged in, with nothing else to do.",
+ "modes": {
+  "normal": "the load alone",
+  "backlog": "eight times during the load, both workers are stopped for 3 s (docker pause); at that moment all 100 riders come online at once, and new orders go on becoming READY. held_up_* are the orders that had no offer yet when the workers went on"
+ },
+ "ready_to_first_offer_ms": "asked of PostgreSQL, for every order, whatever it waited for",
+ "runs": [
+  {
+   "version": "before",
+   "mode": "normal",
+   "run": 1,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 346,
+   "ready_to_first_offer_ms": {
+    "p50": 58,
+    "p95": 146,
+    "p99": 226,
+    "max": 378
+   },
+   "found_by_the_first_search": 297,
+   "searches": 353,
+   "why_searches_ended": {
+    "offered": 344,
+    "gave_way": 3,
+    "already_offered": 7,
+    "locked": 4
+   },
+   "sql_statements_of_the_workers": 8114,
+   "worker_cpu_seconds": 40.9,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 0,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.31
+  },
+  {
+   "version": "now",
+   "mode": "normal",
+   "run": 1,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 343,
+   "ready_to_first_offer_ms": {
+    "p50": 55,
+    "p95": 130,
+    "p99": 191,
+    "max": 366
+   },
+   "found_by_the_first_search": 300,
+   "searches": 347,
+   "why_searches_ended": {
+    "offered": 343,
+    "already_offered": 6,
+    "locked": 4
+   },
+   "sql_statements_of_the_workers": 8339,
+   "worker_cpu_seconds": 46.3,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 0,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.32
+  },
+  {
+   "version": "before",
+   "mode": "normal",
+   "run": 2,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 353,
+   "ready_to_first_offer_ms": {
+    "p50": 53,
+    "p95": 137,
+    "p99": 205,
+    "max": 266
+   },
+   "found_by_the_first_search": 297,
+   "searches": 366,
+   "why_searches_ended": {
+    "offered": 351,
+    "gave_way": 4,
+    "locked": 6,
+    "already_offered": 11
+   },
+   "sql_statements_of_the_workers": 8277,
+   "worker_cpu_seconds": 41.0,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 0,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.32
+  },
+  {
+   "version": "now",
+   "mode": "normal",
+   "run": 2,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 358,
+   "ready_to_first_offer_ms": {
+    "p50": 53,
+    "p95": 122,
+    "p99": 154,
+    "max": 180
+   },
+   "found_by_the_first_search": 299,
+   "searches": 365,
+   "why_searches_ended": {
+    "offered": 358,
+    "locked": 4,
+    "gave_way": 1,
+    "already_offered": 8
+   },
+   "sql_statements_of_the_workers": 8505,
+   "worker_cpu_seconds": 43.7,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 0,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.31
+  },
+  {
+   "version": "before",
+   "mode": "backlog",
+   "run": 1,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 357,
+   "ready_to_first_offer_ms": {
+    "p50": 68,
+    "p95": 2901,
+    "p99": 3519,
+    "max": 3704
+   },
+   "found_by_the_first_search": 283,
+   "searches": 399,
+   "why_searches_ended": {
+    "offered": 349,
+    "gave_way": 20,
+    "locked": 23,
+    "already_offered": 38,
+    "not_needed": 1
+   },
+   "sql_statements_of_the_workers": 9107,
+   "worker_cpu_seconds": 43.3,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 3,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.31,
+   "held_up_orders": 71,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 393,
+    "p95": 711,
+    "p99": 985,
+    "max": 985
+   }
+  },
+  {
+   "version": "now",
+   "mode": "backlog",
+   "run": 1,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 347,
+   "ready_to_first_offer_ms": {
+    "p50": 64,
+    "p95": 3209,
+    "p99": 3491,
+    "max": 3547
+   },
+   "found_by_the_first_search": 299,
+   "searches": 353,
+   "why_searches_ended": {
+    "offered": 347,
+    "already_offered": 5,
+    "locked": 4,
+    "gave_way": 1
+   },
+   "sql_statements_of_the_workers": 8179,
+   "worker_cpu_seconds": 40.7,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 0,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.3,
+   "held_up_orders": 66,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 307,
+    "p95": 549,
+    "p99": 686,
+    "max": 686
+   }
+  },
+  {
+   "version": "before",
+   "mode": "backlog",
+   "run": 2,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 356,
+   "ready_to_first_offer_ms": {
+    "p50": 67,
+    "p95": 3054,
+    "p99": 3798,
+    "max": 4126
+   },
+   "found_by_the_first_search": 284,
+   "searches": 393,
+   "why_searches_ended": {
+    "offered": 352,
+    "locked": 16,
+    "gave_way": 21,
+    "already_offered": 25,
+    "not_needed": 2
+   },
+   "sql_statements_of_the_workers": 8505,
+   "worker_cpu_seconds": 38.7,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 5,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.32,
+   "held_up_orders": 75,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 310,
+    "p95": 856,
+    "p99": 1398,
+    "max": 1398
+   }
+  },
+  {
+   "version": "now",
+   "mode": "backlog",
+   "run": 2,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 355,
+   "ready_to_first_offer_ms": {
+    "p50": 68,
+    "p95": 2741,
+    "p99": 3295,
+    "max": 3435
+   },
+   "found_by_the_first_search": 298,
+   "searches": 373,
+   "why_searches_ended": {
+    "offered": 354,
+    "locked": 15,
+    "already_offered": 17,
+    "gave_way": 2
+   },
+   "sql_statements_of_the_workers": 8426,
+   "worker_cpu_seconds": 40.3,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 3,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.31,
+   "held_up_orders": 67,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 277,
+    "p95": 548,
+    "p99": 580,
+    "max": 580
+   }
+  }
+ ],
+ "600_orders_that_nobody_can_take_and_150_new_ones": [
+  {
+   "version": "before",
+   "run": 1,
+   "new_orders": 150,
+   "offered": 150,
+   "ready_to_first_offer_ms": {
+    "p50": 75,
+    "p95": 211,
+    "p99": 398,
+    "max": 440
+   },
+   "searches": 189,
+   "sql_statements_of_the_workers": 10023,
+   "worker_cpu_seconds": 72.5,
+   "accepted_by_two_riders": 0
+  },
+  {
+   "version": "now",
+   "run": 1,
+   "new_orders": 150,
+   "offered": 150,
+   "ready_to_first_offer_ms": {
+    "p50": 66,
+    "p95": 169,
+    "p99": 198,
+    "max": 301
+   },
+   "searches": 177,
+   "sql_statements_of_the_workers": 9573,
+   "worker_cpu_seconds": 52.9,
+   "accepted_by_two_riders": 0
+  },
+  {
+   "version": "before",
+   "run": 2,
+   "new_orders": 150,
+   "offered": 150,
+   "ready_to_first_offer_ms": {
+    "p50": 74,
+    "p95": 188,
+    "p99": 254,
+    "max": 312
+   },
+   "searches": 182,
+   "sql_statements_of_the_workers": 9882,
+   "worker_cpu_seconds": 71.5,
+   "accepted_by_two_riders": 0
+  },
+  {
+   "version": "now",
+   "run": 2,
+   "new_orders": 150,
+   "offered": 150,
+   "ready_to_first_offer_ms": {
+    "p50": 65,
+    "p95": 175,
+    "p99": 384,
+    "max": 397
+   },
+   "searches": 185,
+   "sql_statements_of_the_workers": 10015,
+   "worker_cpu_seconds": 54.3,
+   "accepted_by_two_riders": 0
+  }
+ ]
+}

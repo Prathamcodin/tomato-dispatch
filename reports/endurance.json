@@ -1,0 +1,157 @@
+{
+ "what": "7 standard load runs, one after the other, on the same server and the same database: everything of deploy/ on two processors of a laptop (i5-13500H), 24 December",
+ "orders": 2100,
+ "accepted_by_two_riders": 0,
+ "riders_over_capacity": 0,
+ "errors": 0,
+ "warnings_in_the_server_log": 0,
+ "rounds": [
+  {
+   "round": 1,
+   "orders": 300,
+   "food_ready_to_first_offer_ms": {
+    "p50": 55.0,
+    "p95": 115.0,
+    "p99": 181.0,
+    "max": 208.0
+   },
+   "memory_mb": {
+    "app": 295,
+    "backup": 3,
+    "caddy": 24,
+    "postgres": 171,
+    "redis": 5,
+    "watch": 58
+   },
+   "postgres_connections": 29,
+   "redis_keys": 413,
+   "redis_clients": 45
+  },
+  {
+   "round": 2,
+   "orders": 300,
+   "food_ready_to_first_offer_ms": {
+    "p50": 56.0,
+    "p95": 153.0,
+    "p99": 278.0,
+    "max": 433.0
+   },
+   "memory_mb": {
+    "app": 295,
+    "backup": 3,
+    "caddy": 26,
+    "postgres": 173,
+    "redis": 6,
+    "watch": 59
+   },
+   "postgres_connections": 29,
+   "redis_keys": 820,
+   "redis_clients": 101
+  },
+  {
+   "round": 3,
+   "orders": 300,
+   "food_ready_to_first_offer_ms": {
+    "p50": 57.0,
+    "p95": 142.0,
+    "p99": 243.0,
+    "max": 419.0
+   },
+   "memory_mb": {
+    "app": 296,
+    "backup": 3,
+    "caddy": 25,
+    "postgres": 175,
+    "redis": 7,
+    "watch": 59
+   },
+   "postgres_connections": 29,
+   "redis_keys": 1223,
+   "redis_clients": 101
+  },
+  {
+   "round": 4,
+   "orders": 300,
+   "food_ready_to_first_offer_ms": {
+    "p50": 56.0,
+    "p95": 132.0,
+    "p99": 191.0,
+    "max": 282.0
+   },
+   "memory_mb": {
+    "app": 307,
+    "backup": 3,
+    "caddy": 25,
+    "postgres": 176,
+    "redis": 7,
+    "watch": 59
+   },
+   "postgres_connections": 29,
+   "redis_keys": 1628,
+   "redis_clients": 103
+  },
+  {
+   "round": 5,
+   "orders": 300,
+   "food_ready_to_first_offer_ms": {
+    "p50": 55.0,
+    "p95": 135.0,
+    "p99": 206.0,
+    "max": 306.0
+   },
+   "memory_mb": {
+    "app": 298,
+    "backup": 3,
+    "caddy": 25,
+    "postgres": 178,
+    "redis": 7,
+    "watch": 60
+   },
+   "postgres_connections": 29,
+   "redis_keys": 2032,
+   "redis_clients": 103
+  },
+  {
+   "round": 6,
+   "orders": 300,
+   "food_ready_to_first_offer_ms": {
+    "p50": 57.0,
+    "p95": 153.0,
+    "p99": 224.0,
+    "max": 263.0
+   },
+   "memory_mb": {
+    "app": 298,
+    "backup": 3,
+    "caddy": 27,
+    "postgres": 180,
+    "redis": 8,
+    "watch": 60
+   },
+   "postgres_connections": 29,
+   "redis_keys": 2436,
+   "redis_clients": 105
+  },
+  {
+   "round": 7,
+   "orders": 300,
+   "food_ready_to_first_offer_ms": {
+    "p50": 55.0,
+    "p95": 171.0,
+    "p99": 319.0,
+    "max": 331.0
+   },
+   "memory_mb": {
+    "app": 299,
+    "backup": 3,
+    "caddy": 25,
+    "postgres": 182,
+    "redis": 8,
+    "watch": 60
+   },
+   "postgres_connections": 29,
+   "redis_keys": 2842,
+   "redis_clients": 105
+  }
+ ]
+}
