@@ -6,18 +6,19 @@ import random
 import time
 import uuid
 
+import asyncpg
 import pytest
 from sqlalchemy import delete, false, func, select, text, update
 
 from app.core import keys
-from app.core.db import session_factory
+from app.core.db import close_db, session_factory
 from app.core.redis import get_redis
 from app.dispatch import engine, queue
 from app.dispatch.engine import dispatch_order, retry_delay, work_for
 from app.dispatch.timing import STAGES
-from app.dispatch.worker import expire_offers, reconcile_once, retry_once, run_job, run_worker, serve_riders_once
+from app.dispatch.worker import expire_offers, presence_once, reconcile_once, retry_once, run_job, run_worker, serve_riders_once
 from app.models import Offer, Order, OrderEvent, Rider
-from app.riders.locations import sweep_offline
+from app.riders.locations import everybody_online, nearby_online_riders, place_at_start, sweep_offline
 from tests.helpers import (
     accept,
     actors,
@@ -37,6 +38,50 @@ from tests.helpers import (
 async def offers_for(order_id: str) -> list[Offer]:
     async with session_factory()() as s:
         return list((await s.scalars(select(Offer).where(Offer.order_id == uuid.UUID(order_id)))).all())
+
+
+async def test_who_is_near_and_who_is_online(client):
+    """The nearest first. Nobody who went quiet, even while the sweeper has not noticed, and who never pinged is marked."""
+    far, near, quiet, away, placed = (await actors(client, riders=5))["riders"]
+    lat, lng, km = 12.9, 77.6, 1 / 111.2
+    for rider, distance in ((far, 3), (near, 1), (quiet, 0), (away, 9)):
+        await ping(client, rider, lat + distance * km, lng)
+    await place_at_start(get_redis(), [(uuid.UUID(placed["id"]), lat + 2 * km, lng)])  # as the test hook does
+    await get_redis().zadd(keys.RIDERS_SEEN, {quiet["id"]: time.time() - 61})
+
+    found = await nearby_online_riders(get_redis(), lat, lng, 8)
+    assert [(str(r.id), round(r.distance_km, 1), r.at_start) for r in found] == [(near["id"], 1, False), (placed["id"], 2, True), (far["id"], 3, False)]
+    assert (found[0].lat, found[0].lng) == pytest.approx((lat + km, lng), abs=1e-4)
+    assert await nearby_online_riders(get_redis(), -lat, lng, 8) == []
+
+    online = await everybody_online(get_redis())
+    assert set(online) == {rider["id"] for rider in (far, near, away, placed)}
+    assert online[near["id"]] == {"lat": lat + km, "lng": lng, "speed_kmh": 0.0}
+
+
+async def test_a_search_is_not_held_up_by_new_database_connections(client, monkeypatch):
+    """The first time a connection has to do with a type that the driver does not know, such as uuid[], it stops to ask Postgres
+    about it. In a rush that took longer than the search itself, and after a restart all of the worker's connections are new."""
+    questions, ask = [], asyncpg.Connection._introspect_types
+
+    async def introspect(self, *args):
+        questions.append(args)
+        return await ask(self, *args)
+
+    monkeypatch.setattr(asyncpg.Connection, "_introspect_types", introspect)
+    a = await actors(client, riders=2)
+    rest, cust = a["restaurants"][0], a["customers"][0]
+    for rider in a["riders"]:
+        await ping(client, rider, rest["lat"], rest["lng"])
+    for _ in range(3):  # the third finds two riders who have something already
+        order = await ready_order(client, cust, rest)
+        await close_db()
+        assert (await dispatch_order(uuid.UUID(order["id"]))).outcome == "offered"
+    await sql("UPDATE offers SET created_at = created_at - interval '1 minute'")
+    await get_redis().zadd(keys.RIDERS_SEEN, {rider["id"]: time.time() - 61 for rider in a["riders"]})
+    await close_db()
+    await presence_once()
+    assert not await open_offers(client, a["riders"][0]) and not questions
 
 
 async def test_nearest_free_rider_gets_the_offer(client):

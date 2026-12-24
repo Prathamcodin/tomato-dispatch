@@ -1,0 +1,750 @@
+{
+ "what": "Dispatch before and after the changes that followed the review of 23 December: Redis answers a search with one piece of JSON (_NEARBY in app/riders/locations.py), ids go to PostgreSQL as text (any_of in app/core/db.py).",
+ "setup": "100 moving riders pinging every 5 s, 300 orders in 120 s, capacity 2, 15% of the offers ignored on purpose. API (2 processes), 2 dispatch workers, PostgreSQL 16 and Redis 7 in containers, all of it together on 2 CPUs of a laptop. A fresh database for every run. Both versions at the same time, each on CPUs of its own; in the second run of 'backlog' they changed places. 'before' is commit 7efe898, and '22 December' the version of the evening before, whose numbers are in dispatch-before-after.json. Other programs used two to five of the laptop's sixteen processors all evening, so compare the versions with each other and not with other reports.",
+ "modes": {
+  "normal": "the load alone",
+  "backlog": "eight times during the load, both workers are stopped for 3 s (docker pause); at that moment all 100 riders come online at once, and new orders go on becoming READY. held_up_* are the orders that had no offer yet when the workers went on"
+ },
+ "ready_to_first_offer_ms": "asked of PostgreSQL, for every order, whatever it waited for",
+ "runs": [
+  {
+   "version": "before",
+   "mode": "normal",
+   "run": 1,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 360,
+   "ready_to_first_offer_ms": {
+    "p50": 67,
+    "p95": 150,
+    "p99": 217,
+    "max": 327
+   },
+   "found_by_the_first_search": 295,
+   "searches": 374,
+   "why_searches_ended": {
+    "offered": 359,
+    "already_offered": 13,
+    "locked": 6,
+    "gave_way": 5
+   },
+   "sql_statements_of_the_workers": 8746,
+   "worker_cpu_seconds": 47.6,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 0,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.49
+  },
+  {
+   "version": "now",
+   "mode": "normal",
+   "run": 1,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 348,
+   "ready_to_first_offer_ms": {
+    "p50": 60,
+    "p95": 131,
+    "p99": 218,
+    "max": 373
+   },
+   "found_by_the_first_search": 299,
+   "searches": 361,
+   "why_searches_ended": {
+    "offered": 347,
+    "locked": 9,
+    "already_offered": 11,
+    "gave_way": 2
+   },
+   "sql_statements_of_the_workers": 8272,
+   "worker_cpu_seconds": 43.6,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 0,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.49
+  },
+  {
+   "version": "before",
+   "mode": "backlog",
+   "run": 1,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 342,
+   "ready_to_first_offer_ms": {
+    "p50": 80,
+    "p95": 3105,
+    "p99": 3532,
+    "max": 3672
+   },
+   "found_by_the_first_search": 295,
+   "searches": 356,
+   "why_searches_ended": {
+    "offered": 341,
+    "locked": 8,
+    "already_offered": 13,
+    "gave_way": 5,
+    "not_needed": 1
+   },
+   "sql_statements_of_the_workers": 8148,
+   "worker_cpu_seconds": 43.4,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 0,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.5,
+   "held_up_orders": 63,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 357,
+    "p95": 1095,
+    "p99": 1191,
+    "max": 1191
+   },
+   "other_orders_ready_to_first_offer_ms": {
+    "p50": 69,
+    "p95": 159,
+    "p99": 285,
+    "max": 938
+   }
+  },
+  {
+   "version": "now",
+   "mode": "backlog",
+   "run": 1,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 355,
+   "ready_to_first_offer_ms": {
+    "p50": 82,
+    "p95": 3269,
+    "p99": 3976,
+    "max": 4255
+   },
+   "found_by_the_first_search": 271,
+   "searches": 406,
+   "why_searches_ended": {
+    "offered": 349,
+    "gave_way": 31,
+    "locked": 22,
+    "already_offered": 45,
+    "not_needed": 1
+   },
+   "sql_statements_of_the_workers": 9039,
+   "worker_cpu_seconds": 45.3,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 3,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.49,
+   "held_up_orders": 71,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 510,
+    "p95": 982,
+    "p99": 1102,
+    "max": 1102
+   },
+   "other_orders_ready_to_first_offer_ms": {
+    "p50": 70,
+    "p95": 185,
+    "p99": 477,
+    "max": 797
+   }
+  },
+  {
+   "version": "before",
+   "mode": "backlog",
+   "run": 2,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 361,
+   "ready_to_first_offer_ms": {
+    "p50": 101,
+    "p95": 3387,
+    "p99": 3911,
+    "max": 4967
+   },
+   "found_by_the_first_search": 276,
+   "searches": 422,
+   "why_searches_ended": {
+    "offered": 354,
+    "already_offered": 55,
+    "gave_way": 25,
+    "locked": 31,
+    "not_needed": 2
+   },
+   "sql_statements_of_the_workers": 9320,
+   "worker_cpu_seconds": 51.3,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 5,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.5,
+   "held_up_orders": 80,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 526,
+    "p95": 1026,
+    "p99": 1765,
+    "max": 1765
+   },
+   "other_orders_ready_to_first_offer_ms": {
+    "p50": 79,
+    "p95": 308,
+    "p99": 669,
+    "max": 791
+   }
+  },
+  {
+   "version": "now",
+   "mode": "backlog",
+   "run": 2,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 355,
+   "ready_to_first_offer_ms": {
+    "p50": 89,
+    "p95": 3021,
+    "p99": 4279,
+    "max": 4481
+   },
+   "found_by_the_first_search": 284,
+   "searches": 402,
+   "why_searches_ended": {
+    "offered": 354,
+    "locked": 24,
+    "already_offered": 39,
+    "gave_way": 17
+   },
+   "sql_statements_of_the_workers": 9540,
+   "worker_cpu_seconds": 55.1,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 7,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.5,
+   "held_up_orders": 61,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 484,
+    "p95": 1257,
+    "p99": 1415,
+    "max": 1415
+   },
+   "other_orders_ready_to_first_offer_ms": {
+    "p50": 75,
+    "p95": 296,
+    "p99": 614,
+    "max": 869
+   }
+  },
+  {
+   "version": "22 December",
+   "mode": "backlog",
+   "run": 3,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 353,
+   "ready_to_first_offer_ms": {
+    "p50": 110,
+    "p95": 3287,
+    "p99": 3725,
+    "max": 3864
+   },
+   "found_by_the_first_search": 289,
+   "searches": 390,
+   "why_searches_ended": {
+    "offered": 351,
+    "locked": 20,
+    "gave_way": 12,
+    "already_offered": 34,
+    "not_needed": 1
+   },
+   "sql_statements_of_the_workers": 8956,
+   "worker_cpu_seconds": 47.4,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 2,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.34,
+   "held_up_orders": 74,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 553,
+    "p95": 920,
+    "p99": 1011,
+    "max": 1011
+   },
+   "other_orders_ready_to_first_offer_ms": {
+    "p50": 88,
+    "p95": 237,
+    "p99": 407,
+    "max": 480
+   }
+  },
+  {
+   "version": "now",
+   "mode": "backlog",
+   "run": 3,
+   "orders": 300,
+   "delivered": 300,
+   "offers_made": 357,
+   "ready_to_first_offer_ms": {
+    "p50": 93,
+    "p95": 3052,
+    "p99": 3518,
+    "max": 3705
+   },
+   "found_by_the_first_search": 294,
+   "searches": 376,
+   "why_searches_ended": {
+    "offered": 354,
+    "locked": 13,
+    "already_offered": 20,
+    "gave_way": 7,
+    "not_needed": 1
+   },
+   "sql_statements_of_the_workers": 8759,
+   "worker_cpu_seconds": 50.6,
+   "rules_broken_by_postgres_count": {},
+   "errors_seen_by_the_simulator": {},
+   "orders_that_waited_while_a_free_rider_was_in_range": 0,
+   "accepted_by_two_riders": 0,
+   "simulator_share_of_a_core": 0.34,
+   "held_up_orders": 64,
+   "held_up_first_offer_after_the_workers_went_on_ms": {
+    "p50": 433,
+    "p95": 776,
+    "p99": 939,
+    "max": 939
+   },
+   "other_orders_ready_to_first_offer_ms": {
+    "p50": 77,
+    "p95": 263,
+    "p99": 403,
+    "max": 784
+   }
+  }
+ ],
+ "600_orders_that_nobody_can_take_and_150_new_ones": [
+  {
+   "version": "before",
+   "left_behind": 600,
+   "new_orders": 150,
+   "offered": 150,
+   "first_offer_ms": {
+    "p50": 139,
+    "p95": 608,
+    "p99": 1016,
+    "max": 1128
+   },
+   "searches": 190,
+   "sql": 9636,
+   "worker_cpu_s": 93.6,
+   "accepted_twice": 0
+  },
+  {
+   "version": "now",
+   "left_behind": 600,
+   "new_orders": 150,
+   "offered": 150,
+   "first_offer_ms": {
+    "p50": 113,
+    "p95": 526,
+    "p99": 1264,
+    "max": 1293
+   },
+   "searches": 175,
+   "sql": 10039,
+   "worker_cpu_s": 70.9,
+   "accepted_twice": 0
+  }
+ ],
+ "workers_stopped_while_100_riders_connect_and_10_orders_become_ready": {
+  "what": "docker pause, then milliseconds from the moment the workers go on until the first and the last of the ten orders are offered. The two versions in turn on the same two processors, the other one standing still. Six rounds in the afternoon, four in the evening",
+  "workers_that_had_been_running": {
+   "rounds": [
+    {
+     "sitting": 1,
+     "version": "before",
+     "first_ms": 272,
+     "last_ms": 674
+    },
+    {
+     "sitting": 1,
+     "version": "now",
+     "first_ms": 217,
+     "last_ms": 524
+    },
+    {
+     "sitting": 1,
+     "version": "now",
+     "first_ms": 126,
+     "last_ms": 355
+    },
+    {
+     "sitting": 1,
+     "version": "before",
+     "first_ms": 432,
+     "last_ms": 761
+    },
+    {
+     "sitting": 1,
+     "version": "before",
+     "first_ms": 215,
+     "last_ms": 403
+    },
+    {
+     "sitting": 1,
+     "version": "now",
+     "first_ms": 288,
+     "last_ms": 562
+    },
+    {
+     "sitting": 1,
+     "version": "now",
+     "first_ms": 97,
+     "last_ms": 249
+    },
+    {
+     "sitting": 1,
+     "version": "before",
+     "first_ms": 291,
+     "last_ms": 682
+    },
+    {
+     "sitting": 1,
+     "version": "before",
+     "first_ms": 205,
+     "last_ms": 338
+    },
+    {
+     "sitting": 1,
+     "version": "now",
+     "first_ms": 283,
+     "last_ms": 713
+    },
+    {
+     "sitting": 1,
+     "version": "now",
+     "first_ms": 87,
+     "last_ms": 298
+    },
+    {
+     "sitting": 1,
+     "version": "before",
+     "first_ms": 252,
+     "last_ms": 521
+    },
+    {
+     "sitting": 2,
+     "version": "before",
+     "first_ms": 254,
+     "last_ms": 469
+    },
+    {
+     "sitting": 2,
+     "version": "now",
+     "first_ms": 165,
+     "last_ms": 382
+    },
+    {
+     "sitting": 2,
+     "version": "now",
+     "first_ms": 194,
+     "last_ms": 353
+    },
+    {
+     "sitting": 2,
+     "version": "before",
+     "first_ms": 230,
+     "last_ms": 519
+    },
+    {
+     "sitting": 2,
+     "version": "before",
+     "first_ms": 95,
+     "last_ms": 412
+    },
+    {
+     "sitting": 2,
+     "version": "now",
+     "first_ms": 93,
+     "last_ms": 244
+    },
+    {
+     "sitting": 2,
+     "version": "now",
+     "first_ms": 118,
+     "last_ms": 321
+    },
+    {
+     "sitting": 2,
+     "version": "before",
+     "first_ms": 163,
+     "last_ms": 391
+    }
+   ],
+   "medians": {
+    "before": {
+     "first_ms": 241.0,
+     "last_ms": 494.0,
+     "worst_first_ms": 432,
+     "worst_last_ms": 761
+    },
+    "now": {
+     "first_ms": 145.5,
+     "last_ms": 354.0,
+     "worst_first_ms": 288,
+     "worst_last_ms": 713
+    }
+   }
+  },
+  "workers_that_had_just_been_started": {
+   "rounds": [
+    {
+     "sitting": 1,
+     "version": "before",
+     "first_ms": 292,
+     "last_ms": 518
+    },
+    {
+     "sitting": 1,
+     "version": "now",
+     "first_ms": 355,
+     "last_ms": 623
+    },
+    {
+     "sitting": 1,
+     "version": "now",
+     "first_ms": 212,
+     "last_ms": 623
+    },
+    {
+     "sitting": 1,
+     "version": "before",
+     "first_ms": 641,
+     "last_ms": 1017
+    },
+    {
+     "sitting": 1,
+     "version": "before",
+     "first_ms": 306,
+     "last_ms": 546
+    },
+    {
+     "sitting": 1,
+     "version": "now",
+     "first_ms": 260,
+     "last_ms": 571
+    },
+    {
+     "sitting": 1,
+     "version": "now",
+     "first_ms": 238,
+     "last_ms": 584
+    },
+    {
+     "sitting": 1,
+     "version": "before",
+     "first_ms": 439,
+     "last_ms": 708
+    },
+    {
+     "sitting": 1,
+     "version": "before",
+     "first_ms": 245,
+     "last_ms": 480
+    },
+    {
+     "sitting": 1,
+     "version": "now",
+     "first_ms": 525,
+     "last_ms": 1183
+    },
+    {
+     "sitting": 1,
+     "version": "now",
+     "first_ms": 220,
+     "last_ms": 637
+    },
+    {
+     "sitting": 1,
+     "version": "before",
+     "first_ms": 355,
+     "last_ms": 630
+    },
+    {
+     "sitting": 2,
+     "version": "before",
+     "first_ms": 418,
+     "last_ms": 748
+    },
+    {
+     "sitting": 2,
+     "version": "now",
+     "first_ms": 198,
+     "last_ms": 431
+    },
+    {
+     "sitting": 2,
+     "version": "now",
+     "first_ms": 228,
+     "last_ms": 496
+    },
+    {
+     "sitting": 2,
+     "version": "before",
+     "first_ms": 327,
+     "last_ms": 697
+    },
+    {
+     "sitting": 2,
+     "version": "before",
+     "first_ms": 251,
+     "last_ms": 523
+    },
+    {
+     "sitting": 2,
+     "version": "now",
+     "first_ms": 175,
+     "last_ms": 438
+    },
+    {
+     "sitting": 2,
+     "version": "now",
+     "first_ms": 205,
+     "last_ms": 544
+    },
+    {
+     "sitting": 2,
+     "version": "before",
+     "first_ms": 313,
+     "last_ms": 661
+    }
+   ],
+   "medians": {
+    "before": {
+     "first_ms": 320.0,
+     "last_ms": 645.5,
+     "worst_first_ms": 641,
+     "worst_last_ms": 1017
+    },
+    "now": {
+     "first_ms": 224.0,
+     "last_ms": 577.5,
+     "worst_first_ms": 525,
+     "worst_last_ms": 1183
+    }
+   }
+  }
+ },
+ "who_is_near_and_who_is_online": {
+  "what": "milliseconds for one search with every rider in range, and for the positions on the admin's map; how long Redis is busy with it, and how long somebody else waits for Redis meanwhile. Medians of 7",
+  "rows": [
+   {
+    "riders": 100,
+    "search_before": 4.8,
+    "search_before_redis_busy": 0.4,
+    "search_now": 1.5,
+    "search_now_redis_busy": 1.4,
+    "map_before": 5.2,
+    "map_before_redis_busy": 0.2,
+    "map_now": 1.5,
+    "map_now_redis_busy": 1.1,
+    "others_wait_during_map_before": 4.2,
+    "others_wait_during_map_now": 1.2
+   },
+   {
+    "riders": 1000,
+    "search_before": 44.0,
+    "search_before_redis_busy": 3.8,
+    "search_now": 9.8,
+    "search_now_redis_busy": 5.7,
+    "map_before": 139.0,
+    "map_before_redis_busy": 4.1,
+    "map_now": 15.5,
+    "map_now_redis_busy": 10.6,
+    "others_wait_during_map_before": 16.3,
+    "others_wait_during_map_now": 6.9
+   },
+   {
+    "riders": 3000,
+    "search_before": 127.6,
+    "search_before_redis_busy": 10.6,
+    "search_now": 35.1,
+    "search_now_redis_busy": 19.4,
+    "map_before": 221.8,
+    "map_before_redis_busy": 7.3,
+    "map_now": 42.5,
+    "map_now_redis_busy": 32.2,
+    "others_wait_during_map_before": 23.4,
+    "others_wait_during_map_now": 15.4
+   },
+   {
+    "riders": 10000,
+    "search_before": 374.0,
+    "search_before_redis_busy": 32.1,
+    "search_now": 185.4,
+    "search_now_redis_busy": 97.4,
+    "map_before": 580.8,
+    "map_before_redis_busy": 25.9,
+    "map_now": 131.3,
+    "map_now_redis_busy": 106.3,
+    "others_wait_during_map_before": 90.1,
+    "others_wait_during_map_now": 18.3
+   },
+   {
+    "riders": 20000,
+    "search_before": 841.2,
+    "search_before_redis_busy": 86.0,
+    "search_now": 335.7,
+    "search_now_redis_busy": 161.2,
+    "map_before": 1229.6,
+    "map_before_redis_busy": 62.8,
+    "map_now": 245.0,
+    "map_now_redis_busy": 190.5,
+    "others_wait_during_map_before": 113.2,
+    "others_wait_during_map_now": 7.7
+   }
+  ]
+ },
+ "who_is_near_and_who_is_online_measured_again": {
+  "what": "the same with the final code in the evening, both versions in turn on the same database and Redis, nothing else of ours running: milliseconds, median of the rounds. 'worker_busy' is processor time of our own process",
+  "rows": [
+   {
+    "riders": 1000,
+    "rounds": 5,
+    "before": {
+     "search": 31.4,
+     "search_worker_busy": 27.9,
+     "search_redis_busy": 3.0,
+     "map": 178.0,
+     "map_redis_busy": 3.6
+    },
+    "now": {
+     "search": 11.6,
+     "search_worker_busy": 6.2,
+     "search_redis_busy": 5.9,
+     "map": 29.6,
+     "map_redis_busy": 8.5
+    }
+   },
+   {
+    "riders": 10000,
+    "rounds": 4,
+    "before": {
+     "search": 431.7,
+     "search_worker_busy": 389.3,
+     "search_redis_busy": 36.0,
+     "map": 1495.5,
+     "map_redis_busy": 34.0
+    },
+    "now": {
+     "search": 114.5,
+     "search_worker_busy": 50.9,
+     "search_redis_busy": 59.6,
+     "map": 272.2,
+     "map_redis_busy": 102.1
+    }
+   }
+  ]
+ }
+}

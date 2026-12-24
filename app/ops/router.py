@@ -9,9 +9,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import keys
-from app.core.config import settings
-from app.core.db import get_read_session, get_session
+from app.core.db import any_of, get_read_session, get_session
 from app.core.redis import get_redis
 from app.core.security import Principal, require_roles
 from app.core.time import utcnow
@@ -20,7 +18,7 @@ from app.dispatch.engine import free_riders, orders_waiting_near, reach_km
 from app.dispatch.route import ACTIVE
 from app.models import Offer, Order, OrderEvent, Rider, owes_refund, still_open
 from app.orders import service as orders
-from app.riders.locations import nearby_online_riders, online_rider_count
+from app.riders.locations import everybody_online, nearby_online_riders, online_rider_count
 from app.schemas import ErrorResponse, OrderOut, TakeBackIn
 from app.support.delays import classify
 from app.tracking.hub import hub
@@ -146,23 +144,14 @@ async def dispatch_speed(_: Principal = Depends(admin_only), session: AsyncSessi
 
 @router.get("/riders", summary="Online riders with position and load (for a live map)")
 async def riders(_: Principal = Depends(admin_only), session: AsyncSession = Depends(get_read_session)) -> dict:
-    redis = get_redis()
-    cutoff = time.time() - settings.rider_offline_after_seconds
-    online_ids = await redis.zrangebyscore(keys.RIDERS_SEEN, cutoff, "+inf")
-    loads = {}
-    if online_ids:
-        rows = await session.execute(select(Rider).where(Rider.id.in_([uuid.UUID(r) for r in online_ids])))
-        loads = {str(r.id): r for r in rows.scalars()}
-    offers = await session.execute(select(Offer.rider_id, func.count()).where(still_open()).group_by(Offer.rider_id))
-    open_offers = {str(rider_id): count for rider_id, count in offers}
-    locations = await load_riders(redis, online_ids)
-    out = []
-    for rider_id in online_ids:
-        location, rider = locations.get(rider_id), loads.get(rider_id)
-        if location and rider:
-            out.append({"id": rider_id, "name": rider.name, "lat": location["lat"], "lng": location["lng"],
-                        "speed_kmh": location["speed_kmh"], "active_orders": rider.active_orders,
-                        "open_offers": open_offers.get(rider_id, 0), "capacity": rider.capacity, "fleet": rider.fleet})
+    online = await everybody_online(get_redis())
+    open_offers = dict((await session.execute(select(Offer.rider_id, func.count()).where(still_open()).group_by(Offer.rider_id))).all())
+    load = select(Rider.id, Rider.name, Rider.active_orders, Rider.capacity, Rider.fleet).where(Rider.id == any_of(online))
+    out = [
+        {"id": str(rider.id), "name": rider.name, **online[str(rider.id)], "active_orders": rider.active_orders,
+         "open_offers": open_offers.get(rider.id, 0), "capacity": rider.capacity, "fleet": rider.fleet}
+        for rider in (await session.execute(load) if online else ())
+    ]  # fmt: skip
     return {"count": len(out), "riders": out}
 
 

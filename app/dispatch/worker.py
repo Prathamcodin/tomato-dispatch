@@ -264,9 +264,9 @@ async def presence_once() -> list[str]:
         # to them since then belongs to that new session. (Before the sweep they could not have had a new one: dispatch only
         # asks riders who are in the set the sweep removes them from.)
         await expire_offers(
-            "rider_id = ANY(:rider_ids) AND created_at < :swept_at",
+            "rider_id = ANY ((SELECT CAST(:rider_ids AS text[])::uuid[])::uuid[]) AND created_at < :swept_at",  # see core.db.any_of
             "rider_offline",
-            {"rider_ids": [uuid.UUID(r) for r in gone], "swept_at": swept_at},
+            {"rider_ids": gone, "swept_at": swept_at},
         )
     for rider_id in gone:
         await publish_ops_event(redis, {"type": "rider_offline", "rider_id": rider_id})

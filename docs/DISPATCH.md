@@ -64,3 +64,15 @@ loss of the job itself. We would still need Postgres as the record and the repai
 A row lock ends with its transaction, and the constraint is checked in the same transaction as the change.
 
 **Why no outbox table?** The READY row is one. It is saved in the same transaction as the change, and `recover` reads it.
+
+**Why does Redis answer with one piece of JSON?** (`_NEARBY` in `riders/locations.py`) The Redis client is written in Python
+and takes an answer apart value by value. With 3,000 riders around one restaurant that took 128 ms, and the worker could do
+nothing else meanwhile. As one text it is 35 ms. The other side of it: Redis packs that text, is busy for 19 ms instead of 11,
+and does nothing else meanwhile either. So the scripts ask no question per rider, and the admin's map comes in pages of 500.
+
+**Why do ids go to Postgres as texts, inside a SELECT of their own?** (`any_of` in `core/db.py`) Two surprises, both measured:
+
+- The first time a connection sends a `uuid[]`, the driver stops to ask Postgres what that is. That is 25 ms, and 115 when
+  twelve connections open at once, as after a restart in a rush. A `text[]` needs no question.
+- Postgres keeps the plan of a statement. One made while the table was nearly empty compared every id with every row: twelve
+  seconds for 10,000 riders. Now there is only one table to plan for, so the worst an old plan can do is read it once: 0.2 s.

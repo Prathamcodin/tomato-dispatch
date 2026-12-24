@@ -6,14 +6,13 @@ No ids and no names leave the server, so what is seen here cannot be used anywhe
 
 import asyncio
 import time
-import uuid
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.core.db import get_read_session
+from app.core.db import any_of, get_read_session
 from app.core.ratelimit import rate_limit
 from app.models import Order, User
 from app.ops import router as ops
@@ -36,7 +35,7 @@ latest = _Latest()
 
 
 async def _test_riders(session: AsyncSession, ids: list[str]) -> set[str]:
-    rows = await session.scalars(select(User.id).where(User.id.in_([uuid.UUID(i) for i in ids]), User.email.is_(None)))
+    rows = await session.scalars(select(User.id).where(User.id == any_of(ids), User.email.is_(None)))
     return {str(i) for i in rows}
 
 
@@ -47,7 +46,7 @@ async def _test_orders(session: AsyncSession, ids: list[str]) -> set[str]:
         select(Order.id)
         .join(customer, customer.id == Order.customer_id)
         .join(restaurant, restaurant.id == Order.restaurant_id)
-        .where(Order.id.in_([uuid.UUID(i) for i in ids]), customer.email.is_(None), restaurant.email.is_(None))
+        .where(Order.id == any_of(ids), customer.email.is_(None), restaurant.email.is_(None))
     )
     return {str(i) for i in rows}
 

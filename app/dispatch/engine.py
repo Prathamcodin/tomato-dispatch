@@ -31,12 +31,11 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from sqlalchemy import ColumnElement, and_, any_, cast, exists, func, insert, or_, select, true
-from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy import ColumnElement, and_, exists, func, insert, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.db import worker_read_session_factory, worker_session_factory
+from app.core.db import any_of, worker_read_session_factory, worker_session_factory
 from app.core.geo import haversine_km
 from app.core.redis import get_redis
 from app.core.time import iso, to_epoch, utcnow
@@ -177,7 +176,7 @@ async def free_riders(session: AsyncSession, rider_ids: list[uuid.UUID], fleet: 
     rows = await session.execute(
         select(Rider.id, Rider.active_orders + pending, Rider.capacity, Rider.fleet)
         .outerjoin(Offer, and_(Offer.rider_id == Rider.id, Offer.status == "PENDING"))
-        .where(Rider.id == any_(cast(rider_ids, ARRAY(UUID(as_uuid=True)))), _fits(Rider.fleet, fleet))
+        .where(Rider.id == any_of(rider_ids), _fits(Rider.fleet, fleet))
         .group_by(Rider.id)
         .having(Rider.active_orders + pending < Rider.capacity)
     )
@@ -189,11 +188,11 @@ async def _carried(session: AsyncSession, rider_ids: list[uuid.UUID]) -> dict[uu
     carried: dict[uuid.UUID, list[dict]] = {}
     if not rider_ids:
         return carried
-    wanted = cast(rider_ids, ARRAY(UUID(as_uuid=True)))
-    for order in await session.scalars(select(Order).where(Order.rider_id == any_(wanted), Order.status.in_(ACTIVE))):
+    wanted = any_of(rider_ids)
+    for order in await session.scalars(select(Order).where(Order.rider_id == wanted, Order.status.in_(ACTIVE))):
         carried.setdefault(order.rider_id, []).append(_state(order))
     offered = select(Order, Offer.rider_id).join(Offer, Offer.order_id == Order.id)
-    for order, rider_id in await session.execute(offered.where(Offer.rider_id == any_(wanted), Offer.status == "PENDING")):
+    for order, rider_id in await session.execute(offered.where(Offer.rider_id == wanted, Offer.status == "PENDING")):
         carried.setdefault(rider_id, []).append(_state(order))
     return carried
 

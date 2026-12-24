@@ -10,6 +10,7 @@ from decimal import Decimal
 import pytest
 
 from app.core.config import settings
+from app.dispatch.engine import dispatch_order
 from app.main import create_app
 from app.models import Order, OrderEvent
 from app.ops import live
@@ -232,6 +233,23 @@ async def test_anybody_can_watch_the_test_riders_but_learns_nothing_about_real_p
     page = await client.get("/live")
     assert page.status_code == 200 and "Content-Security-Policy" in page.headers
     assert (await client.get("/api/ops/riders")).status_code == 401
+
+
+async def test_the_admin_sees_every_online_rider_and_what_they_have(client):
+    a = await actors(client, riders=3)
+    rest, (busy, asked, _offline) = a["restaurants"][0], a["riders"]
+    await ping(client, busy, rest["lat"], rest["lng"])
+    await give(client, await ready_order(client, a["customers"][0], rest), busy)
+    await ping(client, asked, rest["lat"], rest["lng"])
+    await sql("UPDATE riders SET capacity = 1 WHERE id = :id", id=uuid.UUID(busy["id"]))
+    await dispatch_order(uuid.UUID((await ready_order(client, a["customers"][0], rest))["id"]))
+    seen = (await client.get("/api/ops/riders", headers=auth(an_admin()))).json()
+    assert seen["count"] == 2
+    assert {r["id"]: (r["active_orders"], r["open_offers"], r["capacity"], r["lat"], r["lng"], r["speed_kmh"]) for r in seen["riders"]} == {
+        busy["id"]: (1, 0, 1, rest["lat"], rest["lng"], 0.0),
+        asked["id"]: (0, 1, 2, rest["lat"], rest["lng"], 0.0),
+    }
+    assert all(r["name"] and r["fleet"] for r in seen["riders"])
 
 
 async def test_many_viewers_cost_one_look(client, monkeypatch):

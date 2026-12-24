@@ -21,7 +21,7 @@ from app.core.redis import LuaScript
 from app.core.time import iso
 from app.dispatch import queue
 from app.dispatch.route import ACTIVE
-from app.tracking.state import load_order_states, publish_ops_event, tracking_payload
+from app.tracking.state import load_order_states, tracking_payload
 
 _PING = LuaScript("""
 local function hav(lat1, lng1, lat2, lng2)
@@ -89,6 +89,28 @@ end
 return stale
 """)
 
+# These two answer with one piece of JSON, however many riders it is about. Given one by one, the client takes the values apart
+# in Python, and can do nothing else meanwhile: with 1,000 riders in range that was 28 ms for every search, and now it is 6.
+# But while a script runs, Redis does nothing else. So neither asks about every rider and lets everybody wait for that.
+_NEARBY = LuaScript("""
+return cjson.encode({
+  redis.call('GEOSEARCH', KEYS[1], 'FROMLONLAT', ARGV[1], ARGV[2], 'BYRADIUS', ARGV[3], 'km', 'ASC', 'WITHDIST', 'WITHCOORD'),
+  redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', '(' .. ARGV[4]), -- who went quiet since the sweeper ran: hardly ever anybody
+  redis.call('SMEMBERS', KEYS[3])
+})
+""")
+_SOME_ONLINE = LuaScript("""
+local page, online = redis.call('ZSCAN', KEYS[1], ARGV[1], 'COUNT', 500), {}
+for i = 1, #page[2], 2 do
+  local rider, seen = page[2][i], page[2][i + 1]
+  if tonumber(seen) >= tonumber(ARGV[2]) then
+    local at = redis.call('HMGET', string.format(ARGV[3], rider), 'lat', 'lng', 'speed_kmh')
+    online[#online + 1] = {rider, at[1], at[2], at[3]}
+  end
+end
+return {page[1], cjson.encode(online)}
+""")
+
 
 @dataclass
 class PingResult:
@@ -140,7 +162,6 @@ async def record_ping(
         await _fan_out(redis, rider, result.active_orders, now)
     if result.came_online:
         await queue.wake_rider(redis, rid)
-        await publish_ops_event(redis, {"type": "rider_online", "rider_id": rid, "lat": lat, "lng": lng})
     return result
 
 
@@ -171,8 +192,8 @@ async def place_at_start(redis: Redis, riders: list[tuple[uuid.UUID, float, floa
     async with redis.pipeline(transaction=False) as pipe:
         for rider_id, lat, lng in riders:
             rid = str(rider_id)
+            pipe.zadd(keys.RIDERS_SEEN, {rid: now})  # first: whoever is on the map without this is never swept from it
             pipe.geoadd(keys.RIDERS_GEO, (lng, lat, rid))
-            pipe.zadd(keys.RIDERS_SEEN, {rid: now})
             pipe.hset(keys.rider_location(rid), mapping={"lat": repr(lat), "lng": repr(lng), "ts": repr(now), "moved_at": repr(now)})
             pipe.expire(keys.rider_location(rid), 86400)
             pipe.sadd(keys.RIDERS_AT_START, rid)
@@ -191,30 +212,37 @@ class NearbyRider:
 async def nearby_online_riders(redis: Redis, lat: float, lng: float, radius_km: float) -> list[NearbyRider]:
     """Every online rider within the radius, nearest first. There is no cap on purpose: the nearest ones may
     all be full, and cutting the list short would hide a free rider standing just behind them."""
-    found = await redis.geosearch(
-        keys.RIDERS_GEO,
-        longitude=lng,
-        latitude=lat,
-        radius=radius_km,
-        unit="km",
-        sort="ASC",
-        withdist=True,
-        withcoord=True,
+    answer = await _NEARBY(
+        redis,
+        [keys.RIDERS_GEO, keys.RIDERS_SEEN, keys.RIDERS_AT_START],
+        [repr(float(lng)), repr(float(lat)), repr(float(radius_km)), repr(_online_since())],
     )
-    if not found:
-        return []
-    members = [member for member, _, _ in found]
-    seen_at = await redis.zmscore(keys.RIDERS_SEEN, members)
-    at_start = await redis.smismember(keys.RIDERS_AT_START, members) if settings.eval_mode else [0] * len(members)
-    cutoff = time.time() - settings.rider_offline_after_seconds
-    # Double-check freshness: the sweeper may not have run since a rider went quiet.
+    found, went_quiet, at_start = json.loads(answer)
+    went_quiet, at_start = set(went_quiet), set(at_start)
     return [
-        NearbyRider(uuid.UUID(member), float(distance), float(point[1]), float(point[0]), bool(start))
-        for (member, distance, point), seen, start in zip(found, seen_at, at_start, strict=True)
-        if seen is not None and seen >= cutoff
+        NearbyRider(uuid.UUID(rider), float(distance), float(point[1]), float(point[0]), rider in at_start)
+        for rider, distance, point in found
+        if rider not in went_quiet
     ]
 
 
+async def everybody_online(redis: Redis) -> dict[str, dict[str, float]]:
+    """Where every online rider is and how fast they go: what a map with all of them on it needs, and no more. A few hundred
+    at a time, so that nobody else waits for long. (Whoever is there all the time is found, at least once: see ZSCAN.)"""
+    online: dict[str, dict[str, float]] = {}
+    cursor, since = "0", repr(_online_since())
+    while True:
+        cursor, found = await _SOME_ONLINE(redis, [keys.RIDERS_SEEN], [cursor, since, keys.rider_location("%s")])
+        for rider, lat, lng, speed in json.loads(found):
+            if lat:
+                online[rider] = {"lat": float(lat), "lng": float(lng), "speed_kmh": round(float(speed or 0), 1)}
+        if cursor == "0":
+            return online
+
+
 async def online_rider_count(redis: Redis) -> int:
-    cutoff = time.time() - settings.rider_offline_after_seconds
-    return int(await redis.zcount(keys.RIDERS_SEEN, cutoff, "+inf"))
+    return int(await redis.zcount(keys.RIDERS_SEEN, _online_since(), "+inf"))
+
+
+def _online_since() -> float:
+    return time.time() - settings.rider_offline_after_seconds
