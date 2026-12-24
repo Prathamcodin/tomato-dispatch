@@ -11,14 +11,16 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keys
+from app.core.config import settings
 from app.core.db import get_read_session, get_session
 from app.core.errors import BadRequest, Forbidden, Unprocessable
 from app.core.ratelimit import rate_limit
 from app.core.redis import get_redis
 from app.core.security import Principal, current_principal, current_principal_stream, require_roles
+from app.dispatch.explain import explain
 from app.models import ORDER_STATUSES
 from app.orders import service, state_machine
-from app.schemas import ErrorResponse, OrderCreate, OrderList, OrderOut, StatusChange, TimelineOut, normalize_status
+from app.schemas import ErrorResponse, OrderCreate, OrderList, OrderOut, SearchOut, StatusChange, TimelineOut, normalize_status
 from app.tracking.hub import ALIVE_EVERY_SECONDS, THE_END, TOKEN_EXPIRED, LastEventId, event_id, hub, sse_event
 from app.tracking.state import current_order_state, followed_rider, load_order_state, order_state, tracking_payload
 
@@ -138,6 +140,20 @@ async def order_timeline(
             for e in events
         ],
     }
+
+
+@router.get("/{order_id}/dispatch", response_model=SearchOut, summary="Why this rider? The search, step by step", responses=ERRORS)
+async def search_for_a_rider(
+    order_id: uuid.UUID,
+    principal: Principal = Depends(current_principal),
+    session: AsyncSession = Depends(get_read_session),
+) -> dict:
+    """Who was asked, why them and not somebody nearer, and what they answered. For ops, because it says where other riders
+    were. In a test run the riders are made up, so there everybody who belongs to the order may read it."""
+    order = await service.get_order_for(session, principal, order_id)
+    if not principal.is_admin and not (settings.eval_mode and order.fleet):
+        raise Forbidden("Only ops can see who was asked and why", code="FORBIDDEN_ROLE")
+    return {"order_id": str(order_id), **explain(await service.timeline(session, order_id))}
 
 
 # What an order's own people may read in its events. Anything else (which riders were asked, their distances and loads,

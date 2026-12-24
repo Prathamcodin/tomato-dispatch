@@ -177,15 +177,17 @@ async def orders_waiting_near(session: AsyncSession, lat: float, lng: float, km:
     return sum(haversine_km(lat, lng, pickup_lat, pickup_lng) <= km for pickup_lat, pickup_lng in rows)
 
 
-async def free_riders(session: AsyncSession, rider_ids: list[uuid.UUID], fleet: str | None) -> dict[uuid.UUID, Room]:
-    """The riders among these, of this fleet, with room for at least one more order."""
+async def free_riders(
+    session: AsyncSession, rider_ids: list[uuid.UUID], fleet: str | None, *, full_ones_too: list[uuid.UUID] | None = None
+) -> dict[uuid.UUID, Room]:
+    """The riders among these who may serve this fleet, with room for one more order (and some we want to know about anyway)."""
     pending = func.count(Offer.id)
     rows = await session.execute(
         select(Rider.id, Rider.active_orders + pending, Rider.capacity, Rider.fleet)
         .outerjoin(Offer, and_(Offer.rider_id == Rider.id, Offer.status == "PENDING"))
         .where(Rider.id == any_of(rider_ids), fits(Rider.fleet, fleet))
         .group_by(Rider.id)
-        .having(Rider.active_orders + pending < Rider.capacity)
+        .having(or_(Rider.active_orders + pending < Rider.capacity, Rider.id == any_of(full_ones_too or [])))
     )
     return {rider_id: Room(capacity - load, load > 0, its_fleet) for rider_id, load, capacity, its_fleet in rows}
 
@@ -231,13 +233,36 @@ class Choice:
     carried: list[dict]
     surge: scoring.Surge
     fleet: str | None = None  # the rider's
+    why: dict = field(default_factory=dict)  # them and not somebody else (_why)
+
+
+def _why(
+    chosen: NearbyRider, ranked: list[tuple[scoring.Candidate, NearbyRider]], nearby: list[NearbyRider], rooms: dict[uuid.UUID, Room],
+    asked: set[uuid.UUID],
+) -> dict:  # fmt: skip
+    """For whoever asks later (app/dispatch/explain.py): who would have been next, and who stood nearer and why not them."""
+
+    def reason(rider: NearbyRider) -> str:
+        if rooms[rider.id].slots <= 0:
+            return "full"
+        return "let_it_go" if rider.id in asked else "slower" if rooms[rider.id].busy else "taken"
+
+    nearer = [r for r in nearby[:NEAREST] if r.id in rooms and r.id != chosen.id and r.distance_km < chosen.distance_km]
+    others = [(candidate, rider) for candidate, rider in ranked if rider.id != chosen.id][:2]
+    return {
+        "free": sum(room.slots > 0 for room in rooms.values()),
+        "next": [{"rider_id": str(r.id), "distance_km": round(r.distance_km, 3), "score": round(c.score, 3)} for c, r in others],
+        "nearer": [{"rider_id": str(r.id), "distance_km": round(r.distance_km, 3), "why": reason(r)} for r in nearer],
+    }
 
 
 async def _choose_rider(
     session: AsyncSession, order: Order, nearby: list[NearbyRider], searched_km: float, everyone: bool, watch: Stopwatch
 ) -> Choice | None:
     """The best rider among `nearby`, locked. None means: look further out before deciding."""
-    free = await free_riders(session, [r.id for r in nearby], order.fleet) if nearby else {}
+    nearest = [r.id for r in nearby[:NEAREST]]
+    rooms = await free_riders(session, [r.id for r in nearby], order.fleet, full_ones_too=nearest) if nearby else {}
+    free = {rider_id: room for rider_id, room in rooms.items() if room.slots > 0}
     demand = await orders_waiting_near(session, order.pickup_lat, order.pickup_lng, scoring.SURGE_AREA_KM, order.fleet)
     supply = sum(r.id in free and r.distance_km <= scoring.SURGE_AREA_KM for r in nearby)
     surge = scoring.surge_level(demand, supply)
@@ -262,7 +287,7 @@ async def _choose_rider(
             return None
         if await _lock_if_free(session, rider.id):
             watch.lap("reservation")
-            return Choice(candidate, rider, carried.get(rider.id, []), surge, free[rider.id].fleet)
+            return Choice(candidate, rider, carried.get(rider.id, []), surge, free[rider.id].fleet, _why(rider, ranked, nearby, rooms, asked))
     return Choice(None, None, [], surge) if everyone else None
 
 
@@ -498,8 +523,10 @@ async def _decide(
                     "distance_km": round(candidate.distance_km, 3),
                     "batched": candidate.batched,
                     "batch_with": candidate.batch_with,
+                    "score": round(candidate.score, 3),
                     "surge": surge,
                     "attempt": target.dispatch_attempts,
+                    "why": {"handed_over_by": str(order.id)} if needier else choice.why,
                 },
             )
         )

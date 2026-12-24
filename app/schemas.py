@@ -369,6 +369,21 @@ class TimelineOut(BaseModel):
     events: list[OrderEventOut]
 
 
+class SearchStep(BaseModel):
+    at: datetime
+    what: str = Field(description="offer_created | offer_expired | offer_declined | no_rider_available | rider_assigned | rider_released")
+    rider_id: str | None
+    text: str = Field(description="The same in plain words, from the numbers below")
+    numbers: dict[str, Any] = Field(description="What the engine wrote down when it decided. `score` is how many km later the food arrives than "
+                                                "with a free rider at the restaurant, and the lowest one wins")  # fmt: skip
+
+
+class SearchOut(BaseModel):
+    order_id: str
+    riders: dict[str, str] = Field(description="Who is who in the texts: {\"A\": rider id}")
+    steps: list[SearchStep]
+
+
 # ---------- riders ----------
 
 
