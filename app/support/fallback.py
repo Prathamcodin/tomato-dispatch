@@ -1,13 +1,14 @@
 """Plain answers built only from the tool data, for when Claude is unavailable or its answer fails a check.
 
-Two steps: what does the question ask about (topics.py), then a sentence for each of those topics, followed by where the
+Two steps: what does the question ask about (understand.py), then a sentence for each of those topics, followed by where the
 order stands. "Can I cancel and get my money back?" asks two things, so it gets two answers. This file decides what is
 said; the sentences themselves are in words.py, in English, Hindi and Hinglish, and the answer comes in the language of the
 question.
 """
 
 from app.support.tools import SupportTools
-from app.support.topics import MONEY, complains, says_it_never_came, topics_of
+from app.support.topics import MONEY, about_fees, about_more_money, yes_or_no
+from app.support.understand import Reading, by_rules
 from app.support.words import Voice, language_of
 
 
@@ -105,10 +106,15 @@ def _finding_rider(tools: SupportTools, say: Voice) -> str:
     return _join(waited, say("so_far", others=unanswered) if unanswered else "", say(now))
 
 
-def _payment(tools: SupportTools, say: Voice) -> str:
+def _payment(question: str, tools: SupportTools, say: Voice) -> list[str]:
     order = tools.run("get_order_status")
     what = {"PAID": "paid", "UNDERPAID": "paid_too_little", "FAILED": "not_paid", "REFUND_DUE": "was_paid"}
-    return say(what.get(order["payment_status"], "to_be_paid"), total=say.money(order["total"], order["currency"]))
+    return [
+        say(what.get(order["payment_status"], "to_be_paid"), total=say.money(order["total"], order["currency"])),
+        say("only_the_items") if about_fees(question) else "",
+        say("nothing_more_to_pay") if about_more_money(question) and order["payment_status"] == "PAID" else "",
+        _owed(tools, say),
+    ]
 
 
 def _owed(tools: SupportTools, say: Voice) -> str:
@@ -129,15 +135,16 @@ def _refund(tools: SupportTools, say: Voice) -> list[str]:
     order = tools.run("get_order_status")
     if not order["amount_paid"]:
         return [say("nothing_paid")]
+    owed = [_owed(tools, say), say("payout_day")] if order["refund_due"] else []
     if order["customer_can_cancel"]:  # that is how the money comes back
-        return [_owed(tools, say), *_cancel(tools, say)]
-    return [_owed(tools, say) or say("no_refund")]
+        return [*owed, *_cancel(tools, say)]
+    return owed or [say("no_refund")]
 
 
 # ---------- the answer ----------
 
 
-def _about(topic: str, tools: SupportTools, say: Voice, alone: bool) -> list[str]:
+def _about(topic: str, question: str, tools: SupportTools, say: Voice, alone: bool) -> list[str]:
     """What there is to say on this topic (alone: the question is about nothing else). Where the order is and when it comes follow once, for all of them."""
     order = tools.run("get_order_status")
     status = order["status"]
@@ -152,46 +159,56 @@ def _about(topic: str, tools: SupportTools, say: Voice, alone: bool) -> list[str
     if topic == "cancel":
         return _cancel(tools, say)
     if topic == "payment":
-        return [_payment(tools, say), _owed(tools, say)]
+        return _payment(question, tools, say)
+    if topic == "change":
+        return [say("cannot_change"), *_cancel(tools, say)]
+    if topic == "human":
+        return [say("no_person")]
+    if topic == "bad_rider":
+        return [say("sorry"), say("rider_trouble"), *(_payment(question, tools, say) if about_more_money(question) else [])]
     if topic == "items":
         return [say("items", items=", ".join(order["items"]))]
-    if topic == "delivered" and status != "DELIVERED":
-        return [say("not_yet" if alone and status != "CANCELLED" else "not_delivered")]
+    if topic in ("delivered", "missing") and status != "DELIVERED":
+        return [say("not_yet" if alone and status != "CANCELLED" and yes_or_no(question) else "not_delivered")]
     if topic == "finding_rider":
         return [_finding_rider(tools, say)]
-    if topic == "rider" and status in ("PLACED", "ACCEPTED"):
+    if topic in ("rider", "contact_rider") and status in ("PLACED", "ACCEPTED"):
         return [say("no_rider_yet")]
+    if topic == "contact_rider" and order["rider_assigned"]:
+        return [say("no_contact")]
     return []
 
 
-def _apology(question: str, topics: list[str], tools: SupportTools, say: Voice) -> str:
+def _apology(topics: tuple[str, ...], tools: SupportTools, say: Voice) -> str:
     """The order counts as delivered, and the customer says it never came or something was wrong with it. We say what we
     know and what we cannot do. We do not argue, and we do not wish them a good meal."""
-    if says_it_never_came(question):
+    if "missing" in topics:
         ago = say.how_long(tools.run("get_order_status")["seconds_since_delivery"])
         return _join(say("sorry"), say("records", time=ago), say("still_missing"), _owed(tools, say))
-    if complains(question):
+    if "complaint" in topics:
         late = _lateness(tools, say) if "late" in topics and tools.run("get_delay_analysis")["is_late"] else ""
         return _join(say("sorry"), late, say("wrong_food"), _owed(tools, say))
     return ""
 
 
-def answer(question: str, tools: SupportTools, say: Voice | None = None) -> str:
+def answer(question: str, tools: SupportTools, say: Voice | None = None, reading: Reading | None = None) -> str:
     say = say or Voice(language_of(question))
-    topics = ["someone_else"] if tools.names_another_order(question) else topics_of(question)
+    topics = ("someone_else",) if tools.names_another_order(question) else (reading or by_rules(question)).topics
     order = tools.run("get_order_status")
     status, where, when = order["status"], _where(tools, say), _when(tools, say)
     if status == "DELIVERED":
-        if apology := _apology(question, topics, tools, say):
+        if apology := _apology(topics, tools, say):
             return apology
-        if "delivered" in topics:
+        if "delivered" in topics and yes_or_no(question):
             where = say("yes_delivered", time=say.how_long(order["seconds_since_delivery"]))
         if {"where", "when", "delivered", "rider"} & set(topics):
             where = _join(where, say("somebody_took_it_in"))
-    if topics == ["when"] and when:
+    if topics == ("when",) and when:
         return _join(when, where, _worry(tools, say))
 
-    said = [sentence for topic in topics for sentence in _about(topic, tools, say, len(topics) == 1)]
+    said = [sentence for topic in topics for sentence in _about(topic, question, tools, say, len(topics) == 1)]
+    if topics[0] == "complaint":  # the food may be there already, although nobody has told us that it was delivered
+        said = [say("sorry"), say("food_trouble"), *said] if status in ("READY", "PICKED_UP") else [say("not_delivered"), *said]
     searching = "finding_rider" in topics and status == "READY" and not order["rider_assigned"]  # that story says where it is
     unpaid = status == "PLACED" and ("payment" in topics or ("refund" in topics and not order["amount_paid"]))  # said already, too
     only_money = set(topics) <= set(MONEY)

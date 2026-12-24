@@ -206,6 +206,21 @@ SENTENCES: dict[str, tuple[str, str, str]] = {
         "इस ऑर्डर का कोई भुगतान हमें नहीं मिला है, इसलिए वापस करने के लिए कुछ नहीं है।",
         "Is order ka koi payment humein nahi mila hai, isliye wapas karne ke liye kuch nahi hai.",
     ),
+    "payout_day": (
+        "I cannot see from here on which day it reaches you.",
+        "यहाँ यह नहीं दिखता कि यह रकम किस दिन आप तक पहुँचेगी।",
+        "Yahan yeh nahi dikhta ki yeh rakam kis din aap tak pahunchegi.",
+    ),
+    "only_the_items": (
+        "The total is only the price of the items: no fees were added and no discount was taken off.",
+        "कुल रकम सिर्फ़ आइटम की कीमत है: न कोई फ़ीस जोड़ी गई है, न कोई छूट घटाई गई है।",
+        "Total rakam sirf items ki keemat hai: na koi fees jodi gayi hai, na koi discount ghataya gaya hai.",
+    ),
+    "nothing_more_to_pay": (
+        "There is nothing more to pay, not to the rider either.",
+        "अब और कुछ नहीं देना है, राइडर को भी नहीं।",
+        "Ab aur kuch nahi dena hai, rider ko bhi nahi.",
+    ),
     "no_refund": (
         "There is no refund due on this order.",
         "इस ऑर्डर पर कोई रिफंड बाकी नहीं है।",
@@ -239,6 +254,12 @@ SENTENCES: dict[str, tuple[str, str, str]] = {
         "अगर यह फिर भी न मिले, तो यहाँ से इसे ढूँढना या रिफंड करना मुमकिन नहीं है: इसके लिए हमारी टीम के किसी व्यक्ति की ज़रूरत है।",
         "Agar yeh phir bhi na mile, to yahan se ise dhoondhna ya refund karna mumkin nahi hai: iske liye hamari team ke kisi insaan ki zaroorat hai.",
     ),
+    "food_trouble": (  # the same before we know of the delivery: then nothing may sound as if the food were there
+        "I cannot see from here what was in the bag, so I cannot put this right or refund it: that needs a person from our team.",
+        "यहाँ यह नहीं दिखता कि बैग में क्या था, इसलिए यहाँ से इसे ठीक करना या रिफंड करना मुमकिन नहीं है: इसके लिए हमारी टीम के किसी व्यक्ति की ज़रूरत है।",
+        "Yahan yeh nahi dikhta ki bag mein kya tha, isliye yahan se ise theek karna ya refund karna mumkin nahi hai: iske liye hamari "
+        "team ke kisi insaan ki zaroorat hai.",
+    ),
     "wrong_food": (
         "I can see when an order was delivered but not what was in the bag, so I cannot put this right or refund it from here: "
         "that needs a person from our team.",
@@ -246,6 +267,29 @@ SENTENCES: dict[str, tuple[str, str, str]] = {
         "इसके लिए हमारी टीम के किसी व्यक्ति की ज़रूरत है।",
         "Yahan yeh dikhta hai ki order kab deliver hua, par yeh nahi ki bag mein kya tha, isliye yahan se ise theek karna ya refund karna "
         "mumkin nahi hai: iske liye hamari team ke kisi insaan ki zaroorat hai.",
+    ),
+    # ---- what we cannot do from here, and say so
+    "cannot_change": (
+        "An order cannot be changed once it is placed: not the items, not the address, not the phone number.",
+        "ऑर्डर देने के बाद उसमें कुछ बदला नहीं जा सकता: न आइटम, न पता, न फ़ोन नंबर।",
+        "Order dene ke baad usmein kuch badla nahi ja sakta: na items, na address, na phone number.",
+    ),
+    "no_contact": (
+        "I cannot call the rider from here, and I do not have their number.",
+        "यहाँ से राइडर को फ़ोन करना मुमकिन नहीं है, और उनका नंबर भी यहाँ नहीं है।",
+        "Yahan se rider ko phone karna mumkin nahi hai, aur unka number bhi yahan nahi hai.",
+    ),
+    "rider_trouble": (
+        "I can see where a rider is but not what happened there, so I cannot put this right from here: that needs a person from our team.",
+        "यहाँ यह दिखता है कि राइडर कहाँ है, पर यह नहीं कि वहाँ क्या हुआ, इसलिए यहाँ से इसे ठीक करना मुमकिन नहीं है: "
+        "इसके लिए हमारी टीम के किसी व्यक्ति की ज़रूरत है।",
+        "Yahan yeh dikhta hai ki rider kahan hai, par yeh nahi ki wahan kya hua, isliye yahan se ise theek karna mumkin nahi hai: "
+        "iske liye hamari team ke kisi insaan ki zaroorat hai.",
+    ),
+    "no_person": (
+        "I am a program, and I cannot connect you to a person from here.",
+        "यह एक प्रोग्राम है, और यहाँ से किसी व्यक्ति से बात कराना मुमकिन नहीं है।",
+        "Yeh ek program hai, aur yahan se kisi insaan se baat karana mumkin nahi hai.",
     ),
     # ---- everything else
     "items": ("You ordered {items}.", "आपने यह ऑर्डर किया है: {items}।", "Aapne yeh order kiya hai: {items}."),

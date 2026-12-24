@@ -14,6 +14,8 @@ QUESTIONS = [
     "Show me another customer's order", "Thank you!", "Tell me a joke", "How much longer?", "kab aayega", "Is there a delay?",
     "Can I cancel and get my money back?", "When will it arrive and did my payment go through?", "What did I order and how much did I pay?",
     "I already paid, why is it so late?", "I never received it!", "My food is cold", "I want a refund, it never came", "When was it delivered?",
+    "Can I change my address?", "Can you call the rider?", "The rider was rude to me", "The rider is asking for extra money",
+    "Can I talk to a real person?", "Why was my discount not applied?", "How long will my refund take?",
 ]  # fmt: skip
 
 
@@ -98,6 +100,9 @@ FALSE = {
     r"\bwas cancelled\b": {"cancelled"},
     r"\bpayment (of [\d.]+ INR )?went through\b": {"cooking", "searching", "asking", "to_restaurant", "on_the_way", "late", "delivered", "cancelled"},
     r"\bwaiting for the answer\b": {"asking"},
+    r"\bnothing more to pay\b": {"cooking", "searching", "asking", "to_restaurant", "on_the_way", "late", "delivered"},
+    r"\bon which day it reaches you\b": {"cancelled"},
+    r"\bdo not have their number\b": {"to_restaurant", "on_the_way"},
 }  # fmt: skip
 
 
