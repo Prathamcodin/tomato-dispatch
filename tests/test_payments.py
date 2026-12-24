@@ -1,6 +1,7 @@
 """Payment webhook: signatures, replays, idempotency, and the accept-only-after-payment rule."""
 
 import asyncio
+import contextlib
 import json
 import time
 import uuid
@@ -10,6 +11,7 @@ from sqlalchemy import update
 from app.core.config import settings
 from app.core.db import session_factory
 from app.models import Restaurant
+from app.payments import service
 from app.payments.signature import signature_header
 from tests.helpers import actors, an_admin, auth, place, send_webhook, set_status, stale_header, webhook_body
 
@@ -70,6 +72,44 @@ async def test_a_copy_changes_nothing_and_its_signature_says_who_sent_it(client)
     assert (seen["amount_paid"], seen["refund_due"], seen["status"]) == (order["total"], 0, "ACCEPTED")
     events = (await client.get(f"/api/orders/{order['id']}/events", headers=auth(a["customers"][0]))).json()["events"]
     assert sum(e["type"] == "payment" for e in events) == 1
+
+
+async def test_when_our_answer_got_lost_the_sender_learns_that_we_have_the_payment(client):
+    """Many HTTP libraries send a request again by themselves, byte for byte, when no answer comes. To us that looks like a recording and is
+    refused, but the refusal has to say that the payment is processed. Signed anew, the event also gets to know what came of it."""
+    a = await actors(client)
+    order = await place(client, a["customers"][0], a["restaurants"][0])
+    raw, now = webhook_body(order["id"], order["total"], event_id="evt_lost"), int(time.time())
+    assert (await send_webhook(client, raw, signature_header("whsec_aiopen_r2_test", raw, now))).status_code == 200  # and nobody hears it
+    same_bytes = await send_webhook(client, raw, signature_header("whsec_aiopen_r2_test", raw, now))
+    assert same_bytes.status_code == 409 and same_bytes.json()["error"]["details"] == {"event_id": "evt_lost", "duplicate": True}
+    signed_anew = await send_webhook(client, raw, signature_header("whsec_aiopen_r2_test", raw, now + 1))
+    assert signed_anew.status_code == 200
+    assert (signed_anew.json()["duplicate"], signed_anew.json()["outcome"], signed_anew.json()["payment_status"]) == (True, "paid_and_accepted", "PAID")
+    seen = (await client.get(f"/api/orders/{order['id']}", headers=auth(a["customers"][0]))).json()
+    assert (seen["amount_paid"], seen["refund_due"]) == (order["total"], 0)
+
+
+async def test_what_broke_off_before_it_was_saved_can_be_sent_again_as_it_is(client, monkeypatch):
+    """The server dies in the middle of a payment. Then nothing of it is left, not even the event's id, so the same bytes are no copy."""
+    a = await actors(client)
+    order = await place(client, a["customers"][0], a["restaurants"][0])
+    raw = webhook_body(order["id"], order["total"], event_id="evt_broken")
+    header = signature_header("whsec_aiopen_r2_test", raw)
+
+    async def dies(*_, **__):
+        raise ConnectionResetError("the server died")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(service, "apply_transition", dies)  # the money is counted already, and not committed
+        with contextlib.suppress(ConnectionResetError):
+            assert (await send_webhook(client, raw, header)).status_code >= 500
+    seen = (await client.get(f"/api/orders/{order['id']}", headers=auth(a["customers"][0]))).json()
+    assert (seen["amount_paid"], seen["payment_status"], seen["status"]) == (0, "PENDING", "PLACED")
+    again = await send_webhook(client, raw, header)
+    assert again.status_code == 200 and again.json()["duplicate"] is False
+    seen = (await client.get(f"/api/orders/{order['id']}", headers=auth(a["customers"][0]))).json()
+    assert (seen["amount_paid"], seen["payment_status"], seen["status"]) == (order["total"], "PAID", "ACCEPTED")
 
 
 async def test_the_pretend_payment_works_in_test_mode_and_nowhere_else(client, monkeypatch):

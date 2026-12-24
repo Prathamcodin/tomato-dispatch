@@ -7,8 +7,11 @@ Order of checks:
    at the same moment. The answer to a later copy depends on its signature, which covers the time:
    - signed again, it is the provider, who never got our answer: 200 with "duplicate": true. An
      error would make them try again for ever.
-   - the very same signature is a replay, somebody sending what they have recorded: 409.
-   Neither changes anything. The same id on a different payment is no copy at all: it gets a 409
+   - the very same signature is a replay, somebody sending what they have recorded: 409. Should it
+     be the provider after all, whose HTTP library sent the same bytes again, the answer says that
+     we have the payment ("duplicate": true, as in the 200), so they can stop too.
+   Neither changes anything. What broke off before the commit left nothing behind, so the same
+   bytes are a new event then. The same id on a different payment is no copy at all: it gets a 409
    too, because calling it a duplicate would lose that payment without a word.
 3. payment.succeeded marks the order PAID once everything paid so far covers the total. Only then
    can the restaurant accept it (or, for restaurants with auto-accept on, it is accepted right away).
@@ -116,8 +119,8 @@ async def process_webhook(session: AsyncSession, raw_body: bytes, signature_head
                                details={"event_id": event_id})
             if existing.signature == signed:
                 log.warning("payment webhook replayed", extra={"data": {"event_id": event_id}})
-                raise Conflict("This very request was processed before, and changes nothing now", code="WEBHOOK_REPLAYED",
-                               details={"event_id": event_id})
+                raise Conflict("This very request was processed before. The payment counts once, so there is no need to send it again",
+                               code="WEBHOOK_REPLAYED", details={"event_id": event_id, "duplicate": True})
             order = await session.get(Order, existing.order_id) if existing.order_id else None
             return {
                 "received": True,
