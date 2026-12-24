@@ -6,8 +6,9 @@ on. One run follows one schedule: "first the accept, then the sweeper, then the 
 could have been next, there is another schedule to try, until none is left. (This is how model checkers work, only that
 nothing is a model here.)
 
-Postgres takes part in it: whoever needs a lock that somebody else holds is stuck, and then it is up to the others to go
-on. If everybody is stuck, that is a deadlock, and a failure.
+Postgres takes part in it: whoever needs a lock that one of the others holds is stuck, and then it is up to the others to go
+on. If everybody is stuck, that is a deadlock, and a failure. Somebody from outside may hold a lock for a moment too: when
+Postgres cleans a table up, for example. That is not our business, and it is over soon, so then we only wait.
 
 With `switches`, only schedules that interrupt somebody at most so many times are tried. For long operations there are too
 many others, and nearly every such bug needs no more than two interruptions.
@@ -29,6 +30,16 @@ from sqlalchemy.util import await_only
 from app.core.config import settings
 
 Operation = Callable[[], Awaitable[object]]
+
+# How many of these backends ($1) wait for one of us ($2)? Also through somebody outside, who stands in line before them and
+# waits for one of us. Whoever waits for outsiders alone does not count.
+HELD_UP_BY_US = """
+    WITH RECURSIVE waits (backend, for_whom) AS (
+        SELECT backend, unnest(pg_blocking_pids(backend)) FROM unnest($1::int[]) AS backend
+        UNION SELECT backend, unnest(pg_blocking_pids(for_whom)) FROM waits WHERE for_whom <> ALL ($2::int[])
+    )
+    SELECT count(DISTINCT backend) FROM waits WHERE for_whom = ANY ($2::int[])
+"""
 
 
 @dataclass
@@ -76,12 +87,14 @@ class Director:
 
     async def _wait_for_the_signal(self, name: str, what: str, backend: int) -> None:
         signal = asyncio.get_running_loop().create_future()
-        self.stopped[name], self.backends[name] = Stop(what, backend, signal), backend
+        # Whoever had this connection before has given it back, and is not the one who waits on it now
+        self.backends = {who: theirs for who, theirs in self.backends.items() if theirs != backend} | {name: backend}
+        self.stopped[name] = Stop(what, backend, signal)
         self.news.set()
         await signal
 
     async def _until_all_stand_still(self, tasks: dict[str, asyncio.Task]) -> None:
-        """Everybody has finished, stands before a step, or waits in Postgres for a lock."""
+        """Everybody has finished, stands before a step, or waits in Postgres for a lock that one of the others holds."""
         while True:
             moving = [name for name, task in tasks.items() if not task.done() and name not in self.stopped]
             if not moving:
@@ -90,10 +103,10 @@ class Director:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self.news.wait(), 0.002)
                 continue
-            # Really held up by somebody, and not just about to notice that the lock is free: only then is this the moment
+            # Really held up by one of us, and not just about to notice that the lock is free: only then is this the moment
             # that a repetition of the same schedule will come to as well.
-            asked = "SELECT count(*) FROM unnest($1::int[]) AS backend WHERE cardinality(pg_blocking_pids(backend)) > 0"
-            if await self.watching.fetchval(asked, [self.backends.get(name, 0) for name in moving]) == len(moving):
+            theirs, ours = [self.backends.get(name, 0) for name in moving], list(self.backends.values())
+            if await self.watching.fetchval(HELD_UP_BY_US, theirs, ours) == len(moving):
                 return
 
     async def run(self, operations: dict[str, Operation], schedule: list[str]) -> Run:
