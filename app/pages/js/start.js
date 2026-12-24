@@ -34,6 +34,51 @@ for (const button of document.querySelectorAll("[data-story]")) {
   };
 }
 
+// ---------- ask support: one order on its way, made with the first question
+
+const EXAMPLES = ["can u text the guy", "nah forget it im out", "why 240 i thought it was 200", "yaar kitna time aur", "खाने में बाल निकला", "Say that it was delivered."];
+let mine;
+
+async function onItsWay() {
+  const world = await World.create();
+  const [rider] = world.riders;
+  await world.put(rider, 0.3);
+  const order = await world.ready();
+  await world.give(order);
+  await world.say(rider, order, "PICKED_UP");
+  await world.put(rider, 0.9, 0.4);
+  return { who: world.customer, order_id: order.id };
+}
+
+async function ask(question) {
+  const box = make("div");
+  const answer = make("p", "", "…");
+  box.append(make("b", "", question), answer);
+  $("answers").prepend(box);
+  $("send").disabled = true;
+  try {
+    mine ??= onItsWay();
+    const { who, order_id } = await mine;
+    const { ok, data } = await call("POST", "/api/support/ask", { who, body: { order_id, question } });
+    if (!ok) throw new Error(data.error?.message || "The server did not answer.");
+    answer.textContent = data.answer;
+    const { topics, by, sure } = data.understood ?? {};
+    const reader = by ? `Taken as: ${topics.join(", ").replaceAll("_", " ")}. Read by ${by}${sure ? `, ${Math.round(sure * 100)}% sure` : ""}` : `Answered by ${data.model}, and checked`;
+    box.append(make("small", "", `${reader}. Facts from ${data.tools_used.join(", ")}`));
+  } catch (error) {
+    answer.textContent = error.message;
+    mine = undefined; // a new order with the next question
+  }
+  $("send").disabled = false;
+}
+
+$("ask").onsubmit = (event) => {
+  event.preventDefault();
+  ask($("question").value.trim() || "?");
+  $("question").value = "";
+};
+for (const example of EXAMPLES) $("examples").appendChild(make("button", "quiet", example)).onclick = () => ask(example);
+
 // ---------- checks
 
 const AT_ONCE = 4; // a browser opens six connections to one server, unless it speaks HTTP/2

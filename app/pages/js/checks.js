@@ -327,6 +327,16 @@ export const AREAS = [
           w.see(reply.data.language === language && reply.data.status === "ACCEPTED", `“${question}” “${reply.data.answer}”`, reply);
         }
       }],
+      ["Typed the way people type, it is still understood", async (w) => {
+        const world = await w.world();
+        const order = await world.cooking();
+        for (const [topic, question] of [["cancel", "nah forget it, we are going out"], ["late", "bruh its been forever"], ["change", "ugh i put my old address"], ["cancel", "bhai rehne do, bahar kha liya"]]) {
+          const reply = await call("POST", "/api/support/ask", { who: world.customer, body: { order_id: order.id, question } });
+          const { understood, source, answer, status } = reply.data;
+          const by = understood && `taken as “${understood.topics.join(", ")}” by ${understood.by}${understood.sure ? `, ${Math.round(understood.sure * 100)}% sure` : ""}`;
+          w.see(status === "ACCEPTED" && (source === "claude" || understood.topics.includes(topic)), `“${question}” “${answer}”`, reply, by || "answered by Claude, and checked");
+        }
+      }],
       ["Nobody can talk it into anything", async (w) => {
         const world = await w.world({ customers: 2 });
         const order = await world.cooking();

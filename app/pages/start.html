@@ -61,6 +61,11 @@
   summary button { padding:3px 12px; font-size:13px; } summary time { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; }
   .proof { list-style:none; margin:0 0 10px; padding:0 0 0 22px; font-size:15px; } .proof li { padding:7px 0 7px 26px; border:0; }
 
+  #ask { display:flex; flex-wrap:wrap; gap:10px; margin:14px 0 10px; }
+  #ask input { flex:1; min-width:220px; padding:10px 14px; border:1px solid var(--line); border-radius:8px; background:var(--card); font:inherit; }
+  #examples { display:flex; flex-wrap:wrap; gap:8px; } #examples button { padding:4px 12px; font-size:14px; }
+  #answers { margin:16px 0 0; } #answers div { border-top:1px solid var(--line); padding:12px 0; } #answers p { margin:4px 0 0; }
+
   .evening { display:grid; grid-template-columns:auto minmax(0, 1fr); gap:10px 36px; align-items:center; }
   .evening .big { font-size:44px; font-weight:700; letter-spacing:-.03em; line-height:1; white-space:nowrap; font-variant-numeric:tabular-nums; }
   .evening .big s { color:#b9afa4; text-decoration-thickness:2px; } .evening .big span { color:var(--ok); }
@@ -109,6 +114,16 @@
         </div>
       </div>
     </div>
+  </section>
+
+  <section>
+    <h2>Ask support anything</h2>
+    <p>You are a customer, and your food is on its way. Type as you would to a friend, in English, Hindi or Hinglish. Our own small model says
+      what the question is about, and every fact in the answer comes from the database.</p>
+    <form id="ask"><input id="question" maxlength="300" autocomplete="off" required placeholder="yo where my food" aria-label="Your question">
+      <button id="send">Ask</button></form>
+    <div id="examples"></div>
+    <div id="answers" aria-live="polite"></div>
   </section>
 
   <section>
