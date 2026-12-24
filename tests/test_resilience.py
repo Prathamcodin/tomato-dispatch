@@ -30,7 +30,7 @@ from app.dispatch.worker import reconcile_once
 from app.main import app
 from app.models import Rider
 from app.orders import service
-from app.tracking.hub import hub
+from app.tracking.hub import RealtimeHub, hub
 from tests.conftest import TABLES
 from tests.helpers import actors, an_admin, auth, give, keyed, open_offers, pay, ping, place, ready_order, set_status
 
@@ -154,6 +154,35 @@ async def test_the_app_starts_while_redis_is_away_and_dispatches_once_it_is_back
         await relay.up()
         await ping(c, rider, rest["lat"], rest["lng"])
         assert await offered_orders(c, [rider], 1, within=15) == {order["id"]}
+
+
+async def test_the_app_stops_even_when_a_cancel_gets_lost():
+    """On Python 3.11 that happens when it arrives together with the answer to a Redis command, and then the app stood still
+    for ever instead of stopping. Here the listener is deaf to the first one."""
+
+    class Deaf:
+
+        def pubsub(self) -> "Deaf":
+            return self
+
+        async def psubscribe(self, _: str) -> None:
+            pass
+
+        async def aclose(self) -> None:
+            pass
+
+        async def listen(self) -> AsyncIterator[dict]:
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.sleep(3600)
+            await asyncio.sleep(3600)
+            yield {}
+
+    listener = RealtimeHub()
+    await listener.start(Deaf())
+    await asyncio.sleep(0)
+    stopping = asyncio.create_task(listener.stop())
+    await asyncio.wait([stopping], timeout=5)
+    assert stopping.done()
 
 
 async def test_orders_that_became_ready_while_redis_was_away_are_offered_once_it_is_back(relay):

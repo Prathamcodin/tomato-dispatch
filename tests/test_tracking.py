@@ -12,7 +12,7 @@ import pytest
 from app.core import keys
 from app.core.db import session_factory
 from app.core.redis import get_redis
-from app.core.security import decode_token
+from app.core.security import create_token, decode_token
 from app.dispatch.engine import dispatch_order
 from app.dispatch.worker import presence_once
 from app.orders import service
@@ -136,6 +136,45 @@ async def test_rider_stream_starts_with_the_offers_already_open(client):
     assert first["type"] == "connected" and [o["offer_id"] for o in first["offers"]] == [str(offered.offer_id)]
 
 
+async def test_a_rider_hears_of_an_offer_even_when_the_message_about_it_got_lost(client, monkeypatch):
+    """Pub/sub promises nothing: whatever is published while the subscription is being renewed is gone. The offer still has
+    some of its 30 s left when the feed has been quiet for a while and looks for itself."""
+    monkeypatch.setattr("app.riders.router.ALIVE_EVERY_SECONDS", 0.3)
+    a = await actors(client, riders=1, customers=2)
+    rest, rider = a["restaurants"][0], a["riders"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    feed = asyncio.create_task(client.get(f"/api/riders/{rider['id']}/stream", headers=auth(rider)))
+    await until(lambda: hub.connections == 1)
+    heard = await dispatch_order(uuid.UUID((await ready_order(client, a["customers"][0], rest))["id"]))
+    with monkeypatch.context() as redis_is_reconnecting:
+
+        async def lost(*_: object) -> None: ...
+
+        redis_is_reconnecting.setattr("app.dispatch.engine.publish_rider_event", lost)
+        missed = await dispatch_order(uuid.UUID((await ready_order(client, a["customers"][1], rest))["id"]))
+    await asyncio.sleep(1.2)  # several quiet moments: each offer is told once
+    hub.end_all()
+    events = events_of((await asyncio.wait_for(feed, timeout=5)).text)
+    told = [e for e in events if e["type"] == "offer"]
+    assert [e["offer_id"] for e in told] == [str(heard.offer_id), str(missed.offer_id)]
+    assert told[0].keys() - {"ts"} <= told[1].keys()  # whichever way it comes, it says the same
+    assert all("T" in e["expires_at"] for e in told)
+
+
+async def test_times_look_the_same_in_every_event(client):
+    """The offers that a feed begins with said "2026-12-23 18:02:11+00:00". Safari cannot read that as a date."""
+    a = await actors(client, riders=1)
+    rest, rider = a["restaurants"][0], a["riders"][0]
+    await ping(client, rider, rest["lat"], rest["lng"])
+    live = (await dispatch_order(uuid.UUID((await ready_order(client, a["customers"][0], rest))["id"]))).offer
+    feed = asyncio.create_task(client.get(f"/api/riders/{rider['id']}/stream", headers=auth(rider)))
+    await until(lambda: hub.connections == 1)
+    await asyncio.sleep(0.2)
+    hub.end_all()
+    first = events_of((await asyncio.wait_for(feed, timeout=5)).text)[0]
+    assert first["type"] == "connected" and first["offers"][0]["expires_at"] == live["expires_at"]
+
+
 def test_eta_counts_down_and_has_sensible_stages():
     now = time.time()
     base = {
@@ -200,6 +239,59 @@ async def test_one_person_cannot_pile_up_streams(client):
         task.cancel()
     await asyncio.gather(*feeds, return_exceptions=True)
     await until(lambda: hub.connections == 0)
+
+
+async def test_a_browser_stays_away_from_a_stream_that_is_over(client):
+    """EventSource opens a stream again after any end, 3 s later, for ever, and says which event it saw last. Only the answer
+    204 stops it. Every page left open on a delivered order kept asking; and of six pages on one order, the one closed to
+    make room came straight back and closed the next."""
+    a = await actors(client, riders=1, customers=2)
+    cust, stranger, rest, rider = *a["customers"], a["restaurants"][0], a["riders"][0]
+    order = await place(client, cust, rest)
+    track, feed = f"/api/orders/{order['id']}/track", f"/api/riders/{rider['id']}/stream"
+
+    async def opened(path: str, who: dict, last_seen: str = "") -> asyncio.Task:
+        task = asyncio.create_task(client.get(path, headers=auth(who) | ({"Last-Event-ID": last_seen} if last_seen else {})))
+        await asyncio.sleep(0.1)
+        return task
+
+    def last_id(body: str) -> str:
+        return [line[4:] for line in body.splitlines() if line.startswith("id: ")][-1]
+
+    for path, who in ((track, cust), (feed, rider)):
+        pages = [await opened(path, who) for _ in range(6)]
+        assert [page.done() for page in pages] == [True] + [False] * 5
+        back = await opened(path, who, last_id(pages[0].result().text))
+        assert back.done() and back.result().status_code == 204 and [page.done() for page in pages] == [True] + [False] * 5
+        if path == feed:
+            hub.end_all()  # an update of the server: those streams are not over
+            texts = [response.text for response in await asyncio.wait_for(asyncio.gather(*pages[1:]), timeout=5)]
+            assert all(events_of(text)[-1]["reason"] == "restarting" and "id: end" not in text for text in texts)
+            hub._stopping = False
+        else:
+            await set_status(client, order, cust, "CANCELLED")
+            for response in await asyncio.wait_for(asyncio.gather(*pages[1:]), timeout=5):
+                again = await opened(path, who, last_id(response.text))
+                assert again.done() and again.result().status_code == 204
+    missed_the_end = await opened(track, cust, "1766500000000")  # cut off earlier: they do not know yet
+    assert events_of(missed_the_end.result().text)[-1]["status"] == "CANCELLED"
+    assert (await opened(track, stranger, "end")).result().status_code == 403
+
+
+async def test_a_stream_ends_with_the_token_that_opened_it(client, monkeypatch):
+    """Otherwise a phone that was logged out hours ago still hears about every offer and every position."""
+    monkeypatch.setattr("app.riders.router.ALIVE_EVERY_SECONDS", 0.2)
+    monkeypatch.setattr("app.orders.router.HEARTBEAT_SECONDS", 0.2)
+    a = await actors(client, riders=1)
+    cust, rider = a["customers"][0], a["riders"][0]
+    order = await place(client, cust, a["restaurants"][0])
+    for path, who in ((f"/api/orders/{order['id']}/track", cust), (f"/api/riders/{rider['id']}/stream", rider)):
+        short = {"token": create_token(uuid.UUID(who["id"]), "customer" if who is cust else "rider", ttl_seconds=2)}
+        response = await asyncio.wait_for(client.get(path, headers=auth(short)), timeout=5)
+        events = events_of(response.text)
+        assert response.status_code == 200 and len(events) >= 2
+        assert events[-1] == {"type": "closed", "reason": "token_expired"}
+        assert (await client.get(path, headers=auth(short))).status_code == 401  # what a browser gets when it comes back
 
 
 async def test_a_stream_left_while_it_is_being_registered_is_forgotten(client, monkeypatch):

@@ -1,11 +1,12 @@
 """JWT auth, roles and password hashing."""
 
 import asyncio
+import math
 import time
 import uuid
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 
 import jwt
@@ -48,10 +49,15 @@ async def verify_password(password_hash: str | None, password: str) -> bool:
 class Principal:
     id: uuid.UUID
     role: str
+    expires_at: float = field(default=math.inf, compare=False)  # with their token
 
     @property
     def is_admin(self) -> bool:
         return self.role == "admin"
+
+    @property
+    def expired(self) -> bool:
+        return time.time() >= self.expires_at
 
 
 def create_token(user_id: uuid.UUID, role: str, ttl_seconds: int | None = None) -> str:
@@ -67,20 +73,21 @@ def create_token(user_id: uuid.UUID, role: str, ttl_seconds: int | None = None) 
 
 
 def decode_token(token: str) -> Principal:
-    principal, expires = _decode(token, settings.jwt_secret)
-    if expires <= time.time():
+    principal = _decode(token, settings.jwt_secret)
+    if principal.expired:
         raise Unauthorized("Token has expired", code="TOKEN_EXPIRED")
     return principal
 
 
 @lru_cache(maxsize=20_000)  # riders send the same token every few seconds; failures are not cached
-def _decode(token: str, secret: str) -> tuple[Principal, float]:
+def _decode(token: str, secret: str) -> Principal:
     try:
         data = jwt.decode(
             token,
             secret,
             algorithms=[JWT_ALGORITHM],
             issuer=JWT_ISSUER,
+            leeway=60,  # the server that issued it may have a clock ahead of ours. When it ends, we go by the second: see expired
             options={"require": ["sub", "role", "exp"]},
         )
     except jwt.ExpiredSignatureError as exc:
@@ -94,7 +101,7 @@ def _decode(token: str, secret: str) -> tuple[Principal, float]:
         user_id = uuid.UUID(str(data["sub"]))
     except ValueError as exc:
         raise Unauthorized("Invalid token subject", code="INVALID_TOKEN") from exc
-    return Principal(id=user_id, role=role), float(data["exp"])
+    return Principal(user_id, role, expires_at=float(data["exp"]))
 
 
 bearer = HTTPBearer(auto_error=False, description="JWT from /api/auth/login or /api/eval/actors")

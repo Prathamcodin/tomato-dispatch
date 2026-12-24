@@ -1,8 +1,10 @@
 import asyncio
+import json
+import logging
 import time
 import uuid
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,10 +29,11 @@ from app.schemas import (
     PingOut,
     RiderStatusOut,
 )
-from app.tracking.hub import ALIVE_EVERY_SECONDS, hub, sse_event
+from app.tracking.hub import ALIVE_EVERY_SECONDS, THE_END, TOKEN_EXPIRED, LastEventId, event_id, hub, sse_event
 from app.tracking.state import get_rider_location, public_rider
 
 router = APIRouter(prefix="/api/riders", tags=["Riders"])
+log = logging.getLogger("tomato.riders")
 
 ERRORS = {
     401: {"model": ErrorResponse, "description": "Missing or invalid token"},
@@ -153,7 +156,11 @@ async def decline_offer(
     "/{rider_id}/stream",
     summary="Rider's live feed of offers (Server-Sent Events)",
     response_class=StreamingResponse,
-    responses={200: {"content": {"text/event-stream": {}}}, **ERRORS},
+    responses={
+        200: {"content": {"text/event-stream": {}}},
+        204: {"description": "Stay away: this stream was closed because you opened newer ones (`Last-Event-ID: end`)"},
+        **ERRORS,
+    },
 )
 async def rider_stream(
     rider_id: uuid.UUID,
@@ -161,13 +168,17 @@ async def rider_stream(
     principal: Principal = Depends(current_principal_stream),
     session: AsyncSession = Depends(get_read_session),
     _: None = Depends(rate_limit("streams", capacity=300, per_minute=600)),
-) -> StreamingResponse:
+    last_event_id: LastEventId = None,
+) -> Response:
     """Starts with the offers open right now, then everything that happens to this rider (`type`: offer |
     offer_expired | offer_withdrawn | assigned | order_cancelled | order_taken_back). A sixth stream of the same
-    rider closes the oldest, whose last event is `closed`; with the reason `restarting`, open it again in a moment."""
+    rider closes the oldest, whose last event is `closed`; with the reason `restarting`, open it again in a moment, and
+    with `token_expired`, log in again first."""
     ensure_self(principal, rider_id)
     if await session.get(Rider, rider_id) is None:
         raise NotFound("Rider not found", code="RIDER_NOT_FOUND")
+    if last_event_id == THE_END:
+        return Response(status_code=204)
     await session.close()  # do not hold a database connection for the life of the stream
     await get_redis().ping()  # no events without it: a clean 503 now, and not a stream that stays silent
     channel = keys.rider_channel(rider_id)
@@ -179,21 +190,39 @@ async def rider_stream(
         try:  # from here on, whenever the rider leaves, the stream is forgotten again
             await hub.claim(redis, channel, principal.id, queue)
             open_now = await offers.list_offers(rider_id)
+            told = {offer["offer_id"] for offer in open_now}
             yield "retry: 3000\n\n"
             yield sse_event({"type": "connected", "rider_id": str(rider_id), "offers": open_now})
             while not await request.is_disconnected():
+                if principal.expired:
+                    yield TOKEN_EXPIRED
+                    return
                 if time.monotonic() - said_alive > ALIVE_EVERY_SECONDS:
                     await hub.still_open(redis, principal.id, queue)
                     said_alive = time.monotonic()
                 try:
                     data = await asyncio.wait_for(queue.get(), timeout=ALIVE_EVERY_SECONDS)
                 except TimeoutError:
+                    # Quiet for a while. Pub/sub promises nothing, so look whether an offer went past us: half its time is left.
                     yield ": keep-alive\n\n"
+                    try:
+                        missed = [offer for offer in await offers.list_offers(rider_id) if offer["offer_id"] not in told]
+                    except Exception as exc:  # the database is away: the stream goes on, and looks again next time
+                        log.warning("could not look for missed offers: %s: %s", type(exc).__name__, exc)
+                        continue
+                    for offer in missed:
+                        told.add(offer["offer_id"])
+                        yield sse_event({"type": "offer", **offer}, event_id())
                     continue
                 if data is None:
                     yield hub.last_event
                     return
-                yield sse_event(data, event_id=f"{int(time.time() * 1000)}")
+                event = json.loads(data)
+                if event["type"] == "offer":
+                    if event["offer_id"] in told:
+                        continue
+                    told.add(event["offer_id"])
+                yield sse_event(data, event_id())
         finally:
             hub.release(redis, channel, principal.id, queue)
 

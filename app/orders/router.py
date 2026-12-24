@@ -19,7 +19,7 @@ from app.core.security import Principal, current_principal, current_principal_st
 from app.models import ORDER_STATUSES
 from app.orders import service, state_machine
 from app.schemas import ErrorResponse, OrderCreate, OrderList, OrderOut, StatusChange, TimelineOut, normalize_status
-from app.tracking.hub import ALIVE_EVERY_SECONDS, hub, sse_event
+from app.tracking.hub import ALIVE_EVERY_SECONDS, THE_END, TOKEN_EXPIRED, LastEventId, event_id, hub, sse_event
 from app.tracking.state import current_order_state, followed_rider, load_order_state, order_state, tracking_payload
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
@@ -148,11 +148,6 @@ def shown_to_parties(data: dict) -> dict:
 
 
 HEARTBEAT_SECONDS = 15
-FINISHED = ("DELIVERED", "CANCELLED")
-
-
-def event_id() -> str:
-    return f"{int(time.time() * 1000)}"
 
 
 @router.get(
@@ -165,6 +160,7 @@ def event_id() -> str:
             "description": "Each event is `data: {json}` with type snapshot | status | assigned | location | eta | "
             "rider_offline | dispatch | closed, the order status, the rider's position and the ETA.",
         },
+        204: {"description": "Nothing more to come: you have seen the last event of this stream (`Last-Event-ID: end`)"},
         **ERRORS,
     },
 )
@@ -174,15 +170,19 @@ async def track_order(
     principal: Principal = Depends(current_principal_stream),
     session: AsyncSession = Depends(get_read_session),
     _: None = Depends(rate_limit("streams", capacity=300, per_minute=600)),
-) -> StreamingResponse:
+    last_event_id: LastEventId = None,
+) -> Response:
     """Open with `Authorization: Bearer <token>` or `?token=<token>` (for browser EventSource).
     The first event is a full snapshot; then a `location` event arrives with every rider ping (about every 5 s),
     each carrying a fresh ETA, plus `status` events on every change. When nothing else happens, for example while the
     food is cooking, an `eta` event comes every 15 s. `rider_offline` says that the rider's phone has been silent for a
     minute; the next `location` event means it is back. The stream ends after DELIVERED or CANCELLED.
     One person can follow the same order on five screens: a sixth closes the oldest, whose last event is `closed`. With the
-    reason `restarting` it means: open the stream again in a moment (browsers do that by themselves)."""
+    reason `restarting` it means: open the stream again in a moment (browsers do that by themselves), and with
+    `token_expired`: log in again first."""
     order = await service.get_order_for(session, principal, order_id)
+    if last_event_id == THE_END:
+        return Response(status_code=204)
     state = order_state(order)
     await session.close()  # do not hold a database connection for the life of the stream
 
@@ -206,13 +206,17 @@ async def track_order(
             if latest and latest["v"] > state["v"]:
                 state = latest
             while theirs(state["rider_id"]):
-                yield sse_event(tracking_payload("snapshot", state, await followed_rider(redis, state)), event_id=event_id())
-                seen = state["v"]
-                if state["status"] in FINISHED:
+                over = state["status"] in state_machine.TERMINAL
+                yield sse_event(tracking_payload("snapshot", state, await followed_rider(redis, state)), event_id(last=over))
+                if over:
                     return
+                seen = state["v"]
                 state = None
                 while state is None:
                     if await request.is_disconnected():
+                        return
+                    if principal.expired:
+                        yield TOKEN_EXPIRED
                         return
                     try:
                         data = await asyncio.wait_for(queue.get(), timeout=HEARTBEAT_SECONDS)
@@ -227,7 +231,7 @@ async def track_order(
                             if latest and latest["v"] > seen:
                                 state = latest
                             elif latest:
-                                yield sse_event(tracking_payload("eta", latest, await followed_rider(redis, latest)), event_id=event_id())
+                                yield sse_event(tracking_payload("eta", latest, await followed_rider(redis, latest)), event_id())
                         except (RedisError, SQLAlchemyError, OSError):
                             yield ": keep-alive\n\n"
                         continue
@@ -243,8 +247,9 @@ async def track_order(
                     if not theirs(event["rider_id"]):
                         return
                     seen = event["version"]
-                    yield sse_event(data, event_id=event_id())
-                    if event["status"] in FINISHED:
+                    over = event["status"] in state_machine.TERMINAL
+                    yield sse_event(data, event_id(last=over))
+                    if over:
                         return
         finally:
             hub.release(redis, channel, principal.id, queue)

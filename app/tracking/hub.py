@@ -21,7 +21,10 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import datetime
+from typing import Annotated
 
+from fastapi import Header
 from redis.asyncio import Redis
 
 from app.core import keys
@@ -96,10 +99,9 @@ class RealtimeHub:
             await asyncio.wait_for(self._tried.wait(), timeout=5)
 
     async def stop(self) -> None:
-        if self._task:
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._task
+        while self._task and not self._task.done():
+            self._task.cancel()  # again if need be: on Python 3.11 one that arrives in the middle of a Redis command can get lost
+            await asyncio.wait([self._task], timeout=1)
         self._task = None
 
     async def _run(self, redis: Redis) -> None:
@@ -247,15 +249,32 @@ def streams_end_when_told_to_stop() -> Iterator[None]:
             signal.signal(number, handler or signal.SIG_DFL)
 
 
+# The id of the last event of a stream that is over. A browser's EventSource opens a stream again after any end, for ever,
+# and says which event it saw last. If that was this one, the answer is 204: the only one that makes it stay away.
+THE_END = "end"
+LastEventId = Annotated[
+    str | None, Header(alias="Last-Event-ID", description="Browsers send it by themselves when they open a stream again")
+]
+
+
+def event_id(*, last: bool = False) -> str:
+    return THE_END if last else f"{int(time.time() * 1000)}"
+
+
 def sse_event(data: dict | str, event_id: str | None = None) -> str:
     """Format one Server-Sent Event. Events are unnamed (plain "message"), so EventSource.onmessage
     receives every one; the JSON body carries a "type" field instead."""
-    text = data if isinstance(data, str) else json.dumps(data, separators=(",", ":"), default=str)
+    text = data if isinstance(data, str) else json.dumps(data, separators=(",", ":"), default=_plain)
     lines = [f"id: {event_id}"] if event_id else []
     lines.extend(f"data: {line}" for line in (text.splitlines() or [""]))
     return "\n".join(lines) + "\n\n"
 
 
-# The last event of a stream that we end. After the first, stay away; after the second, open the stream again in a moment.
-CLOSED = sse_event({"type": "closed", "reason": "opened_elsewhere"})
+def _plain(value: object) -> str:
+    return value.isoformat() if isinstance(value, datetime) else str(value)
+
+
+# The last event of a stream that we end, and what to do then: stay away; open it again in a moment; log in again first.
+CLOSED = sse_event({"type": "closed", "reason": "opened_elsewhere"}, THE_END)
 RESTARTING = sse_event({"type": "closed", "reason": "restarting"})
+TOKEN_EXPIRED = sse_event({"type": "closed", "reason": "token_expired"})
