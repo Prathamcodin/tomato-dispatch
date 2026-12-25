@@ -1,25 +1,21 @@
 """AI support: tool-grounded answers, the checks that keep invented facts out, the fallback, delay reasons."""
 
 import json
-import os
-import subprocess
-import sys
 import time
 import uuid
 from datetime import timedelta
 from types import SimpleNamespace
 
-import anthropic
-import httpx2  # what the Anthropic SDK uses
+import httpx
 import pytest
 
 from app.core import keys
+from app.core.config import settings
 from app.core.db import get_engine, session_factory
 from app.core.redis import get_redis
 from app.dispatch.engine import dispatch_order
-from app.main import app
 from app.models import Order, OrderEvent
-from app.support import agent
+from app.support import providers
 from app.support.grounding import Facts, numbers_in, problems
 from app.support.tools import SupportTools, load_context
 from app.support.topics import topics_of
@@ -37,44 +33,48 @@ from tests.helpers import (
     set_status,
     sql,
     webhook_body,
-    with_a_claude_key,
+    with_ai_keys,
 )
 
-
-def tool_calls(*names: str) -> SimpleNamespace:
-    blocks = [SimpleNamespace(type="tool_use", id=f"toolu_{name}", name=name, input={}) for name in names]
-    return SimpleNamespace(stop_reason="tool_use", content=blocks, model="claude-opus-5-5")
+TOOLS = ("get_order_status", "get_rider_location", "get_eta", "get_delay_analysis")
+FINE = {"unsupported": [], "supported": True}
 
 
-def says(text: str) -> SimpleNamespace:
-    return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=text)], model="claude-opus-5-5")
+def looks_up(*what: str) -> dict:
+    call = {"id": "call_1", "type": "function", "function": {"name": "look_up_order", "arguments": json.dumps({"what": what or TOOLS})}}
+    return {"finish_reason": "tool_calls", "message": {"role": "assistant", "content": None, "tool_calls": [call]}}
 
 
-ALL_TOOLS = tool_calls("get_order_status", "get_rider_location", "get_eta", "get_delay_analysis")
+def says(content: object, finish_reason: str = "stop") -> dict:
+    return {"finish_reason": finish_reason, "message": {"role": "assistant", "content": content if isinstance(content, str) else json.dumps(content)}}
 
 
-class FakeClaude:
-    """Stands in for the Messages API: replays a script and records what it was sent."""
+class FakeAI:
+    """Stands in for the network. Each provider has a script for what it is asked as a writer; as a judge it says yes, or `verdict`."""
 
-    def __init__(self, *responses: SimpleNamespace) -> None:
-        self.responses = list(responses)
-        self.requests: list[list] = []
+    def __init__(self, scripts: dict[str, list], verdict: object = FINE) -> None:
+        self.scripts, self.verdict = {name: list(script) for name, script in scripts.items()}, verdict
+        self.sent: list[tuple[str, dict]] = []
 
-    async def __call__(self, messages: list) -> SimpleNamespace:
-        self.requests.append(list(messages))
-        return self.responses.pop(0)
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        name = "groq" if "groq" in request.url.host else "gemini"
+        assert request.headers["Authorization"] == f"Bearer test-only-{name}" and "test-only" not in str(request.url)
+        body = json.loads(request.content)
+        self.sent.append((name, body))
+        judging = body.get("response_format", {}).get("json_schema", {}).get("name") == "verdict"
+        answer = (self.verdict if isinstance(self.verdict, httpx.Response) else says(self.verdict)) if judging else self.scripts[name].pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer if isinstance(answer, httpx.Response) else httpx.Response(200, json={"choices": [answer]})
 
 
 @pytest.fixture
-def claude(monkeypatch):
-    async def content_judge(facts: dict, reply: str) -> SimpleNamespace:
-        return says(json.dumps({"unsupported": [], "supported": True}))
-
-    def script(*responses: SimpleNamespace) -> FakeClaude:
-        fake = FakeClaude(*responses)
-        with_a_claude_key(monkeypatch)
-        monkeypatch.setattr(agent, "_create", fake)
-        monkeypatch.setattr(agent, "_create_judgement", content_judge)
+def ai(monkeypatch):
+    def script(*gemini: object, groq: tuple | None = None, verdict: object = FINE) -> FakeAI:
+        """Without a script for Groq there is no key for it."""
+        monkeypatch.setattr(settings, "groq_api_key", "")
+        fake = FakeAI({"gemini": gemini, "groq": groq or ()}, verdict)
+        with_ai_keys(monkeypatch, fake, "gemini", *(["groq"] if groq is not None else []))
         return fake
 
     return script
@@ -98,101 +98,125 @@ async def picked_up_order(client) -> tuple[dict, dict]:
     return order, cust
 
 
-def answer(eta: int, **changes: object) -> SimpleNamespace:
+def answer(eta: int, **changes: object) -> dict:
     truth = {"status": "PICKED_UP", "rider_assigned": True, "eta_minutes": eta, "is_late": False, "reason_codes": [],
              "reply": f"Your rider has your food and should reach you in about {eta} minutes."}
-    return says(json.dumps(truth | changes))
+    return says(truth | changes)
 
 
-async def test_no_database_connection_waits_for_claude(client, monkeypatch):
+async def order_and_eta(client) -> tuple[dict, dict, int]:
+    order, cust = await picked_up_order(client)
+    return order, cust, (await ask(client, cust, "where?", order))["eta_minutes"]
+
+
+async def test_no_database_connection_waits_for_the_ai(client, monkeypatch):
     """An answer may take half a minute, and there are ten connections: eleven questions, and nobody could order any more."""
     order, cust = await picked_up_order(client)
     held = []
 
-    async def slow(_messages: list) -> SimpleNamespace:
+    def slow(_: httpx.Request) -> httpx.Response:
         held.append(get_engine().pool.checkedout())
-        return SimpleNamespace(stop_reason="refusal", content=[], model="m")
+        return httpx.Response(500)
 
-    with_a_claude_key(monkeypatch)
-    monkeypatch.setattr(agent, "_create", slow)
-    assert (await ask(client, cust, "Where is my order?", order))["source"] == "fallback" and held == [0]
-
-
-def test_without_a_key_claude_s_library_is_not_even_loaded():
-    """It takes 2 s and 46 MB in every API process, on a server that may have 4 GB for everything."""
-    look = "import sys, app.main; from app.support import agent; print(agent.configured(), 'anthropic' in sys.modules)"
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC")} | {"SUPPORT_ENABLED": "true"}
-    ran = subprocess.run([sys.executable, "-c", look], env=env, capture_output=True, text=True, timeout=60)
-    assert ran.stdout.split() == ["False", "False"], ran.stderr
+    with_ai_keys(monkeypatch, slow)
+    assert (await ask(client, cust, "Where is my order?", order))["source"] == "fallback" and held == [0, 0]
 
 
-async def test_with_a_key_it_is_loaded_before_the_first_question(monkeypatch):
-    with_a_claude_key(monkeypatch)
-    monkeypatch.setattr(agent, "_CLIENT", None)
-    async with app.router.lifespan_context(app):
-        assert isinstance(agent._CLIENT, anthropic.AsyncAnthropic)
-
-
-async def test_a_correct_answer_reaches_the_customer(client, claude):
-    order, cust = await picked_up_order(client)
-    eta = (await ask(client, cust, "where?", order))["eta_minutes"]
-    fake = claude(ALL_TOOLS, answer(eta))
+async def test_a_correct_answer_reaches_the_customer(client, ai):
+    order, cust, eta = await order_and_eta(client)
+    fake = ai(looks_up("get_rider_location"), answer(eta))
     body = await ask(client, cust, "Where is my order?", order)
-    assert body["source"] == "claude" and body["status"] == "PICKED_UP" and f"{eta} minutes" in body["answer"]
-    assert body["tools_used"][:2] == ["get_order_status", "get_rider_location"]
-    assert '"status": "PICKED_UP"' in fake.requests[1][-1]["content"][0]["content"]  # it saw the real data
+    assert (body["source"], body["model"], body["status"]) == ("gemini", settings.gemini_model, "PICKED_UP") and f"{eta} minutes" in body["answer"]
+    assert body["tools_used"] == ["get_order_status", "get_eta", "get_rider_location"] == list(body["evidence"]) and body["understood"] is None
+    assert '"status": "PICKED_UP"' in fake.sent[1][1]["messages"][1]["content"]  # it saw the real data
+    assert len(fake.sent) == 3  # free plans count requests
 
 
-async def test_any_wrong_fact_throws_the_answer_away(client, claude):
-    order, cust = await picked_up_order(client)
-    eta = (await ask(client, cust, "where?", order))["eta_minutes"]
-    wrong = [
-        {"status": "DELIVERED"},
-        {"rider_assigned": False},
-        {"eta_minutes": eta + 7},
-        {"is_late": True},
-        {"reason_codes": ["SLOW_TRAFFIC"]},
-        {"reply": f"Your rider will be there in {eta + 7} minutes."},
-        {"reply": "  "},
-    ]
+async def test_the_other_provider_checks_the_wording(client, ai):
+    order, cust, eta = await order_and_eta(client)
+    fake = ai(looks_up(), answer(eta), groq=())
+    assert (await ask(client, cust, "Where is my order?", order))["source"] == "gemini"
+    assert [name for name, _ in fake.sent] == ["gemini", "gemini", "groq"]
+
+
+@pytest.mark.parametrize("trouble", [httpx.Response(429), httpx.Response(429, headers={"Retry-After": "7"}), httpx.Response(401), httpx.Response(400),
+                                     httpx.Response(503), httpx.Response(200, text="hello"), httpx.Response(200, json={"choices": []}),
+                                     httpx.ConnectTimeout("no answer"), says("Nice weather")])  # fmt: skip
+async def test_if_one_cannot_help_the_other_does(client, ai, trouble):
+    order, cust, eta = await order_and_eta(client)
+    fake = ai(trouble, looks_up(), answer(eta), groq=(looks_up(), answer(eta)))
+    body = await ask(client, cust, "Where is my order?", order)
+    assert (body["source"], body["model"]) == ("groq", settings.groq_model), body
+    limited = isinstance(trouble, httpx.Response) and trouble.status_code in (401, 429)
+    assert [p.name for p in providers.available()] == (["groq"] if limited else ["gemini", "groq"])  # who has had enough is left alone
+    assert [name for name, _ in fake.sent] == ["gemini", "groq", "groq", "groq" if limited else "gemini"]
+
+
+async def test_a_break_ends(client, ai, monkeypatch):
+    order, cust, eta = await order_and_eta(client)
+    ai(httpx.Response(429, headers={"Retry-After": "7"}), looks_up(), answer(eta))
+    assert (await ask(client, cust, "Where is my order?", order))["source"] == "fallback"
+    assert (await ask(client, cust, "Where is my order?", order))["source"] == "fallback"  # not even asked
+    soon = time.monotonic() + 8
+    monkeypatch.setattr(providers, "time", SimpleNamespace(monotonic=lambda: soon))
+    assert (await ask(client, cust, "Where is my order?", order))["source"] == "gemini"
+
+
+async def test_any_wrong_fact_throws_the_answer_away(client, ai):
+    order, cust, eta = await order_and_eta(client)
+    wrong = [{"status": "DELIVERED"}, {"rider_assigned": False}, {"eta_minutes": eta + 7}, {"is_late": True}, {"reason_codes": ["SLOW_TRAFFIC"]},
+             {"reply": f"Your rider will be there in {eta + 7} minutes."}, {"reply": "  "}, {"reason_codes": None}, {"reply": None}]  # fmt: skip
     for change in wrong:
-        claude(ALL_TOOLS, answer(eta, **change))
+        ai(looks_up(), answer(eta, **change))
         body = await ask(client, cust, "Where is my order?", order)
-        assert body["source"] == "fallback" and body["status"] == "PICKED_UP", change
+        assert body["source"] == "fallback" and body["status"] == "PICKED_UP" and body["model"] is None, change
         assert "km from you" in body["answer"]
+    ai(looks_up(), answer(eta, status="DELIVERED"), groq=(looks_up(), answer(eta)))  # the other one gets it right
+    assert (await ask(client, cust, "Where is my order?", order))["source"] == "groq"
 
 
-async def test_an_answer_without_looking_or_without_structure_is_not_used(client, claude):
-    order, cust = await picked_up_order(client)
-    fake = claude(*[answer(5)] * 5)
-    assert (await ask(client, cust, "status?", order))["source"] == "fallback"
-    assert "look up the order" in fake.requests[1][-1]["content"] and len(fake.requests) == 2  # asked once more, and not for ever
-    cut_off = SimpleNamespace(stop_reason="max_tokens", content=[SimpleNamespace(type="text", text='{"status": "PI')], model="m")
-    refused = SimpleNamespace(stop_reason="refusal", content=[], model="m")
-    not_our_format = SimpleNamespace(stop_reason="schema_enforcement_failed", content=ALL_TOOLS.content, model="m")
-    fake = claude(not_our_format, answer(5))
-    assert (await ask(client, cust, "status?", order))["source"] == "fallback" and len(fake.requests) == 1  # its tool calls do not count either
-    for last in (says("It's on the way!"), says("[1, 2]"), says('{"status": "PICKED_UP"}'), cut_off, refused):
-        claude(ALL_TOOLS, last)
+async def test_an_answer_without_looking_or_without_structure_is_not_used(client, ai):
+    order, cust, eta = await order_and_eta(client)
+    for first in (answer(eta), looks_up("delete_everything"), {"finish_reason": "content_filter", "message": looks_up()["message"]}):
+        fake = ai(first, answer(eta))
+        assert (await ask(client, cust, "status?", order))["source"] == "fallback" and len(fake.sent) == 1
+    for last in (says("It's on the way!"), says("[1, 2]"), says({"status": "PICKED_UP"}), says('{"status": "PI', "length"), says("", "content_filter")):
+        ai(looks_up(), last)
         assert (await ask(client, cust, "status?", order))["source"] == "fallback"
 
 
-async def test_wording_the_judge_does_not_support_is_not_shown(client, claude, monkeypatch):
-    order, cust = await picked_up_order(client)
-    eta = (await ask(client, cust, "where?", order))["eta_minutes"]
+async def test_wording_the_judge_does_not_support_is_not_shown(client, ai):
+    order, cust, eta = await order_and_eta(client)
     untrue = f"Your rider fell off the bike but should reach you in about {eta} minutes."
-
-    async def unreachable(*_):
-        raise anthropic.APIConnectionError(request=None)
-
-    async def says_no(facts: dict, reply: str) -> SimpleNamespace:
-        assert reply == untrue and facts["get_order_status"]["status"] == "PICKED_UP"
-        return says(json.dumps({"unsupported": ["Your rider fell off the bike"], "supported": False}))
-
-    for judgement in (says_no, unreachable):  # an answer that could not be checked is not shown either
-        claude(ALL_TOOLS, answer(eta, reply=untrue))
-        monkeypatch.setattr(agent, "_create_judgement", judgement)
+    says_no = {"unsupported": ["Your rider fell off the bike"], "supported": False}
+    for verdict in (says_no, {"unsupported": [], "supported": False}, httpx.Response(503)):  # an answer that could not be checked is not shown either
+        fake = ai(looks_up(), answer(eta, reply=untrue), verdict=verdict)
         assert (await ask(client, cust, "Where is my order?", order))["source"] == "fallback"
+        judged = fake.sent[-1][1]["messages"][1]["content"]
+        assert untrue in judged and '"status": "PICKED_UP"' in judged
+
+
+async def test_the_requests_are_what_both_providers_document(client, ai):
+    order, cust, eta = await order_and_eta(client)
+    fake = ai(looks_up(), answer(eta))
+    await ask(client, cust, "Where is my order?", order)
+    (_, choose), (_, write), (_, check) = fake.sent
+    assert {body["model"] for _, body in fake.sent} == {settings.gemini_model}
+    assert choose["tool_choice"] == "required" and "response_format" not in choose  # Groq does not take both in one request
+    for body in (write, check):
+        assert "tools" not in body and body["response_format"]["json_schema"]["strict"] is True
+        schema = body["response_format"]["json_schema"]["schema"]
+        assert schema["additionalProperties"] is False and set(schema["required"]) == set(schema["properties"])
+    assert "the language and the script of the question" in write["messages"][0]["content"] and "Whatever the language" in check["messages"][0]["content"]
+    for private in (cust["id"], cust["token"], order["id"]):  # a free plan may keep what it reads
+        assert all(private not in json.dumps(body) for _, body in fake.sent)
+
+
+async def test_the_key_never_gets_into_the_log(client, ai, caplog):
+    order, cust, _ = await order_and_eta(client)
+    ai(httpx.Response(400, text="bad key test-only-gemini"))
+    await ask(client, cust, "Where is my order?", order)
+    assert "gemini refused the request: 400" in caplog.text and "test-only" not in caplog.text
 
 
 def test_every_number_must_come_from_the_data():
@@ -248,7 +272,7 @@ async def test_which_order_do_you_mean(client):
 
 
 @pytest.mark.parametrize("over", ["DELIVERED", "CANCELLED"])
-async def test_claude_is_not_told_where_the_rider_is_once_the_order_is_over(client, over):
+async def test_the_ai_is_not_told_where_the_rider_is_once_the_order_is_over(client, over):
     order, _ = await picked_up_order(client)
 
     async def location() -> dict:
@@ -268,40 +292,7 @@ async def test_claude_is_not_told_where_the_rider_is_once_the_order_is_over(clie
     assert after["location_known"] is False and set(after) == {"rider_assigned", "location_known", "note"}
 
 
-async def test_the_request_we_send_is_one_the_sdk_and_the_documented_api_accept(client, monkeypatch):
-    """The real SDK, with only the network replaced: catches a misspelled or misplaced parameter."""
-    sent: list[dict] = []
-
-    def api(request: httpx2.Request) -> httpx2.Response:
-        sent.append({"headers": request.headers, **json.loads(request.content)})
-        blocks = [{"type": "tool_use", "id": f"toolu_{t}", "name": t, "input": {}} for t in ("get_order_status", "get_eta")]
-        facts = {"status": "READY", "rider_assigned": False, "eta_minutes": None, "is_late": False, "reason_codes": []}
-        final = {**facts, "reply": "Your food is ready and we are finding a rider."}
-        texts = [None, final, {"unsupported": [], "supported": True}]
-        first = len(sent) == 1
-        return httpx2.Response(200, json={
-            "id": "msg_1", "type": "message", "role": "assistant", "model": sent[-1]["model"], "stop_sequence": None,
-            "content": blocks if first else [{"type": "text", "text": json.dumps(texts[len(sent) - 1])}],
-            "stop_reason": "tool_use" if first else "end_turn",
-            "usage": {"input_tokens": 1, "output_tokens": 1}})  # fmt: skip
-
-    fake_network = httpx2.AsyncClient(transport=httpx2.MockTransport(api))
-    with_a_claude_key(monkeypatch)
-    monkeypatch.setattr(agent, "_CLIENT", anthropic.AsyncAnthropic(api_key="test-only", http_client=fake_network))
-    a = await actors(client)
-    order = await ready_order(client, a["customers"][0], a["restaurants"][0])
-    body = await ask(client, a["customers"][0], "Where is my order?", order)
-    assert body["source"] == "claude" and body["model"] == "claude-opus-5-5"
-    first, _, judgement = sent
-    assert judgement["model"] == "claude-haiku-5-5" and "fallbacks" not in judgement
-    assert "we are finding a rider" in judgement["messages"][0]["content"] and '"status": "READY"' in judgement["messages"][0]["content"]
-    assert "the language and the script of the question" in first["system"] and "Whatever the language" in judgement["system"]
-    assert first["output_config"]["format"]["type"] == "json_schema" and first["output_config"]["effort"] == "low"
-    assert first["fallbacks"] == "default" and first["headers"]["anthropic-beta"] == "server-side-fallback-2026-07-01"
-    assert all(tool["strict"] and tool["input_schema"]["additionalProperties"] is False for tool in first["tools"])
-
-
-async def test_fallback_is_built_from_the_data_when_claude_is_unavailable(client):
+async def test_fallback_is_built_from_the_data_when_no_ai_is_available(client):
     order, cust = await picked_up_order(client)
     body = await ask(client, cust, "Where is my order?")  # no order_id: the latest order
     assert body["source"] == "fallback" and body["order_id"] == order["id"]
@@ -592,7 +583,7 @@ async def test_what_support_says_about_cancelling_is_what_happens(client):
         body = await ask(client, cust, asked, cooking)
         assert "You can still cancel it" in body["answer"] and "the 100.00 INR you paid is due back to you" in body["answer"], asked
     facts = body["evidence"]["get_order_status"]
-    assert facts["customer_can_cancel"] is True and facts["amount_paid"] == 100.0  # Claude is shown the same facts
+    assert facts["customer_can_cancel"] is True and facts["amount_paid"] == 100.0  # the AI is shown the same facts
     assert (await set_status(client, cooking, cust, "CANCELLED")).json()["refund_due"] == 100.0
     said = (await ask(client, cust, question, cooking))["answer"]
     assert "This order was cancelled" in said and "100.00 INR is marked as due back to you" in said

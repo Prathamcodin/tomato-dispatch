@@ -174,7 +174,7 @@ def test_soon_is_never_less_than_a_minute():
 
 
 async def test_a_question_in_another_script_is_still_answered(client):
-    """Claude can answer in any language. The plain answer cannot, but it says in English where the order stands."""
+    """The AI can answer in any language. The plain answer cannot, but it says in English where the order stands."""
     a = await actors(client)
     cust = a["customers"][0]
     order = await place(client, cust, a["restaurants"][0])

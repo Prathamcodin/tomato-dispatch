@@ -68,7 +68,8 @@ if [ ! -f "$ENV_FILE" ]; then
     [ "$answer" != skip ] || break
   done
   while [ -z "${admin_email:-}" ]; do read -r -p "Admin email: " admin_email < /dev/tty; done
-  read -r -s -p "Anthropic API key (nothing is shown; Enter to add it later): " anthropic_key < /dev/tty
+  read -r -s -p "Gemini API key (free; nothing is shown; Enter to add it later): " gemini_key < /dev/tty; echo
+  read -r -s -p "Groq API key (free; nothing is shown; Enter to add it later): " groq_key < /dev/tty
   echo
   echo "If something breaks, this server can send a message to your phone through ntfy.sh (free, no account)."
   read -r -p "Do you want that? [Y/n] " alerts < /dev/tty
@@ -84,7 +85,8 @@ if [ ! -f "$ENV_FILE" ]; then
     if [[ ! "$alerts" =~ ^[Nn] ]]; then echo "ALERT_URL=https://ntfy.sh/tomato-$(openssl rand -hex 12)"; fi
     echo "EVAL_MODE=true"
     echo "WEBHOOK_SECRET=whsec_aiopen_r2_test"
-    if [ -n "$anthropic_key" ]; then echo "ANTHROPIC_API_KEY=$anthropic_key"; fi
+    if [ -n "$gemini_key" ]; then echo "GEMINI_API_KEY=$gemini_key"; fi
+    if [ -n "$groq_key" ]; then echo "GROQ_API_KEY=$groq_key"; fi
   } > "$ENV_FILE"
   echo "saved in $ENV_FILE"
 else
@@ -114,4 +116,4 @@ if grep -q '^ALERT_URL=https://ntfy.sh/' "$ENV_FILE"; then
   echo "  Alerts         install the ntfy app and subscribe to $(sed -n 's#^ALERT_URL=https://ntfy.sh/##p' "$ENV_FILE")"
 fi
 echo "  From now on    sudo tomato status | logs | backup | restore | update | rollback"
-grep -q '^ANTHROPIC_API_KEY=' "$ENV_FILE" || echo "  AI support     plain answers only. To add Claude: sudo nano $ENV_FILE, add ANTHROPIC_API_KEY=..., then run this again"
+grep -qE '^(GEMINI|GROQ)_API_KEY=' "$ENV_FILE" || echo "  AI support     our own model only. To add Gemini or Groq: sudo tomato ai-keys"

@@ -89,8 +89,11 @@ class Settings(BaseSettings):
     road_factor: float = 1.3
 
     # AI support
-    support_model: str = "claude-opus-5-5"
-    support_judge_model: str = "claude-haiku-5-5"  # small and quick: checks the wording of each answer
+    # Two providers with a free plan (app/support/providers.py). Without a key our own model and plain code answer
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.5-flash-lite"
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-120b"
     support_timeout_seconds: float = 25.0
     support_enabled: bool = True
     # Paid AI questions per minute: from one address (anybody can make test customers, so a limit per customer is not

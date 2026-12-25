@@ -1,6 +1,6 @@
-"""How good is the wording check? Runs the real judge model over labelled sentences and counts its mistakes.
+"""How good is the wording check? Runs a real model over labelled sentences and counts its mistakes.
 
-    ANTHROPIC_API_KEY=... python scripts/eval_support.py      (about 80 tiny requests, well under one cent each)
+    GROQ_API_KEY=... python scripts/eval_support.py           (about 80 tiny requests, most of what a free plan has for a day)
 
 Each sentence is judged against the facts of an order, exactly as a real reply would be. A false sentence that
 gets through is what matters most: a customer would have read it.
@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, __file__.rsplit("scripts", 1)[0])
 from app.support.agent import judge  # noqa: E402
+from app.support.providers import available  # noqa: E402
 
 
 def facts(status: str, rider: bool, **more: object) -> dict:
@@ -81,13 +82,16 @@ CASES = [
 
 async def main() -> int:
     jobs = [(data, truth, sentence) for data, sentences in CASES for truth, sentence in sentences]
-    gate = asyncio.Semaphore(8)
+    if not (found := available()):
+        sys.exit("Set GEMINI_API_KEY or GROQ_API_KEY")
+    provider = found[0]
+    print(f"asking {provider.name}, {provider.model}")
 
     async def check(data: dict, sentence: str) -> list[str]:
-        async with gate:
-            return await judge(data, sentence)
+        await asyncio.sleep(6.5)  # free plans allow about ten a minute
+        return await judge(provider, data, sentence)
 
-    verdicts = await asyncio.gather(*[check(data, sentence) for data, _, sentence in jobs])
+    verdicts = [await check(data, sentence) for data, _, sentence in jobs]
     leaks = [s for (_, truth, s), wrong in zip(jobs, verdicts, strict=True) if not truth and not wrong]
     alarms = [(s, wrong) for (_, truth, s), wrong in zip(jobs, verdicts, strict=True) if truth and wrong]
     false = sum(not truth for _, truth, _ in jobs)

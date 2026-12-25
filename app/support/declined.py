@@ -1,7 +1,7 @@
 """What the customer does not want: "Do not cancel it. Where is my order?" only asks where the order is.
 
 Our model and the word rules look for what a question is about, and that one is about cancelling, too. So this comes first. It finds
-what somebody turns down, and leaves the rest of the question to them. (Claude needs no help with this.)
+what somebody turns down, and leaves the rest of the question to them. (The large models need no help with this.)
 
 Some of it goes from one part of the sentence to the next: "don't cancel it or refund it", "cancel ya refund nahi chahiye". So do
 "They told me to cancel. I won't.", and a change of mind: "Don't cancel. Actually, do cancel it". The last word counts.

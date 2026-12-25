@@ -1,10 +1,10 @@
-"""Checks Claude's answer against the real order before a customer sees it.
+"""Checks the AI's answer against the real order before a customer sees it.
 
-Claude answers in a fixed structure (ANSWER_SCHEMA): the facts it relied on, then the reply in words.
+The model answers in a fixed structure (ANSWER_SCHEMA): the facts it relied on, then the reply in words.
   1. The facts must equal the database: status, whether there is a rider, the ETA, whether it is late, and
      only delay reasons that our own analysis found.
   2. Every number in the reply must come from the tool data.
-  3. A second, small model compares the wording with the same data (agent.py): code can compare numbers, but
+  3. A second model compares the wording with the same data (agent.py): code can compare numbers, but
      not notice that "it just left the kitchen" is untrue.
 If any check fails, or cannot be made, the answer is thrown away and the customer gets the plain data-only one.
 """
@@ -43,8 +43,8 @@ class Facts:
     eta_minutes: int | None
     is_late: bool
     reason_codes: frozenset[str]
-    numbers: frozenset[float]  # every number in the tool results Claude was given
-    timing_shown: bool = True  # did Claude look at the ETA or the delay analysis at all?
+    numbers: frozenset[float]  # every number in the tool results the model was given
+    timing_shown: bool = True  # did the model see the ETA or the delay analysis at all?
 
 
 def problems(answer: dict, facts: Facts) -> list[str]:

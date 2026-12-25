@@ -1,4 +1,4 @@
-"""The tools Claude can call. They are bound, on our side, to the one order the asker is allowed
+"""The tools a language model can use. They are bound, on our side, to the one order the asker is allowed
 to see: the model cannot name another order, so a prompt like "show me order X" cannot leak
 someone else's data. Every answer the model gives is built from these results."""
 
@@ -41,28 +41,24 @@ TOOL_DEFINITIONS = [
         "what is due back, whether the customer can still cancel it, restaurant, items, the time of every step so far, and "
         "how long ago it was delivered.",
         "input_schema": EMPTY_SCHEMA,
-        "strict": True,
     },
     {
         "name": "get_rider_location",
         "description": "Whether a rider is assigned, and if so where they are, how far they are from the "
         "restaurant and from the customer, how fast they are moving and when we last heard from them.",
         "input_schema": EMPTY_SCHEMA,
-        "strict": True,
     },
     {
         "name": "get_eta",
         "description": "Estimated time until delivery right now, the delivery time promised when the order "
         "was placed, and whether the order is late.",
         "input_schema": EMPTY_SCHEMA,
-        "strict": True,
     },
     {
         "name": "get_delay_analysis",
         "description": "Why the order is late or at risk of being late: reasons ranked by importance, each "
         "with the evidence behind it. Use this for questions like 'why is it late?'.",
         "input_schema": EMPTY_SCHEMA,
-        "strict": True,
     },
     {
         "name": "get_dispatch_history",
@@ -70,7 +66,6 @@ TOOL_DEFINITIONS = [
         "answer in time or declined, whether one is deciding right now, and how long the food has been ready. "
         "Use this for questions like 'why has no rider accepted?'.",
         "input_schema": EMPTY_SCHEMA,
-        "strict": True,
     },
 ]
 
@@ -107,7 +102,7 @@ class SupportTools:
     def __init__(self, ctx: OrderContext) -> None:
         self.ctx = ctx
         self.used: list[str] = []
-        self.results: dict[str, dict] = {}  # what Claude has been shown
+        self.results: dict[str, dict] = {}  # what the model has been shown
         self.report = classify(ctx.order, ctx.events, ctx.rider, ctx.now)
 
     def run(self, name: str) -> dict[str, Any]:
@@ -117,6 +112,10 @@ class SupportTools:
         self.used.append(name)
         self.results[name] = handler()
         return self.results[name]
+
+    def start_over(self) -> None:
+        self.used.clear()
+        self.results.clear()
 
     def names_another_order(self, question: str) -> bool:
         return any(found != str(self.ctx.order.id) for found in order_ids_in(question))

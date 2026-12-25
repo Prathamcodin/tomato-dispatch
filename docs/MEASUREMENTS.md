@@ -91,7 +91,7 @@ After the food was picked up it is within 3 minutes for more than nine looks out
 
 ## What does the customer mean?
 
-Without a Claude key, word rules alone decided what a question to support is about. They had been written with care and tested with
+Without a language model, word rules alone decided what a question to support is about. They had been written with care and tested with
 hundreds of sentences. Then we asked them 40 casual questions like "abort", "is the chef done" and "give me my cash back", and they
 understood 14. A rule can only know the words that its author thought of.
 
@@ -149,8 +149,8 @@ Processor time of all containers together, with 20 clients asking at once and th
 So one processor takes about 500 pings a second: 2,500 riders. And 100 riders who ask for offers every second, ping every five,
 and get 300 orders in two minutes need less than half of one.
 
-Claude's library is only loaded when there is a key for it. Without one, that saves 46 MB in every API process (132 → 86) and
-two of the three and a half seconds it takes to start.
+The language models are asked over plain HTTP, so no library of theirs has to be loaded. The one used at first took 2 s and 46 MB in every
+API process (132 → 86 without it).
 
 ## The load test: 300 orders in two minutes
 

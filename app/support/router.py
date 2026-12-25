@@ -44,12 +44,12 @@ async def ask(
     body: SupportAsk,
     principal: Principal = Depends(require_roles("customer", "admin", "restaurant", changes_nothing=True)),
     session: AsyncSession = Depends(get_read_session),
-    # Only a flood is refused. What Claude costs is limited by itself (_ai_budget_left): above that the answer is a plain one.
+    # Only a flood is refused. What the AI may be asked is limited by itself (_ai_budget_left): above that the answer is a plain one.
     _: None = Depends(rate_limit("support", capacity=60, per_minute=60)),
 ) -> dict:
-    """Claude answers through tool calls over this order's real data (status, rider position, ETA, delay analysis),
+    """A language model answers through tool calls over this order's real data (status, rider position, ETA, delay analysis),
     and every fact and number in its reply is checked against the database before you see it. `evidence` holds what
-    the tools returned, so you can check the answer yourself. `source` says who wrote it: `claude`, or `fallback` (a
+    the tools returned, so you can check the answer yourself. `source` says who wrote it: `gemini`, `groq`, or `fallback` (a
     plain one built from the same data). Ask in English, Hindi or Hinglish: the answer comes in the same language.
     Without an order_id, an order id inside the question counts, and otherwise a customer's most recent order is used."""
     named = order_ids_in(body.question)
@@ -69,17 +69,17 @@ async def ask(
     await session.close()
     tools = SupportTools(ctx)
 
-    source, model, understood = "claude", None, None
+    source, model, understood = "fallback", None, None
     try:
         if agent.configured() and not await _ai_budget_left(request):
             raise agent.SupportUnavailable("AI budget for now is used up")
-        reply = await agent.ask_claude(body.question, tools)
-        text, model = reply.text, reply.model
+        reply = await agent.ask_ai(body.question, tools)
+        text, source, model = reply.text, reply.provider, reply.model
     except agent.SupportUnavailable as exc:
         log.info("support fallback", extra={"data": {"order_id": str(order.id), "why": str(exc)}})
         tools = SupportTools(ctx)
         reading = await understand_beside(body.question)
-        text, source, model = fallback.answer(body.question, tools, reading=reading), "fallback", None
+        text = fallback.answer(body.question, tools, reading=reading)
         understood = {"topics": list(reading.topics), "by": reading.by, "sure": reading.sure, "declined": list(reading.declined)}
 
     delay = tools.report

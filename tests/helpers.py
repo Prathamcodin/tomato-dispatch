@@ -1,6 +1,7 @@
 import json
 import time
 import uuid
+from collections.abc import Callable
 
 import httpx
 from sqlalchemy import text, update
@@ -13,6 +14,7 @@ from app.core.security import create_token
 from app.dispatch.engine import dispatch_order
 from app.models import Restaurant
 from app.payments.signature import signature_header
+from app.support import providers
 
 NEAR = {"lat": 12.9716, "lng": 77.5946}
 
@@ -27,10 +29,13 @@ async def sql(statement: str, **params: object) -> None:
         await s.execute(text(statement), params)
 
 
-def with_a_claude_key(monkeypatch) -> None:
-    """As on a server that has one. Nothing is ever sent: each test puts something of its own in Claude's place."""
+def with_ai_keys(monkeypatch, answer: Callable[[httpx.Request], httpx.Response], *names: str) -> None:
+    """As on a server that has keys for these providers (or both). Nothing is ever sent: `answer` stands in for the network."""
     monkeypatch.setattr(settings, "support_enabled", True)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-only")
+    for name in names or ("gemini", "groq"):
+        monkeypatch.setattr(settings, f"{name}_api_key", f"test-only-{name}")
+    monkeypatch.setattr(providers, "_paused_until", {})
+    monkeypatch.setattr(providers, "_client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
 
 
 def keyed(actor: dict) -> dict:

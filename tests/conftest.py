@@ -15,6 +15,8 @@ os.environ.update(
         "WORKER_MODE": "off",
         "RATE_LIMIT_ENABLED": "false",
         "SUPPORT_ENABLED": "false",
+        "GEMINI_API_KEY": "",
+        "GROQ_API_KEY": "",
         "ADMIN_EMAIL": "",
         "ADMIN_PASSWORD": "",
         "LOG_LEVEL": "WARNING",

@@ -578,7 +578,7 @@ class SupportAnswer(BaseModel):
     delay: DelayReport | None = None
     tools_used: list[str]
     evidence: dict[str, dict[str, Any]] = Field(default={}, description="What each tool returned: every fact in the answer comes from here")
-    source: Literal["claude", "fallback"]
+    source: Literal["gemini", "groq", "fallback"] = Field(description="Who wrote the answer. fallback: our own small model and plain code")
     language: Literal["en", "hi", "hi-Latn"] = Field(description="Of the question, as we understood it. hi-Latn is Hindi in Latin letters")
     understood: Understood | None = Field(default=None, description="How a plain answer (source: fallback) took the question")
     model: str | None = None

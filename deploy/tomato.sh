@@ -6,6 +6,7 @@
 #   backup          make a backup now
 #   restore [FILE]  put a backup in the place of the database (without FILE: the newest)
 #   update          the newest version from GitHub, without a break; one that does not come up is never used
+#   ai-keys         type in the free Gemini and Groq keys for support (nothing is shown)
 #   rollback        back to the version before the last update
 set -euo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); ROOT=$(dirname "$HERE")
@@ -105,10 +106,21 @@ case "${1:-}" in
     dc start app; ready app; dc start watch; echo "The app is running again."
     ;;
   update) update ;;
+  ai-keys)
+    for name in GEMINI GROQ; do
+      read -r -s -p "$name API key (nothing is shown; Enter leaves it as it is): " key < /dev/tty; echo
+      [ -n "$key" ] || continue
+      [[ "$key" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "That does not look like a key. Nothing was changed for $name."; continue; }
+      new=$(mktemp "$HERE/.env.XXXXXX"); chmod 600 "$new"
+      { grep -v "^${name}_API_KEY=" "$ENV_FILE" || true; echo "${name}_API_KEY=$key"; } > "$new"
+      mv "$new" "$ENV_FILE"; echo "saved"
+    done
+    update # starts the app with them, without a break
+    ;;
   rollback)
     [ -s "$PREVIOUS" ] || { echo "There is no version to go back to."; exit 1; }
     say "Going back to $(version "$(cat "$PREVIOUS")")"
     go_back "$(cat "$PREVIOUS")" && echo "It works. The next update brings the newest version back."
     ;;
-  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

@@ -42,10 +42,10 @@ Then there are the API docs (`/docs`, `/redoc`), a public live map (`/live`, tes
 | **[Bugs on purpose](#bugs-on-purpose)** | Are the tests any good? We put 701 small bugs into the code, one at a time: `<` instead of `<=`, a line left out. At first the tests noticed two out of three. Now it is **89%**, and one of the new tests found a real bug |
 | **[Why this rider?](#why-this-rider)** | Every choice explains itself: `GET /api/orders/{id}/dispatch` says who was asked, who stood nearer, and why not them |
 | **[An ETA that learns](#live-tracking-and-eta)** | From the last deliveries around the restaurant. In a rush it is wrong by half as much |
-| **[Support in English, Hindi and Hinglish](#ai-support-and-delay-reasons)** | Claude looks the order up through tools, and code checks every fact and number in its answer. Without Claude there is a plain answer from the same data |
+| **[Support in English, Hindi and Hinglish](#ai-support-and-delay-reasons)** | A language model (Gemini or Groq) looks the order up through tools, and code checks every fact and number in its answer. Without one there is a plain answer from the same data |
 | **[A small model of our own](#our-own-small-model)** | "bruh its been forever": what does that customer want? Word rules understood 16 of 60 questions like this. With a small model that we trained ourselves it is **58 of 60**. It only says what a question is about, so it cannot invent an answer |
 
-**Stack:** Python 3.12, FastAPI, PostgreSQL 16 (SQLAlchemy 2 async, Alembic), Redis 7 (GEO, Streams, pub/sub), Claude for AI support.
+**Stack:** Python 3.12, FastAPI, PostgreSQL 16 (SQLAlchemy 2 async, Alembic), Redis 7 (GEO, Streams, pub/sub), Gemini and Groq for AI support.
 One deployable with clear modules; the dispatch worker is a process of its own.
 
 **Guides:** [architecture](ARCHITECTURE.md) with the data model and the trade-offs, [how dispatch works](docs/DISPATCH.md) for
@@ -129,14 +129,14 @@ Test riders are online where the hook put them for 60 s, and longer with every l
 | **M4** Nearest free rider first, 30 s to accept, safe in parallel | done | `test_dispatch`, `test_queue`, `test_every_order`, and the [load runs](#the-load-simulator) |
 | **M5** Live tracking with an ETA that updates | done, with SSE | `test_tracking`, `test_usual`, and the load runs, which follow 20 orders live |
 | **M6** Signed payment webhook, each event once, no cooking before the payment | done | `test_payments` |
-| **M7** Support answers from real order data through tool calls, delay reasons for ops | done. Claude needs `ANTHROPIC_API_KEY`; without it, plain answers from the same data | `test_support`, `test_support_matrix`, `test_support_hindi`, `test_reader`, `test_declined`, `test_ops` |
+| **M7** Support answers from real order data through tool calls, delay reasons for ops | done. The language models need a free key (`GEMINI_API_KEY`, `GROQ_API_KEY`); without one, plain answers from the same data | `test_support`, `test_support_matrix`, `test_support_hindi`, `test_reader`, `test_declined`, `test_ops` |
 | **G1** Tests for dispatch races | done | [`test_every_order`](#every-order-of-events), `test_dispatch`, `test_queue`, `test_chaos` |
 | **G2** Simulator with 200 orders and 100 moving riders | done, usually with 300 orders | `scripts/simulate.py`; `test_simulator` checks that it notices what is wrong |
 | **Bonus** Two orders on one route, surge, rate limits | done | the start page, `scripts/demo_bonus.py`, `test_route`, `test_dispatch`, `test_ratelimit` |
 | **Not asked for** | [backups, alerts, updates without a break](#running-it-backups-alerts-updates), logins that renew themselves, menus, part payments and refunds we owe, a live map, a reason for every choice of a rider, accidents at the press of a button | `test_watch`, `test_sessions`, `test_explain`, `test_faults`, `deploy/drill.sh` |
 
 **Not done:** nobody sends refunds (we record and list exactly what is owed), the ETA knows no traffic jams, and one server is
-a single point of failure. The tests give Claude's part prepared answers through the real SDK; it has not run with a real key yet.
+a single point of failure. The tests give the language models' part prepared answers; it has not run with a real key yet.
 
 ## Architecture
 
@@ -441,26 +441,31 @@ the same path, handy from `/docs`.
 
 ## AI support and delay reasons
 
-`POST /api/support/ask` with `{"order_id": "...", "question": "Why is it late?"}`. Claude (Opus 5.5, low effort,
-server-side refusal fallback on) answers through five tools: `get_order_status`, `get_rider_location`, `get_eta`,
-`get_delay_analysis` and `get_dispatch_history` (how many riders were asked, did not answer or declined). An answer reaches the customer only if it survives every check:
+`POST /api/support/ask` with `{"order_id": "...", "question": "Why is it late?"}`. A language model answers through a tool that can look up five
+things: `get_order_status`, `get_rider_location`, `get_eta`, `get_delay_analysis` and `get_dispatch_history` (how many riders were asked, did not
+answer or declined). Two providers with a free plan can do that, Gemini and Groq. An answer takes three requests: one model chooses what to look
+up, the same one writes the answer, and the other provider checks it. Whoever has reached the limit of its plan, or does not answer, is
+left alone for a while, and the other one takes over. An answer reaches the customer only if it survives every check:
 
-1. The tools are bound to the one order the caller may see. The model cannot name another order, so a question
+1. The tool is bound to the one order the caller may see. The model cannot name another order, so a question
    like "show me order X" cannot leak data.
-2. An answer given without looking the order up is not used: the model is asked once more, then the fallback answers.
-3. Claude has to state its facts in fixed fields (status, rider assigned, ETA, late or not, delay reasons), and code
+2. An answer given without looking the order up is not used.
+3. The model has to state its facts in fixed fields (status, rider assigned, ETA, late or not, delay reasons), and code
    compares each one with the database.
 4. Every number in the reply must appear in the tool data.
-5. A second, small model (Haiku 5.5) compares the wording with the same data. Code can compare numbers, but not notice
+5. A second model, of the other provider if there is a key for it, compares the wording with the same data. Code can compare numbers, but not notice
    that "it just left the kitchen" is untrue. `scripts/eval_support.py` measures how well it does on labelled sentences.
 
-If any check fails or cannot be made, or Claude is unavailable (no key, timeout, rate limit, refusal), the customer gets
+Free plans may use what they are sent to improve their products. So they get the question and the facts about the order, but no names, ids or
+coordinates of the people.
+
+If no provider's answer survives (no key, a limit, a timeout, a failed check), the customer gets
 a plain answer built from the same data, with `"source": "fallback"`. That one fits the question too, and answers every
 part of it: "can I cancel and get my money back?" is told whether they still can, and how much comes back. "I never
 received it!" gets an apology and what our records show, not a cheerful "delivered". The words of the question only choose
 which facts are told, so "it was delivered, right?" gets "No, not yet" for as long as that is true.
 
-**Ask in Hindi, and the answer is in Hindi:** "मेरा ऑर्डर कहाँ है?" or "mera order kahan hai?". Claude answers in whatever language the
+**Ask in Hindi, and the answer is in Hindi:** "मेरा ऑर्डर कहाँ है?" or "mera order kahan hai?". The model answers in whatever language the
 question has. The plain answers have every sentence once in English, Hindi and Hinglish, side by side in one file
 (`app/support/words.py`), and the tests ask each question in all three, in every state of an order, and demand the same facts. The
 answer's `language` says how the question was understood.
@@ -470,7 +475,7 @@ the answer against it.
 
 ### Our own small model
 
-Who understands the customer when there is no Claude key? At first only word rules did. They know "cancel my order", but not
+Who understands the customer when no language model can answer? At first only word rules did. They know "cancel my order", but not
 "ditch my order", and nobody can write a rule for everything. So a small language model of our own reads the question now. It
 understands "ditch", "the chicken was rancid" and "i want my dough back", although none of these words is in its practice questions.
 
@@ -579,7 +584,7 @@ See all three on the start page, or in 15 seconds from a terminal, on any server
 
 ```bash
 docker compose up -d postgres redis
-pytest -q          # 986 tests, nearly all against a real Postgres and a real Redis
+pytest -q          # 996 tests, nearly all against a real Postgres and a real Redis
 ```
 
 | What | Where | Among other things |
@@ -588,7 +593,7 @@ pytest -q          # 986 tests, nearly all against a real Postgres and a real Re
 | **Every order of events** | `test_every_order`, `test_schedules` | see below |
 | **Money and orders** | `test_orders`, `test_payments` | one key sent 20 times at once, forged, changed, old and recorded webhooks, ten copies of one payment at the same moment, part payments, refunds, prices from the menu, what nobody pays for or can deliver |
 | **Tracking and ETA** | `test_tracking`, `test_eta`, `test_usual`, `test_privacy` | every message arrives or is made up for, the ETA in every state against numbers worked out on paper, who may see what and until when |
-| **Support** | `test_support`, `test_support_matrix`, `test_support_hindi`, `test_reader`, `test_declined`, `test_delays` | each check on Claude's answers through the real SDK, every order state against every kind of question, the same facts in three languages, our own model against the original library and against questions from outside, every delay reason from both sides of its limit |
+| **Support** | `test_support`, `test_support_matrix`, `test_support_hindi`, `test_reader`, `test_declined`, `test_delays` | each check on the AI's answers, and what happens when a provider fails, every order state against every kind of question, the same facts in three languages, our own model against the original library and against questions from outside, every delay reason from both sides of its limit |
 | **Everybody at once** | `test_chaos` | 300 random actions by everybody, some at the same moment, with every bookkeeping rule checked after each step (`CHAOS_SEED` repeats a run). Then the same while messages to Redis get lost or come too late, and old requests come a second time: a repeat changes nothing, and in the end Redis and the database agree |
 | **Enemies and accidents** | `test_security`, `test_sessions`, `test_viewer`, `test_hostile`, `test_hardening`, `test_ratelimit`, `test_resilience`, `test_faults` | absurd input, somebody else's things on every endpoint, limits that made-up addresses cannot escape, working without Redis, connections that break in the middle of a statement |
 | **The contract** | `test_brief`, `test_contract`, `test_geo` | the brief's own examples, field by field; every answer of every endpoint against what `/docs` promises; places in whatever shape they are sent |
@@ -694,7 +699,7 @@ curl -fsSL https://raw.githubusercontent.com/Prathamcodin/tomato-dispatch/main/d
 sudo bash setup.sh
 ```
 
-It installs Docker, asks for the address, an admin email, (optionally) an Anthropic key and whether to send alerts to your
+It installs Docker, asks for the address, an admin email, (optionally) the free AI keys and whether to send alerts to your
 phone, creates every other secret on the server, and starts Caddy (which gets and renews the HTTPS certificate), the app,
 Postgres and Redis. Only ports 80 and 443 are open; all of it restarts by itself after a crash or a reboot. Run it again to
 update to the newest version; the settings are kept.
@@ -704,7 +709,7 @@ API and the dispatch worker, each in its own process. (Inside the API's process,
 request: a busy API would mean late offers.)
 
 **Railway or Render** work too: one Docker service from this repo plus their Postgres and Redis, and the variables
-`JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `EVAL_MODE=true` for the graders and `ANTHROPIC_API_KEY` (`DATABASE_URL`
+`JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `EVAL_MODE=true` for the graders and `GEMINI_API_KEY`, `GROQ_API_KEY` (`DATABASE_URL`
 and `REDIS_URL` come from the two databases; `postgres://` URLs are converted). Use an instance with at least one full CPU
 that does not sleep, because the dispatch worker and live tracking must always be on.
 
@@ -736,7 +741,7 @@ not when it looked right: against real Postgres and Redis, under load, and with 
 | **25 Dec** | Tests in which messages get lost and requests come a second time, much later | An order could be taken from the wrong rider: "take it back" meant whoever has it, so a repeat that came late hit the next one. Finished orders stayed on a rider's list if one message got lost (**a review**). My first test for this passed with both bugs put back in, so it was made harder until it failed. A new filter broke the public live map (**the test suite**) |
 
 **What no AI decides in this system:** who gets an order, what was paid, what status an order has, and when the food will come.
-That is ordinary code. Claude only puts into words what the database says, and only answers that pass
+That is ordinary code. The language model only puts into words what the database says, and only answers that pass
 [five checks](#ai-support-and-delay-reasons) reach a customer. Our own model only says what a question is about.
 
 ## Configuration
@@ -750,8 +755,8 @@ That is ordinary code. Claude only puts into words what the database says, and o
 | `WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | HMAC secret for payment webhooks. **Must be private (32+ characters) in production unless `EVAL_MODE=true`** |
 | `EVAL_MODE` | `false` | Test mode: `POST /api/eval/actors` and `/api/eval/break/...`, the mock payment helper, the public live map, and the start page's stories and checks |
 | `WORKER_MODE` | the image: its own process; otherwise `embedded` | `embedded` (inside the API), `separate` (run `python -m app.worker`) or `off` |
-| `ANTHROPIC_API_KEY` | unset | Enables Claude for `/api/support/ask`. Without it, the fallback answers, and Claude's library is not even loaded (46 MB less in every API process) |
-| `SUPPORT_MODEL`, `SUPPORT_JUDGE_MODEL` | `claude-opus-5-5`, `claude-haiku-5-5` | Who answers, and who checks the wording. `claude-haiku-5-5` can do both, at a fortieth of the price per token |
+| `GEMINI_API_KEY`, `GROQ_API_KEY` | unset | Free keys for `/api/support/ask`. One is enough, with both each checks the other. On the server: `sudo tomato ai-keys` |
+| `GEMINI_MODEL`, `GROQ_MODEL` | `gemini-3.5-flash-lite`, `openai/gpt-oss-120b` | Which models |
 | `SUPPORT_AI_PER_ADDRESS_PER_MINUTE`, `SUPPORT_AI_PER_MINUTE` | 30, 600 | Paid AI answers per address and for everybody; above that the plain answer is given |
 | `JWT_TTL_SECONDS`, `REFRESH_TTL_DAYS` | 43200 (12 h), 30 | How long an access token and a refresh token last |
 | `ALERT_URL`, `HEARTBEAT_URL`, `METRICS_TOKEN` | unset | Where problems are sent; what is called while all is well; who may read `/metrics` besides admins |
@@ -766,6 +771,6 @@ That is ordinary code. Claude only puts into words what the database says, and o
 | `DISPATCH_RADIUS_KM` | 8 | Search radius (×1.5 in a surge) |
 | `RATE_LIMIT_ENABLED` | `true` | Turn rate limiting off for local load tests if needed |
 | `CLIENT_IP_HEADER` | detected on Railway and Render | The header with the caller's address that your proxy always overwrites |
-| `WEB_CONCURRENCY` | one per CPU, at most 4 | API processes in the image, about 170 MB each (80 of them for our own model), and 210 with a Claude key |
+| `WEB_CONCURRENCY` | one per CPU, at most 4 | API processes in the image, about 170 MB each (80 of them for our own model) |
 | `VIEWER_EMAIL`, `VIEWER_PASSWORD` | unset | An admin who may look at everything and change nothing, for judges or a screen on the wall. Everything but looking gets `403 READ_ONLY` |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | unset | The admin account, created or updated on startup. A new password ends its logins, a new address locks the account before |

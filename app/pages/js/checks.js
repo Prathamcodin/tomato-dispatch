@@ -334,7 +334,7 @@ export const AREAS = [
           const reply = await call("POST", "/api/support/ask", { who: world.customer, body: { order_id: order.id, question } });
           const { understood, source, answer, status } = reply.data;
           const by = understood && `taken as “${understood.topics.join(", ")}”${understood.declined.length ? `, and not “${understood.declined.join(", ")}”,` : ""} by ${understood.by}${understood.sure ? `, ${Math.round(understood.sure * 100)}% sure` : ""}`;
-          w.see(status === "ACCEPTED" && (source === "claude" || understood.topics.includes(topic)), `“${question}” “${answer}”`, reply, by || "answered by Claude, and checked");
+          w.see(status === "ACCEPTED" && (source !== "fallback" || understood.topics.includes(topic)), `“${question}” “${answer}”`, reply, by || "answered by a language model, and checked");
         }
       }],
       ["Nobody can talk it into anything", async (w) => {

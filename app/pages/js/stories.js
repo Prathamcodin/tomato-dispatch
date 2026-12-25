@@ -141,7 +141,7 @@ export async function oneOrder() {
   await wait(900);
   const question = "mera order kahan hai, kab aayega?";
   const reply = await call("POST", "/api/support/ask", { who: customer, body: { order_id: order.id, question } });
-  const author = reply.data.source === "claude" ? "written by Claude, every fact checked against the database" : "written by plain code from the database";
+  const author = reply.data.source !== "fallback" ? `written by ${reply.data.model}, every fact checked against the database` : "written by plain code from the database";
   line(reply.ok, `The customer asks: “${question}” The answer: “${reply.data.answer}”`, `${reply.shown}, ${reply.ms} ms, ${author}`);
 
   await riding;

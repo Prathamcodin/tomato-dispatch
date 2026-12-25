@@ -1,5 +1,5 @@
 """Every order state against every kind of question: the plain answers must be true, and their numbers must come from
-the data, by the same rule that checks Claude's answers (grounding.problems)."""
+the data, by the same rule that checks the AI's answers (grounding.problems)."""
 
 import re
 import uuid

@@ -1,4 +1,4 @@
-"""Plain answers built only from the tool data, for when Claude is unavailable or its answer fails a check.
+"""Plain answers built only from the tool data, for when no AI provider is available or its answer fails a check.
 
 Two steps: what does the question ask about (understand.py), then a sentence for each of those topics, followed by where the
 order stands. "Can I cancel and get my money back?" asks two things, so it gets two answers. This file decides what is

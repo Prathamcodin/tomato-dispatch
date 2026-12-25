@@ -33,8 +33,8 @@ services:
     build: ..
     restart: unless-stopped
     logging: *logs
-    stop_grace_period: 35s # an answer from Claude may take 30 s, and an update lets it finish. Everything else ends within two seconds
-    env_file: .env  # JWT_SECRET, ADMIN_EMAIL, ADMIN_PASSWORD, ANTHROPIC_API_KEY ... written on the server only
+    stop_grace_period: 35s # an answer from the AI may take 25 s, and an update lets it finish. Everything else ends within two seconds
+    env_file: .env  # JWT_SECRET, ADMIN_EMAIL, ADMIN_PASSWORD, GEMINI_API_KEY, GROQ_API_KEY ... written on the server only
     environment:
       ENVIRONMENT: production
       DATABASE_URL: postgresql+asyncpg://tomato:${POSTGRES_PASSWORD:?set by deploy/setup.sh}@postgres:5432/tomato

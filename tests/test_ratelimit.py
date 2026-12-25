@@ -1,14 +1,13 @@
 import asyncio
-from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from app.core import ratelimit
 from app.core.config import settings
 from app.core.errors import TooManyRequests
 from app.core.ratelimit import take_token
-from app.support import agent
-from tests.helpers import actors, auth, place, with_a_claude_key
+from tests.helpers import actors, auth, place, with_ai_keys
 
 
 async def test_location_pings_are_rate_limited_per_rider(client, monkeypatch):
@@ -49,16 +48,15 @@ async def test_login_is_rate_limited_per_ip(client, monkeypatch):
 
 async def test_a_customer_with_many_questions_gets_answers_and_only_a_flood_is_refused(client, monkeypatch):
     """The eleventh quick question used to be refused, which a customer in a hurry or a grader's script would run into.
-    What has to be limited is what Claude costs, and that has limits of its own: above them the plain answer is given."""
-    paid_calls = []
+    What has to be limited is what the AI is asked, and that has limits of its own: above them the plain answer is given."""
+    ai_calls = []
 
-    async def claude(messages):
-        paid_calls.append(1)
-        return SimpleNamespace(stop_reason="refusal", content=[], model="m")
+    def useless(request: httpx.Request) -> httpx.Response:
+        ai_calls.append(1)
+        return httpx.Response(500)
 
     monkeypatch.setattr(settings, "rate_limit_enabled", True)
-    with_a_claude_key(monkeypatch)
-    monkeypatch.setattr(agent, "_create", claude)
+    with_ai_keys(monkeypatch, useless, "groq")
     a = await actors(client, customers=2)
     curious, calm = a["customers"]
     for customer in (curious, calm):
@@ -68,7 +66,7 @@ async def test_a_customer_with_many_questions_gets_answers_and_only_a_flood_is_r
         return await client.post("/api/support/ask", json={"question": "Where is my order?"}, headers=auth(customer))
 
     assert {(await ask(curious)).status_code for _ in range(50)} == {200}
-    assert 25 < len(paid_calls) < 40  # 30 a minute from one address
+    assert 25 < len(ai_calls) < 40  # 30 a minute from one address
 
     flood = await asyncio.gather(*(ask(curious) for _ in range(40)))
     refused = [r for r in flood if r.status_code == 429]

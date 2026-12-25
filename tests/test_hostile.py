@@ -7,6 +7,7 @@ import math
 import time
 import uuid
 
+import httpx
 import pytest
 
 from app.dispatch.engine import dispatch_order
@@ -24,7 +25,7 @@ from tests.helpers import (
     send_webhook,
     set_status,
     webhook_body,
-    with_a_claude_key,
+    with_ai_keys,
 )
 
 DEEP = "[" * 200_000 + "]" * 200_000
@@ -214,20 +215,16 @@ async def test_nobody_reaches_into_another_persons_things(client):
 
 async def test_one_address_cannot_run_up_the_ai_bill(client, monkeypatch):
     """Anybody can make test customers, so a limit per customer alone does not cap what one address costs us."""
-    from types import SimpleNamespace
-
     from app.core.config import settings
-    from app.support import agent
 
     calls = []
-    with_a_claude_key(monkeypatch)
 
-    async def fake(messages):
+    def useless(request: httpx.Request) -> httpx.Response:
         calls.append(1)
-        return SimpleNamespace(stop_reason="refusal", content=[], model="m")
+        return httpx.Response(500)
 
+    with_ai_keys(monkeypatch, useless, "groq")
     monkeypatch.setattr(settings, "rate_limit_enabled", True)
-    monkeypatch.setattr(agent, "_create", fake)
     a = await actors(client, customers=40)
     for cust in a["customers"]:
         await place(client, cust, a["restaurants"][0])
@@ -235,7 +232,7 @@ async def test_one_address_cannot_run_up_the_ai_bill(client, monkeypatch):
     answers = [await client.post("/api/support/ask", json={"question": "where is it?"}, headers=auth(cust)) for cust in a["customers"]]
     assert {r.status_code for r in answers} == {200}  # everybody gets an answer
     allowed = 30 + math.ceil((time.perf_counter() - began) / 2)  # 30 a minute: one more every two seconds
-    assert 0 < len(calls) <= allowed, f"{len(calls)} paid AI calls from one address, and {allowed} are allowed"
+    assert 0 < len(calls) <= allowed, f"{len(calls)} AI calls from one address, and {allowed} are allowed"
 
 
 async def test_wrong_passwords_from_one_place_do_not_lock_the_owner_out(client, monkeypatch):

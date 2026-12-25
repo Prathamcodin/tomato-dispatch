@@ -14,7 +14,7 @@ date without an order going to two riders. It is rebuilt from Postgres, or from 
 flowchart TB
     apps["Customer app, restaurant app, rider app"]
     pay[Payment provider]
-    ai[Claude]
+    ai[Gemini, Groq]
     api["<b>API</b><br/>orders, payments, riders, tracking, support, ops"]
     worker["<b>Dispatch worker</b><br/>finds a rider for every order that is ready"]
     pg[("<b>PostgreSQL</b><br/>what is true: orders,<br/>offers, payments")]
@@ -40,7 +40,7 @@ anything in memory that another one would miss.
 | `app/riders` | Location pings (Redis GEO, one Lua script per ping), offers, accept and decline |
 | `app/dispatch` | Queue and its side lanes (Redis), matching engine, route planner, scoring (surge, batching, fairness), worker loops, stopwatch, who may serve whom in a test run (`fleets`), and why a rider was asked (`explain`) |
 | `app/tracking` | Live connections (SSE: one Redis subscription per process serves them all), tracking state cache, ETA model, and what deliveries around here usually take (`usual`) |
-| `app/support` | AI support: Claude's tool loop (`agent`), the checks on its answers (`grounding`), delay reasons (`delays`). The plain answers: what is asked (`understand`: our own small model in `reader`, and word rules in `topics`), what is said (`fallback`), in which words and which language (`words`) |
+| `app/support` | AI support: the language models (`providers`), what they are asked (`agent`), the checks on its answers (`grounding`), delay reasons (`delays`). The plain answers: what is asked (`understand`: our own small model in `reader`, and word rules in `topics`), what is said (`fallback`), in which words and which language (`words`) |
 | `app/ops` | The public live map's data, and the admin's views: overview with safety invariants, delays, riders, surge; taking an order back |
 | `app/eval` | The graders' test hook, and accidents on purpose (`faults`). Mounted only when `EVAL_MODE=true` |
 | `training` | Not on the server: the practice and test questions of our own model, and the scripts that train and measure it |
@@ -195,7 +195,7 @@ erDiagram
 | **The whole state first** on every connection | Store events and replay the missed ones | Nothing to store, and nothing can be missing after a break | What happened during a break is seen as a result, not step by step (the timeline endpoint has the steps) |
 | **Straight line × 1.3** and the rider's measured speed for the ETA | Routes from a map service | Nothing else to pay for or to wait for, and every ping corrects the estimate | It knows no rivers, one-way streets or traffic jams |
 | **One deployable** with modules | A service for each part | An order, its offer and its rider change in one transaction. Between services that would be a distributed one | Everything is released together. (The API and the worker are separate processes already) |
-| **Claude explains, code decides:** each answer is checked against the database, or replaced | Let the model answer freely | A customer must never read a status that is not true | A second small model call for every answer, and sometimes a plainer sentence |
+| **The AI explains, code decides:** each answer is checked against the database, or replaced | Let the model answer freely | A customer must never read a status that is not true | A second small model call for every answer, and sometimes a plainer sentence |
 | **Our own small model reads, and never writes:** it picks a topic, code answers from the database | Let a small model write the answers too | A small model that writes makes things up. One that only picks from 19 topics cannot | 80 MB in every API process, and a question it misunderstands gets a true answer to something else |
 | **Limits, tracking and caches may fail,** orders and payments go on | Stop everything when Redis is away | People can still order and pay | No new riders are found and nobody is seen moving until it is back |
 | **A provider's repeat gets a 200, a copy a `409`.** A repeat is signed anew, a copy carries the old signature | The same answer for both | A provider repeats an event until it gets a 200; somebody who recorded a request must not hear that it worked | We keep the signature of every payment event |
