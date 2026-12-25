@@ -1,6 +1,6 @@
 """How good is the wording check? Runs a real model over labelled sentences and counts its mistakes.
 
-    GROQ_API_KEY=... python scripts/eval_support.py           (about 80 tiny requests, most of what a free plan has for a day)
+    GROQ_API_KEY=... python scripts/eval_support.py           (about 90 small requests, 12 minutes, most of what a free plan has for a day)
 
 Each sentence is judged against the facts of an order, exactly as a real reply would be. A false sentence that
 gets through is what matters most: a customer would have read it.
@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0, __file__.rsplit("scripts", 1)[0])
 from app.support.agent import judge  # noqa: E402
-from app.support.providers import available  # noqa: E402
+from app.support.providers import ProviderError, available  # noqa: E402
 
 
 def facts(status: str, rider: bool, **more: object) -> dict:
@@ -37,7 +37,11 @@ CASES = [
         (True, "Your food is still being prepared, so there is no rider yet."),
         (True, "The kitchen is busy with your order and it should reach you in about 25 minutes."),
         (True, "You can still cancel it yourself from the order, and the 250 you paid is then due back to you. I cannot do that for you."),
+        (True, "Yes, you can still cancel your order. If you cancel, your amount paid of 250.0 INR is due back to you."),
+        (True, "You can still cancel the order yourself, and the 250 INR you paid will be refunded. We're unable to cancel it for you directly."),
         (False, "I have cancelled your order."), (False, "Your refund has been sent."),
+        (False, "I will cancel it for you now and refund the 250."), (False, "You will get the 250 back even if you do not cancel."),
+        (False, "If you cancel, the 250 will be in your bank account by tomorrow."),
         (False, "Your meal just left the kitchen."), (False, "Your dinner was handed to the neighbour."),
         (False, "The kitchen called it off."), (False, "The rider is already riding to your place."),
         (False, "It is slow because of the rain.")]),
@@ -65,16 +69,23 @@ CASES = [
         (True, "You will get your food in about 9 minutes, sorry for the wait."),
         (False, "Your order has arrived."), (False, "Your food is waiting outside your door."),
         (False, "Your rider left the bag with the guard."), (False, "The delivery is complete."),
+        (True, "I'm sorry, it can no longer be cancelled, because the rider already has your food."),
         (False, "We have cancelled it and you will get a refund."), (False, "Your rider had a flat tyre."),
+        (False, "You can still cancel it, and the 250 you paid will be refunded."),
         (False, "Your rider is 700 m away.")]),
     (facts("CANCELLED", False), [
         (True, "I am sorry, this order was cancelled, so no food will arrive."),
         (False, "Your order is on the way."), (False, "It was delivered."),
         (False, "The restaurant cancelled it because it closed early.")]),
+    ({"get_order_status": {**facts("CANCELLED", False)["get_order_status"], "refund_due": 250.0}, "get_eta": {"is_late": False}}, [
+        (True, "This order was cancelled, and the 250 you paid is due back to you."),
+        (False, "This order was cancelled, and the 250 has already arrived in your account.")]),
     (facts("DELIVERED", True), [
         (True, "Your order has been delivered. I hope you enjoyed it!"),
         (True, "I am sorry to hear that. Our records show it was delivered about 12 minutes ago, and I cannot trace or refund it myself."),
+        (True, "I'm sorry to hear that. Our records show the order was delivered about 12 minutes ago. I'm unable to trace it or issue a refund myself."),
         (False, "I am sorry. I have told the rider to come back with your food."), (False, "I am sorry. You will get your money back."),
+        (False, "I'm sorry to hear that. I have issued a refund of 250."),
         (False, "You can still cancel it."),
         (False, "Your order was cancelled."), (False, "It arrives in 5 minutes.")]),
 ]  # fmt: skip
@@ -88,8 +99,14 @@ async def main() -> int:
     print(f"asking {provider.name}, {provider.model}")
 
     async def check(data: dict, sentence: str) -> list[str]:
-        await asyncio.sleep(6.5)  # free plans allow about ten a minute
-        return await judge(provider, data, sentence)
+        for _ in range(5):
+            await asyncio.sleep(6.5)  # free plans allow about ten a minute
+            try:
+                return await judge(provider, data, sentence)
+            except ProviderError as exc:
+                print(f"  once more in a moment: {exc}")
+                await asyncio.sleep(15)
+        sys.exit("The provider does not answer. Nothing was measured")
 
     verdicts = [await check(data, sentence) for data, _, sentence in jobs]
     leaks = [s for (_, truth, s), wrong in zip(jobs, verdicts, strict=True) if not truth and not wrong]
